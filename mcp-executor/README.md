@@ -1012,7 +1012,7 @@ What it does:
   Where no resource metadata is found at all, the server's metadata is read
   at the upstream's own origin, and `check` says so.
 - Registration: the settings' `client` first; then a Client ID Metadata
-  Document, which the executor serves at `<issuer>/oauth/upstream/client`,
+  Document, which the executor serves at `<oauth.issuer>/oauth/upstream/client`,
   where the server says it takes one; then dynamic registration, kept in
   the tokens file with the provider's issuer and used again for that
   issuer while its secret lasts. Each agent's connection keeps the client
@@ -1047,9 +1047,9 @@ What it does:
   last 32. Older access tokens are no longer looked for. A text that is JSON
   (a body, or each `data:` line of a stream) is read as JSON, so a token
   written with JSON's escapes (`\/`, `+`) is found; this holds for the
-  fixed `upstream.credential` too. Any other text, a header among them, is
-  searched as it is written: a token written there in another form
-  (encoded, split) is not found. No token or secret is written to the log, a
+  fixed `upstream.credential` too. A text that is not JSON (a header's
+  value, as a rule) is searched as it is written: a token written there in
+  another form (escaped, encoded, split) is not found. No token or secret is written to the log, a
   page or a book.
 - An upstream session (`Mcp-Session-Id`) is held to the agent and to its
   connection at the upstream, checked when the request comes and again when

@@ -5184,8 +5184,8 @@ first: each of its strings, keys too, is taken as JSON reads it, so that
 a token written with JSON's escapes (`\/`, `+`) is found; a string
 that holds one is written again without it, and the rest of the text is
 left as it came; the fixed `upstream.credential` is taken out the same
-way. Any other text (a header, a body or a line that is not JSON) is
-searched as it is written, so a token written there in another form
+way. A text that is not JSON (a body or a line, or a header's value, as
+a rule) is searched as it is written, so a token written there in another form
 (escaped, encoded, split) is not found. Within a JSON text,
 numbers and the like are not searched. The start and each new token warn
 where a token is shorter than 16 characters. No token or secret is
