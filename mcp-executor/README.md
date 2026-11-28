@@ -429,9 +429,14 @@ executor's credential was refused, and no more); never follows a
 redirection; and replaces the token's text wherever it occurs in anything
 it sends an agent (a tool result that echoes it, an error text, an event, a
 header) with the words "[a credential was removed by the Provared
-executor]". That holds for the token as it is in the file; a token the
-upstream encodes or splits before echoing it is not seen, and JSON's own
-escaping of a `/`, `"` or `\` in the token counts as encoding. It holds only
+executor]". That holds for the token as it is in the file and as JSON
+escapes it (`\/` for `/`, `A` for `A`), to four levels of strings
+inside strings; a token the upstream encodes another way or splits before
+echoing it is not seen. A token shorter than 16 characters, or holding a
+quote mark or a backslash, stops the executor at its start with the reason:
+such a token cannot be found reliably, as a short one also matches ordinary
+text and a quote mark or backslash changes how the text around it is read
+(until 0.5.3 a short token was only warned of). It holds only
 for what passes through the executor: an agent that can reach the upstream
 by another way, or read the executor's files, has the token. And the
 agents' secrets are only as safe as the connection they travel on: the
@@ -1028,8 +1033,9 @@ What it does:
   every request and token request, and the `iss` of RFC 9207 checked where
   it is given, and required where the server says it gives it, on an error
   answer too.
-- Renewal: at the first call of an agent's that comes within 60 seconds of
-  the end of its access token, where a refresh token is held, the executor
+- Renewal: at the first call of an agent's that comes when its access
+  token has less time left than the smaller of 60 seconds and half the
+  token's life, where a refresh token is held, the executor
   renews it first, one renewal at a time for each agent. There is no timer:
   an agent that makes no call is not renewed. Where the upstream answers
   401, the executor renews once and sends that request once more. Where the
@@ -1048,23 +1054,36 @@ What it does:
   characters in all; the owner's page then gives that agent a second link
   that asks for them too, and names them. They are asked for only where
   the owner chooses that link.
-- What is taken out of every text that goes to any agent: every access
-  token the executor has held since it started, of any agent, until 10
-  minutes after its end, and of the access tokens with no end, each
-  agent's last 32; every refresh token and client secret while it is
-  held, and for 10 minutes after it is replaced or let go. Older ones are
-  no longer looked for. Each text (a body, a header's value, an event of
-  a stream with its `data:` lines joined as a client joins them) is
-  searched as it is written, numbers and all; then each string in it that
-  holds an escape is read as JSON reads it (`\/` as `/`, `+` as `+`)
-  and searched in turn, and so is each string inside that, to four levels
-  of strings inside strings. The text need not be JSON. This holds for the
-  fixed `upstream.credential` too. Not found: a token split across two
-  strings; one encoded another way (Base64, percent-encoding,
-  compressed); one more than four strings deep. Where the search cannot
-  be done, nothing of the text goes, and the agent is given the
-  executor's own error. No token or secret is written to the log, a page
-  or a book.
+- What is taken out of every text that goes to any agent: each agent's
+  access token and refresh token held now, always; of the access tokens
+  it held before, its last 32, each until 10 minutes after its end (one
+  with no end stays among the 32 until pushed out); every refresh token
+  and client secret while it is held, and for 10 minutes after it is
+  replaced or let go, but no more than the last 32 for each agent the
+  settings name, and none is dropped while the tokens file, not yet
+  written, may still hold it. Older ones are no longer looked for. Each
+  text (a body, a header's value, an event of a stream with its `data:`
+  lines joined as a client joins them) is searched as it is written,
+  numbers and all; then each string in it that holds an escape is read as
+  JSON reads it (`\/` as `/`, `+` as `+`) and searched in turn, and
+  so is each string inside that, to four levels of strings inside
+  strings. A token found right after a backslash that begins an escape,
+  or inside a `\u` escape, is taken out with that escape whole. The text
+  need not be JSON; but a body that was JSON and would no longer be once
+  scrubbed (a token echoed as a bare number, say) does not go, and the
+  agent is given the executor's own error. An event rewritten has every
+  line end with a line feed. This holds for the fixed
+  `upstream.credential` too. Not found: a token split across two strings;
+  one encoded another way (Base64, percent-encoding, compressed); one more
+  than four strings deep. Where the search cannot be done, nothing of the
+  text goes, and the agent is given the executor's own error. No token or
+  secret is written to the log, a page or a book.
+- A token or secret shorter than 16 characters, or holding a quote mark or
+  a backslash, is not taken, as it cannot be found reliably: a provider's
+  token answer giving one is treated as not valid, with the reason in the
+  log and on the owner's page; a registration giving such a client secret
+  is refused the same way; a client secret set by hand that is one stops
+  the executor at its start.
 - An upstream session (`Mcp-Session-Id`) is held to the agent and to its
   connection at the upstream, checked when the request comes and again when
   its token is put on: another agent's request naming it is refused, and so

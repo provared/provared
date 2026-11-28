@@ -2435,15 +2435,15 @@ own error ("The upstream refused the executor's credential") with none of
 its headers or body; a 3xx is never followed and never relayed, since a
 redirection would carry the token elsewhere; a non-2xx answer to a call is
 relayed, scrubbed, only where its body is a JSON-RPC error under the call's
-id (X116), and is otherwise an outcome of its own, body not relayed. A
-token shorter than 16 characters
-gets a warning, since text that happens to hold it would be replaced too.
-Why: the brief says the credential must reach the agent in no header,
+id (X116), and is otherwise an outcome of its own, body not relayed.
+Until 0.5.3 a token shorter than 16 characters got a warning; it now
+stops the start, as one with a quote mark or a backslash does (X526),
+and the token is found as X521 says. Why: the brief says the credential must reach the agent in no header,
 body, error or log, and an upstream that echoes its bearer token in a
-result is not far-fetched. The limit: a token the upstream encodes or
-splits before echoing is not seen, and JSON's own escaping of a `/`, `"`
-or `\` in the token counts as encoding (the check is on the text as sent,
-not on the decoded value). The other way: trust the upstream.
+result is not far-fetched. The limit: a token the upstream encodes
+another way (Base64, say) or splits before echoing is not seen; JSON's
+own escapes are read, to four levels of strings inside strings (X521).
+The other way: trust the upstream.
 
 **X106. Framing.** Each request goes under an id of the executor's own
 (`serverIds`, one maker per executor; on stdio one per session, so that
@@ -5176,16 +5176,11 @@ needed while one person runs the executor.
 
 **X481. The upstream's tokens are taken out of what goes to an agent.**
 These are taken out of every text that goes to any agent, as the fixed
-token is (`CREDENTIAL_REMOVED`): every access token the executor has
-held since it started, of any agent, until 10 minutes after its end,
-and of the access tokens with no end, each agent's last 32; every
-refresh token and client secret while it is held, and for 10 minutes
-after it was replaced or let go (X522). An access token more than 10
-minutes past its end, or older than an agent's last 32 with no end, is
-no longer looked for. How they are found, and what is not found, is
-X521; the fixed `upstream.credential` is found the same way. The start
-and each new token warn where a token is shorter than 16 characters. No token or secret is
-written to the log, the page, an error message or a book.
+token is (`CREDENTIAL_REMOVED`): which ones, and how many, is X522; how
+they are found, and what is not found, is X521; the fixed
+`upstream.credential` is found the same way. A token or secret that the
+scrub could not take out reliably is not taken at all (X526). No token
+or secret is written to the log, the page, an error message or a book.
 
 **X482. The owner's check at the connection page is the passkey alone.**
 The page uses the owner's check of 14.1, passing only for `passkey`:
@@ -5369,9 +5364,8 @@ is set, so its result is unchanged for other settings.
 **X512. The client's secret file.** Read as every credential file, and
 must be printable with no space; `check` reads it too.
 
-**X513. The short-token warning.** A token or secret under 16 characters
-is warned of in the log as a `warning`, at the start and for each new
-one.
+**X513. The short-token warning.** Replaced by X526: a token or secret
+under 16 characters is no longer warned of, but refused.
 
 **X514. A client by hand is held to its provider.** Where
 `upstream.oauth.client` is named, `upstream.oauth.issuer` is required,
@@ -5441,20 +5435,30 @@ with no page to show for it; it is answered 405.
 **X521. How the scrub finds a secret.** Each text that goes to an agent
 (a body, an event of a stream, a header's value) is searched for every
 secret of X481 at once, in one pass, by an automaton (Aho and
-Corasick's) built again only when the set of secrets changes. First (a)
-the text as it is written, numbers and all. Then (b) the text is walked
+Corasick's) built again only when the set of secrets changes (X529).
+First (a) the text as it is written, numbers and all, each stretch found
+taking with it a whole escape it begins inside (X527). Then (b) the text is walked
 by hand, as `walkText` walks it: each `"` begins a string that runs to
 the next `"` not escaped; a string with a backslash in it is read as
 JSON reads it (an escape JSON does not know is read as the character
 after the backslash), and what it reads as goes through (a) and (b) in
-turn, to four levels of strings inside strings. A string whose reading
-held a secret is written again as the JSON string of that reading, the
-secret replaced; the rest of the text stays as it came, and a text in
-which nothing is found is handed on unchanged. The walk needs no valid
-JSON and does not call itself more than four levels deep, so a text that
-is not JSON, one that begins with a byte order mark, and one string as
-long as the executor takes are read the same way. Its time grows with
-the text and the levels, not with the number of secrets. Not found: a
+turn, to four levels of strings inside strings. Each secret found, at
+every level, is replaced by a stand-in character, and the mark is
+written in the place of each stand-in once, at the end (X528). A string
+whose reading held a secret is written again as the JSON string of that
+reading, the secret replaced; the rest of the text stays as it came, and
+a text in which nothing is found is handed on unchanged. The walk needs
+no valid JSON and does not call itself more than four levels deep, so a
+text that is not JSON, one that begins with a byte order mark, and one
+string as long as the executor takes are read the same way. Its time
+grows with the length of the text, by at most five readings of it (the
+text and four levels of strings); building the search, once for each
+set of secrets, grows with their total length, which X522 and X526
+bound: each token or secret a provider gives at most 8,192 characters,
+and at most 66 of them for each agent while the tokens file is written.
+A body
+that was JSON and is not JSON once scrubbed is not handed on (X527).
+Not found: a
 secret split across two strings, or across a string and what is outside
 it; one encoded another way (Base64, percent-encoding, compressed); one
 more than four strings deep; and, in a text that is not JSON, one in a
@@ -5470,14 +5474,25 @@ search of one secret after another cost the secrets times the strings.
 The other way: refuse any answer that holds a backslash in a string;
 it would refuse much of what tools send.
 
-**X522. The secrets looked for stay few.** A refresh token or client
-secret no longer held (replaced at a renewal, or let go when the
-agent's connection goes or a registration is dropped) is looked for for
-10 minutes more, then no longer. A client secret is held while its
-registration is kept, in the file or in the settings. Why: kept for
-ever, a refresh token that a provider replaces each hour made 723
-secrets in 30 days. Ten minutes, as for access tokens: an answer under
-way when it was replaced may still carry it.
+**X522. Which secrets are looked for, and how many.** Always each
+connected agent's access token and refresh token held now, whatever
+their end, since they are what is sent. Of the access tokens an agent
+held before, its last 32, each until 10 minutes after its end, whether
+or not it has one. Every client secret while its registration is kept,
+in the file or in the settings. A refresh token or client secret no
+longer held (replaced at a renewal, or let go when the agent's
+connection goes or a registration is dropped) is looked for for 10
+minutes more, and of those the last 32 times the number of agents the
+settings name; neither the 10 minutes nor that cap runs while the
+tokens file is unwritten (X531). So in all, beside the client secrets,
+at most 66 for each agent the settings name (2 held now, 32 access
+tokens before them, 32 refresh tokens replaced), while the file is
+written. Why: kept for ever, a refresh token that a provider replaces
+each hour made 723 secrets in 30 days, and tokens of a minute, with no
+cap, 1,202 in 10 minutes; an access token dropped 10 minutes after its
+end was still sent where there was no refresh token, or the renewal got
+no answer. Ten minutes: an answer under way when a token was replaced
+may still carry it.
 
 **X523. Format characters at the terminal.** `printable` writes as `\u`
 and four hex digits, as well as the control characters of X517, each
@@ -5491,11 +5506,13 @@ override can make an address read as another.
 lines are joined with line breaks, as an SSE client joins them, and the
 joined text is scrubbed (X521); where that took something out, it is
 written again as one `data:` line for each of its lines, in the place of
-the first, and an event in which nothing was found goes on as it came.
-An event the executor writes itself has one `data:` line for each line
-of its data. Why: a JSON text written over several lines holds, joined,
-a token that no one line holds; and a line break inside one `data:` line
-would end it early.
+the first, every line of that event then ending with a line feed, and an
+event in which nothing was found goes on as it came. An event the
+executor writes itself has one `data:` line for each line of its data.
+Why: a JSON text written over several lines holds, joined, a token that
+no one line holds; a line break inside one `data:` line would end it
+early; and a lone CR kept before a line feed would join with it into one
+line break, so that two events became one.
 
 **X525. A 401 is not cut by its own renewal.** A request answered 401
 stops being watched (X519) before its renewal is tried: where there is
@@ -5506,6 +5523,72 @@ with a new token is watched again. A call cut under X519 is said to have
 been sent to the upstream, so its outcome is not known. Why: that
 exchange was not under way at the upstream, and its own outcome is the
 refusal.
+
+**X526. Tokens the scrub could not take out reliably are refused.** A
+token or secret shorter than 16 characters, or with a quote mark or a
+backslash in it, is not taken. From a provider (an access token or a
+refresh token in a token answer, a client secret in a registration's
+answer), the answer is treated as not usable: nothing is kept, at a
+connection the page says why, and the log says `upstream-connect-failed`,
+`upstream-refresh-failed` or `upstream-registration-refused` with the
+reason (never the token). A fixed `upstream.credential`, or a client
+secret by hand in `upstream.oauth.client.secret`, stops the start, with
+the reason; `check` says the same. This changes what 0.5.3 does with a
+fixed `upstream.credential`: there a short token was warned of and used.
+Why: a short secret is found in text that merely holds it by chance,
+and in the mark itself, which made the text grow without bound; a quote
+mark or a backslash in a secret changes how the walk pairs the quote
+marks of a text, so that a token after it was not found. The other way:
+keep the warning; it left both faults open.
+
+**X527. A whole escape goes with a stretch, and JSON stays JSON.** Where
+a stretch found as written begins just after an odd run of backslashes,
+the backslash that begins that escape is taken with it; where it begins
+on one of the four hex digits of a `\u` escape, the whole escape is.
+Where a body was JSON before the scrub and is not after it (a token
+echoed outside any string, as a number, say), it is not handed on: the
+log says `scrub-failed`, and the agent is given the executor's own error
+(`UNSCRUBBED`). Why: `"\/"` with a secret that begins with `/` became
+`"\` and the mark, which a JSON reader refuses. The other way: write the
+mark as a JSON string where it falls outside a string; the walk does not
+know that at step (a).
+
+**X528. A stand-in at every level, the mark once.** Each secret found is
+replaced by one Unicode noncharacter (U+FFFF, U+FFFE or one of U+FDD0 to
+U+FDEF: the first that no secret holds and that the text holds neither
+as it is nor as a `\u` escape), at every level; the mark is written in
+the place of each stand-in once, at the end. The text given is then no
+longer than the text, counting each stretch found as the mark. Where
+every one of them is in the text, the scrub throws, and fails closed
+(X521). Why: with the mark written at each level, a secret that is part
+of the mark was found again in it at the next level, and 41 characters
+four levels deep became 234,091.
+
+**X529. The search kept, and one search for a text of events.**
+`secrets()` gives the very list of the call before where nothing has
+changed, and the search is kept for that list; any other list is
+compared with the last by its contents. A state of the automaton with
+one way on keeps it in two arrays, and only a state with more has a
+map. `scrubbedEvents` takes the search once for all its lines. Why: the
+key of the set was made again for each line, so that one event of many
+lines with long secrets took minutes.
+
+**X530. Renewal at the smaller of 60 seconds and half the token's
+life.** A token is renewed before a call only where less than the
+smaller of 60 seconds and half its life is left; its life is from when
+this run was given it, or, for a token read from the file, from when the
+agent was connected. Why: a token of 60 seconds or less was renewed at
+every call, so the set of secrets changed at every call.
+
+**X531. The tokens file unwritten.** While the tokens file could not be
+written, no refresh token or client secret no longer held is dropped
+from the set, since the file on disk may still hold it.
+
+**X532. A last event ended by a lone CR.** At the end of a stream, what
+is left is read, and a lone CR at the very end is taken as a line
+ending, so that an event it ends is handed on. Why: the reader waits at
+a lone CR for the line feed that may follow it, and at the end of the
+stream none follows.
 
 **What would show this is wrong.** A hosted server that a business uses
 and that the executor cannot connect to; the command `upstream
