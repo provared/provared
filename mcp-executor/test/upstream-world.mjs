@@ -21,7 +21,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
 import { join } from 'node:path';
 import { httpWorld } from './http-world.mjs';
-import { freePort, reopen, send } from './oauth-world.mjs';
+import { freePort, openOrClose, reopen, send } from './oauth-world.mjs';
 
 export const OWNER_WORD = 'it-is-the-owner';
 /** A stand-in for the owner's check that says the passkey passed where the page's word is right: the tests of the flow, with the passkey's own check tested apart. */
@@ -272,7 +272,7 @@ export async function standIns(cfg = {}) {
  * page, its owner and its public address), and upstream.oauth. "oauth" adds
  * to upstream.oauth; "agentsConfig" to each agent's settings.
  */
-export async function upstreamWorld({ agents = ['alpha', 'beta'], cfg = {}, oauth = {}, agentsConfig = {}, ownerCheck = PASSKEY_STANDIN, open = true, keyFile = true } = {}) {
+export async function upstreamWorld({ agents = ['alpha', 'beta'], cfg = {}, oauth = {}, agentsConfig = {}, ownerCheck = PASSKEY_STANDIN, open = true, keyFile = true } = {}, tries = 3) {
   const s = await standIns(cfg);
   const port = await freePort();
   const issuer = `http://127.0.0.1:${port}`;
@@ -297,7 +297,9 @@ export async function upstreamWorld({ agents = ['alpha', 'beta'], cfg = {}, oaut
     await s.close();
   };
   writeFileSync(w.configPath, JSON.stringify(w.settings));
-  if (open) await reopen(w);
+  // Where its port was taken in the meantime, a new world on another port; where the opening fails, nothing left open.
+  w.tries = tries;
+  if (open && (await openOrClose(w, () => reopen(w)))) return upstreamWorld({ agents, cfg, oauth, agentsConfig, ownerCheck, open, keyFile }, tries - 1);
   return w;
 }
 

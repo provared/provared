@@ -22,7 +22,7 @@ import { ecdsaRawToDer, makePasskey } from '../../test/helpers/passkey.mjs';
 import { readHttpSettings } from '../http.mjs';
 import { makeOwnerSetup } from '../oauth.mjs';
 import { setUp, signIn } from '../owner-steps.mjs';
-import { oauthWorld, reopen, send, json, pkce, authorizeUrl, discover, ask } from './oauth-world.mjs';
+import { oauthWorld, openOrClose, reopen, send, json, pkce, authorizeUrl, discover, ask } from './oauth-world.mjs';
 
 export const state = (w) => JSON.parse(readFileSync(w.statePath, 'utf8'));
 
@@ -44,13 +44,14 @@ export const refusal = async (p) => {
 };
 
 /** A world whose executor has the check by passkey, as the command "http" opens it, and a setup link made by "owner" before the start. */
-export async function ownerWorld() {
-  const w = await oauthWorld({ open: false });
+export async function ownerWorld(tries = 3) {
+  const w = await oauthWorld({ open: false }, tries);
   delete w.more.ownerCheck;
   w.parsed = readHttpSettings(w.settings, w.folder).settings;
   w.made = makeOwnerSetup(w.parsed, { now: w.more.now });
   w.code = new URL(w.made.link).hash.slice(1);
-  await reopen(w);
+  // Where its port was taken in the meantime, a new world on another port; where the opening fails, nothing left open.
+  if (await openOrClose(w, () => reopen(w))) return ownerWorld(tries - 1);
   return w;
 }
 

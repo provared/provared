@@ -255,6 +255,9 @@ function marks(settings) {
   return paths.map((p) => (existsSync(join(data(), p)) ? statSync(join(data(), p)).mtimeMs : 0)).join(',');
 }
 
+/** The guard, once the start has begun it: a signal then goes on to it. */
+let running = null;
+
 async function start() {
   // A second start on these files (a bare "docker compose run --rm guard") is refused before it touches the running
   // guard's mark: making its own would take that one's away, and a command that writes would no longer be refused by it.
@@ -263,7 +266,11 @@ async function start() {
     process.exitCode = 2;
     return;
   }
-  for (const signal of ['SIGTERM', 'SIGINT']) process.on(signal, () => process.exit(0));
+  // One listener for each signal, from here to the end: before the guard runs, a signal ends the start; once it runs,
+  // it goes on to the guard. Never taken away and put back: taking away a signal's last listener loses a signal that
+  // has come but not yet been handed to it, so that a stop that came while the guard was being started was lost, and
+  // the start and the guard ran on.
+  for (const signal of ['SIGTERM', 'SIGINT']) process.on(signal, () => (running ? running.kill(signal) : process.exit(0)));
   const domain = checkDomain(process.env.PROVARED_DOMAIN);
   const folder = data();
   // From here until the start ends, it listens on a socket file in the data folder, which a command that writes looks
@@ -354,11 +361,9 @@ async function start() {
   // The guard itself, until it is stopped.
   say(`Starting the guard. claude.ai's custom connector is to be added with the address https://${domain}${readSettings().path ?? '/mcp'}.`);
   const child = spawn(process.execPath, [bin(), 'http', '--config', SETTINGS], { cwd: folder, stdio: 'inherit' });
+  // From now a signal goes on to the guard (the listeners above), one that came during the spawn too.
+  running = child;
   let lost = false;
-  for (const signal of ['SIGTERM', 'SIGINT']) {
-    process.removeAllListeners(signal);
-    process.on(signal, () => child.kill(signal));
-  }
   child.on('exit', (code, signal) => process.exit(lost ? 1 : (code ?? (signal ? 1 : 0))));
   watchPeer(() => {
     lost = true;

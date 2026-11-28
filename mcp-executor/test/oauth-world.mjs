@@ -75,7 +75,7 @@ export async function startDocuments() {
  * local address and the port the executor listens on. "ownerCheck" left as
  * undefined gives the executor's own check, by the owner's passkey.
  */
-export async function oauthWorld({ clients, config = {}, ownerCheck = TEST_OWNER, open = true } = {}) {
+export async function oauthWorld({ clients, config = {}, ownerCheck = TEST_OWNER, open = true } = {}, tries = 3) {
   const docs = await startDocuments();
   const port = await freePort();
   const issuer = `http://127.0.0.1:${port}`;
@@ -88,6 +88,7 @@ export async function oauthWorld({ clients, config = {}, ownerCheck = TEST_OWNER
   w.docs = docs;
   w.issuer = issuer;
   w.port = port;
+  w.tries = tries;
   w.clock = { offset: 0 };
   w.more = { now: () => Date.now() + w.clock.offset, ownerCheck };
   w.statePath = join(w.folder, 'oauth-state.json');
@@ -96,8 +97,27 @@ export async function oauthWorld({ clients, config = {}, ownerCheck = TEST_OWNER
     await w.upstream.close();
     await docs.close();
   };
-  if (open) await reopen(w);
+  if (open) {
+    const again = await openOrClose(w, () => reopen(w));
+    if (again) return oauthWorld({ clients, config, ownerCheck, open }, tries - 1);
+  }
   return w;
+}
+
+/**
+ * Open a new world with "open"; where that fails, close the world, so that nothing of it keeps the test file from
+ * ending. True where the port was taken in the meantime by another program (freePort lets it go before the executor
+ * listens on it) and another try is left: the caller then makes a new world, on another port.
+ */
+export async function openOrClose(w, open, tries = w.tries) {
+  try {
+    await open();
+    return false;
+  } catch (e) {
+    await w.close();
+    if (e?.code === 'EADDRINUSE' && tries > 1) return true;
+    throw e;
+  }
 }
 
 /** Open (or open again) the executor on the world's settings, at its port. */
