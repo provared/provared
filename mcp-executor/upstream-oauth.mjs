@@ -1,10 +1,11 @@
-// OAuth towards the upstream (DESIGN.md, section 15, choices X467 to X484).
+// OAuth towards the upstream (DESIGN.md, section 15, choices X467 to X484,
+// and those made in building it, X485 to X520).
 //
 // Where the settings name "upstream.oauth", the executor is an OAuth client
 // of the upstream's authorisation server, with one connection for each
-// agent: the owner signs in at the provider, from the executor's page
-// /oauth/upstream (oauth.mjs), once for each agent, with the account that
-// agent is to act as. The executor then holds that agent's access token and
+// agent: the owner passes the owner's check at the executor's page
+// /oauth/upstream (oauth.mjs), then follows a link of that agent's to sign
+// in at the provider, with the account that agent is to act as. The executor then holds that agent's access token and
 // refresh token, sends the access token on that agent's calls in place of
 // the fixed credential, and renews it itself.
 //
@@ -38,11 +39,10 @@ export const FETCH_TIME = 10 * 1000;
 export const CONNECT_LIFE = 10 * 60 * 1000;
 /** An access token that ends within this many milliseconds is renewed before a call (X478). */
 export const RENEW_BEFORE = 60 * 1000;
-/** How many of each agent's access tokens are kept to be taken out of what goes to the agents (X481). */
+/** An access token is taken out of what goes to the agents until this many milliseconds after its end (X481). */
+export const ACCESS_AFTER = 10 * 60 * 1000;
+/** Of each agent's access tokens with no end, how many are taken out of what goes to the agents: the last ones (X481). */
 export const KEPT_ACCESS = 32;
-/** How long the connection page uses what discovery found, and a failure of it, before it looks again, in milliseconds. */
-export const PAGE_KEPT = 5 * 60 * 1000;
-export const PAGE_RETRY = 60 * 1000;
 /** How often a tokens file that could not be written is tried again, in milliseconds (X478). */
 export const WRITE_RETRY = 1000;
 /** The additional data of the tokens file's cipher, exactly (X477). */
@@ -64,7 +64,11 @@ const ERROR_CODE = /^[\x20\x21\x23-\x5b\x5d-\x7e]{1,64}$/;
 const RAW_URL = /^([A-Za-z][A-Za-z0-9+.-]*):\/\/([^/?#]*)([^?#]*)([^#]*)(.*)$/;
 const TOKEN_CHAR = /[!#$%&'*+.^_`|~0-9A-Za-z-]/;
 
+/** The latest time a Date holds, in milliseconds: an end past it is taken as no end. */
+const LAST_DATE = 8.64e15;
+
 const isObject = (v) => typeof v === 'object' && v !== null && !Array.isArray(v);
+/** A text the tokens file holds: what is read from the file, and what the executor takes in to keep there, are held to this one rule (X494). */
 const filled = (v) => typeof v === 'string' && v.length > 0 && v.length <= 8192;
 
 /** Whether a scope is one in RFC 6749's form: names separated by single spaces. */
@@ -73,6 +77,60 @@ export function isScope(text) {
 }
 /** The names of one or more scopes together, each once, in the order first given. */
 const joinScopes = (...scopes) => [...new Set(scopes.filter((s) => typeof s === 'string' && s !== '').flatMap((s) => s.split(' ')))].join(' ') || null;
+/** The names of "scope" that "within" does not hold, or null. */
+const beyond = (scope, within) => {
+  const have = new Set(typeof within === 'string' ? within.split(' ') : []);
+  return joinScopes(...(typeof scope === 'string' ? scope.split(' ') : []).filter((n) => !have.has(n)));
+};
+
+// --- the scrub (X481) ---
+
+/** A string of a JSON text, as it is written there: in a text that JSON.parse takes, every '"' outside a string begins one. */
+const STRING_LITERAL = /"(?:[^"\\]|\\.)*"/g;
+const LINE_BREAK = /(\r\n|\r|\n)/;
+
+const exactly = (text, secrets, mark) => {
+  let out = text;
+  for (const s of secrets) out = out.split(s).join(mark);
+  return out;
+};
+
+/**
+ * The text with every one of "secrets" (longest first) replaced by "mark".
+ * A JSON text is read first: each of its strings, keys too, is taken as
+ * JSON reads it, escapes and all, and one that holds a secret is written
+ * again without it; the rest of the text stays as it came. A text that is
+ * not JSON is searched as it is written.
+ */
+export function scrubbed(text, secrets, mark) {
+  if (secrets.length === 0) return text;
+  // With no escape in it, a JSON text's strings are as written: a secret in one is in the text as it stands.
+  if (!text.includes('\\') && !secrets.some((s) => text.includes(s))) return text;
+  try {
+    JSON.parse(text);
+  } catch {
+    return exactly(text, secrets, mark);
+  }
+  return text.replace(STRING_LITERAL, (literal) => {
+    const value = JSON.parse(literal);
+    const clean = exactly(value, secrets, mark);
+    return clean === value ? literal : JSON.stringify(clean);
+  });
+}
+
+/** A text of server-sent events, line by line: the text of a "data:" line as scrubbed() takes a text; any other line as it is written. */
+export function scrubbedEvents(text, secrets, mark) {
+  if (secrets.length === 0) return text;
+  return text
+    .split(LINE_BREAK)
+    .map((part, i) => {
+      if (i % 2 === 1) return part;
+      if (!part.startsWith('data:')) return exactly(part, secrets, mark);
+      const lead = part.startsWith('data: ') ? 6 : 5;
+      return `${part.slice(0, lead)}${scrubbed(part.slice(lead), secrets, mark)}`;
+    })
+    .join('');
+}
 
 // --- addresses ---
 
@@ -223,6 +281,8 @@ export function readUpstreamOAuthSettings(up, s, root, at, warnings, pathFrom) {
       else out.client = { id: c.id, auth, secretFile: secret === undefined ? null : pathFrom(root, secret.file) };
       for (const k of Object.keys(c)) if (!['id', 'secret', 'auth'].includes(k)) warnings.push(`upstream.oauth.client.${k}: not a setting; set aside.`);
     }
+    // A client registered by hand is the provider's that registered it, and its secret goes to that provider alone: never to a server the upstream names (X514).
+    if (o.issuer === undefined) at('upstream.oauth.issuer', 'must be named where upstream.oauth.client is: the issuer of the provider that registered that client. The client, and its secret, are used with that provider alone, never with a server the upstream names.');
   }
   const tokens = o.tokens;
   if (tokens !== undefined && (typeof tokens !== 'string' || tokens === '')) at('upstream.oauth.tokens', 'must be the path of the file the upstream\'s tokens are kept in.');
@@ -290,10 +350,15 @@ export function sealTokens(key, value) {
   return JSON.stringify({ v: 1, nonce: nonce.toString('base64url'), data: data.toString('base64url') });
 }
 
-const agentOk = (e) =>
-  isObject(e) && filled(e.id) && filled(e.issuer) && filled(e.resource) && filled(e.tokenEndpoint) && REGISTRATIONS.includes(e.registration) && filled(e.clientId) && (e.scope === null || typeof e.scope === 'string') && filled(e.access) && (e.expires === null || Number.isInteger(e.expires)) && (e.refresh === null || filled(e.refresh)) && Number.isInteger(e.connected) && typeof e.fallback === 'boolean' && (e.scopeNeeded === null || typeof e.scopeNeeded === 'string');
-const clientOk = (c) => isObject(c) && filled(c.id) && (c.secret === null || filled(c.secret)) && AUTH_METHODS.includes(c.auth) && Number.isInteger(c.expires) && filled(c.redirect);
 const hasOnly = (v, keys) => Object.keys(v).length === keys.length && keys.every((k) => Object.hasOwn(v, k));
+/** A client as a connection keeps it (X515): its id, its secret (null for none) and the way it signs in, which sends a secret exactly where it has one. */
+const signInOk = (c) => isObject(c) && filled(c.id) && c.id.length <= 1024 && (c.secret === null || (filled(c.secret) && TOKEN_TEXT.test(c.secret))) && AUTH_METHODS.includes(c.auth) && (c.auth === 'none') === (c.secret === null);
+const endOk = (v) => v === null || (Number.isInteger(v) && v > 0 && v <= LAST_DATE);
+/** One agent's connection, as the file holds it, and as the executor takes it in before it keeps it (X494). */
+const agentOk = (e) =>
+  isObject(e) && filled(e.id) && filled(e.issuer) && filled(e.resource) && filled(e.tokenEndpoint) && REGISTRATIONS.includes(e.registration) && signInOk(e.client) && hasOnly(e.client, ['id', 'secret', 'auth']) && (e.scope === null || isScope(e.scope)) && filled(e.access) && TOKEN_TEXT.test(e.access) && endOk(e.expires) && (e.refresh === null || (filled(e.refresh) && TOKEN_TEXT.test(e.refresh))) && Number.isInteger(e.connected) && typeof e.fallback === 'boolean' && (e.scopeNeeded === null || isScope(e.scopeNeeded));
+/** One registration (X515): the issuer that made it, the client, when its secret ends (0: never) and the redirect address it was made with. */
+const clientOk = (c) => isObject(c) && filled(c.issuer) && signInOk(c) && Number.isInteger(c.expires) && c.expires >= 0 && filled(c.redirect);
 
 /** What the tokens file holds, opened with "key"; throws, saying which, where the key does not open it or it is not in the form (X477). */
 export function openTokens(key, text) {
@@ -322,8 +387,9 @@ export function openTokens(key, text) {
   } catch {
     throw new Error(NOT_FORM);
   }
-  if (!isObject(inner) || !hasOnly(inner, ['agents', 'clients']) || !isObject(inner.agents) || !isObject(inner.clients) || !Object.values(inner.agents).every(agentOk) || !Object.values(inner.clients).every(clientOk)) throw new Error(NOT_FORM);
-  return inner;
+  if (!isObject(inner) || !hasOnly(inner, ['agents', 'clients']) || !isObject(inner.agents) || !Array.isArray(inner.clients) || !Object.values(inner.agents).every(agentOk) || !inner.clients.every(clientOk)) throw new Error(NOT_FORM);
+  // The agents by name, with no names of an object's own (an agent may be called "constructor"): nothing is found that the file does not hold.
+  return { agents: Object.assign(Object.create(null), inner.agents), clients: inner.clients };
 }
 
 /** The tokens file, opened: empty where there is no file yet. */
@@ -332,7 +398,7 @@ export function readTokensFile(path, key) {
   try {
     text = untilFree(() => readFileSync(path, 'utf8'));
   } catch (e) {
-    if (e.code === 'ENOENT') return { agents: {}, clients: {} };
+    if (e.code === 'ENOENT') return { agents: Object.create(null), clients: [] };
     throw new Error(`upstream.oauth.tokens: the file could not be read (${e.code ?? e.message}).`);
   }
   return openTokens(key, text);
@@ -341,9 +407,11 @@ export function readTokensFile(path, key) {
 /**
  * The command "upstream --forget [<agent>]" (X483), on a stopped executor:
  * one agent's tokens, or every agent's, are taken out of the file, the
- * registrations kept. With no key, or one that does not open the file, the
- * file goes whole. Gives {whole, agents}: whether the file went whole, and
- * the agents whose tokens went.
+ * registrations kept. Where the file cannot be opened (no key, or one that
+ * does not open it): with no agent named, the file goes whole; with one
+ * named, nothing is done and the reason is thrown, since the others' tokens
+ * would go too (X516). Gives {whole, agents}: whether the file went whole,
+ * and the agents whose tokens went.
  */
 export function forgetUpstream(settings, agent = null) {
   const o = settings.upstream.oauth;
@@ -353,7 +421,8 @@ export function forgetUpstream(settings, agent = null) {
   try {
     key = readTokensKey(o.key);
     held = readTokensFile(o.tokens, key);
-  } catch {
+  } catch (e) {
+    if (agent !== null) throw new Error(`${e.message}\nSo the tokens of agent "${agent}" alone cannot be taken out, and nothing was done. "upstream --forget" with no agent named takes the whole file away, every agent's tokens with it.`);
     held = null;
   }
   if (held === null) {
@@ -361,6 +430,7 @@ export function forgetUpstream(settings, agent = null) {
     return { whole: true, agents: [] };
   }
   const names = agent === null ? Object.keys(held.agents) : Object.keys(held.agents).filter((n) => n === agent);
+  if (names.length === 0) return { whole: false, agents: [] };
   for (const n of names) delete held.agents[n];
   writeState(o.tokens, sealTokens(key, held));
   return { whole: false, agents: names };
@@ -375,7 +445,7 @@ export function describeUpstream(settings) {
   for (const name of settings.agents.keys()) {
     const e = held.agents[name];
     out[name] = e
-      ? { connected: true, issuer: e.issuer, registration: e.registration, scope: e.scope, accessEnds: e.expires === null ? null : new Date(e.expires).toISOString(), refreshToken: e.refresh !== null, ...(e.fallback ? { resourceMetadata: 'none found: the upstream\'s origin was used' } : {}) }
+      ? { connected: true, issuer: e.issuer, registration: e.registration, scope: e.scope, accessEnds: e.expires === null ? null : new Date(e.expires).toISOString(), refreshToken: e.refresh !== null, ...(e.fallback ? { resourceMetadata: 'none found: the upstream\'s origin was used' } : {}), ...(e.scopeNeeded ? { widerScopeNamed: e.scopeNeeded } : {}) }
       : { connected: false };
   }
   return { page: `${settings.oauth.issuer}${UPSTREAM_PATH}`, tokens: o.tokens, agents: out };
@@ -476,32 +546,44 @@ export async function discoverUpstream({ url, issuer = null, local = false, fetc
   return out;
 }
 
-/** What discovery found, for "upstream --discover": one line for each thing, each beginning with two spaces. */
+/** What discovery found, for "upstream --discover": one line for each thing, each beginning with two spaces. What the documents say is written as JSON writes it, so no character of theirs reaches the terminal as it is (X517). */
 export function describeFound(found) {
   const s = found.server;
+  const j = (v) => JSON.stringify(v ?? null);
   const lines = [
-    `resource sent: ${found.resource}`,
-    `resource metadata: ${found.fallback ? 'none found (the 2025-03-26 way): the resource sent is the upstream\'s address' : found.resourceDocument.at}`,
-    `issuer: ${found.issuer}`,
-    `server metadata: ${found.serverAt}`,
-    `authorization_endpoint: ${s.authorization_endpoint}`,
-    `token_endpoint: ${s.token_endpoint}`,
-    `PKCE: S256 offered (code_challenge_methods_supported: ${s.code_challenge_methods_supported.join(', ')})`,
+    `resource sent: ${j(found.resource)}`,
+    `resource metadata: ${found.fallback ? 'none found (the 2025-03-26 way): the resource sent is the upstream\'s address' : j(found.resourceDocument.at)}`,
+    `issuer: ${j(found.issuer)}`,
+    `server metadata: ${j(found.serverAt)}`,
+    `authorization_endpoint: ${j(s.authorization_endpoint)}`,
+    `token_endpoint: ${j(s.token_endpoint)}`,
+    `PKCE: S256 offered (code_challenge_methods_supported: ${j(s.code_challenge_methods_supported)})`,
     `iss in the answer: ${s.authorization_response_iss_parameter_supported === true ? 'said to be sent, so an answer without it is refused' : 'not said to be sent; checked where it is'}`,
-    `ways of signing in at the token endpoint offered: ${Array.isArray(s.token_endpoint_auth_methods_supported) ? s.token_endpoint_auth_methods_supported.join(', ') : 'not named'}`,
+    `ways of signing in at the token endpoint offered: ${Array.isArray(s.token_endpoint_auth_methods_supported) ? j(s.token_endpoint_auth_methods_supported) : 'not named'}`,
   ];
   return lines.map((l) => `  ${l}\n`).join('');
 }
 
-/** The scope to ask for (X474): the agent's, the settings', the 401's, the resource's; with offline_access where the server offers it. "before": the agent's connection, where a refusal for scope named more. */
-export function scopeToAsk({ agentScope = null, settingsScope = null, found, before = null }) {
-  let scope;
-  if (before?.scopeNeeded) scope = joinScopes(before.scope, before.scopeNeeded);
-  else {
-    const listed = found.resourceDocument?.document.scopes_supported;
-    const fromResource = Array.isArray(listed) ? joinScopes(...listed.filter((n) => typeof n === 'string' && SCOPE_NAME.test(n))) : null;
-    scope = agentScope ?? settingsScope ?? found.challengeScope ?? fromResource ?? null;
+/** A text for the terminal: each control character (C0, DEL, C1) written as \u and four hex digits, as JSON would (X517). */
+export function printable(text) {
+  let out = '';
+  for (const c of String(text)) {
+    const n = c.codePointAt(0);
+    out += n < 0x20 || (n >= 0x7f && n < 0xa0) ? `\\u${n.toString(16).padStart(4, '0')}` : c;
   }
+  return out;
+}
+
+/**
+ * The scope to ask for (X474): the agent's, the settings', the 401's, the
+ * resource's; "more" added, the names a refusal for scope named and the
+ * owner chose to ask for (X480, X518); with offline_access where the server
+ * offers it.
+ */
+export function scopeToAsk({ agentScope = null, settingsScope = null, found, more = null }) {
+  const listed = found.resourceDocument?.document.scopes_supported;
+  const fromResource = Array.isArray(listed) ? joinScopes(...listed.filter((n) => typeof n === 'string' && SCOPE_NAME.test(n))) : null;
+  let scope = joinScopes(agentScope ?? settingsScope ?? found.challengeScope ?? fromResource ?? null, more);
   const offered = found.server?.scopes_supported;
   if (Array.isArray(offered) && offered.includes('offline_access')) scope = joinScopes(scope, 'offline_access');
   return scope;
@@ -542,7 +624,9 @@ async function tokenRequest(endpoint, params, client, { now, fetch }) {
   if (got.status !== 200) return { error: isObject(v) && typeof v.error === 'string' && ERROR_CODE.test(v.error) ? v.error : `http-${got.status}` };
   if (!isObject(v) || typeof v.token_type !== 'string' || v.token_type.toLowerCase() !== 'bearer' || typeof v.access_token !== 'string' || !TOKEN_TEXT.test(v.access_token) || v.access_token.length > 8192) return { error: 'not-usable' };
   if (v.refresh_token !== undefined && (typeof v.refresh_token !== 'string' || !TOKEN_TEXT.test(v.refresh_token) || v.refresh_token.length > 8192)) return { error: 'not-usable' };
-  const expires = typeof v.expires_in === 'number' && Number.isFinite(v.expires_in) && v.expires_in > 0 ? now() + Math.floor(v.expires_in * 1000) : null;
+  // An end too far off for a date is taken as no end (X500).
+  const end = typeof v.expires_in === 'number' && Number.isFinite(v.expires_in) && v.expires_in > 0 ? now() + Math.floor(v.expires_in * 1000) : null;
+  const expires = end !== null && end <= LAST_DATE ? end : null;
   return { tokens: { access: v.access_token, expires, refresh: v.refresh_token ?? null, scope: typeof v.scope === 'string' && (v.scope === '' || isScope(v.scope)) ? v.scope || null : undefined } };
 }
 
@@ -566,18 +650,21 @@ export function openUpstreamOAuth({ settings, now = Date.now, log = () => {}, fe
   const key = readTokensKey(o.key);
   const byHand = o.client ? { id: o.client.id, auth: o.client.auth, secret: o.client.secretFile ? readCredentialFile(o.client.secretFile, 'upstream.oauth.client.secret') : null } : null;
   if (o.client?.secretFile && !TOKEN_TEXT.test(byHand.secret)) throw new Error('upstream.oauth.client.secret: the file holds no secret, or one with a space or a line break inside it.');
+  if (byHand && !signInOk(byHand)) throw new Error('upstream.oauth.client.secret: the secret is longer than 8,192 characters, the most the executor keeps.');
+  // Read once "issuer" is checked: a client by hand is the provider's that registered it (X514).
+  const byHandIssuer = o.client ? o.issuer : null;
   const held = readTokensFile(o.tokens, key);
 
-  // Every token and secret held since the start, to be taken out of what goes to any agent (X481): each agent's last KEPT_ACCESS access tokens; every refresh token and secret.
+  // Every token and secret held since the start, to be taken out of what goes to any agent (X481): every access token until ACCESS_AFTER ms past its end, and of those with no end each agent's last KEPT_ACCESS; every refresh token and secret.
   const accessSeen = new Map();
   const otherSeen = new Set();
   const shortWarning = (what) => `upstream.oauth: ${what} is shorter than 16 characters, so any text of the upstream's that happens to hold it is replaced on its way to an agent.`;
-  const remember = (agent, { access = null, refresh = null, secret = null }, say = (w) => log({ event: 'warning', message: w })) => {
+  const remember = (agent, { access = null, expires = null, refresh = null, secret = null }, say = (w) => log({ event: 'warning', message: w })) => {
     if (access) {
       const list = accessSeen.get(agent) ?? [];
-      list.push(access);
-      if (list.length > KEPT_ACCESS) list.splice(0, list.length - KEPT_ACCESS);
+      list.push({ token: access, expires });
       accessSeen.set(agent, list);
+      prune();
       if (access.length < 16) say(shortWarning(`an access token of agent "${agent}"`));
     }
     for (const [what, v] of [['a refresh token', refresh], ['a client secret', secret]]) {
@@ -586,10 +673,20 @@ export function openUpstreamOAuth({ settings, now = Date.now, log = () => {}, fe
       if (v.length < 16) say(shortWarning(what));
     }
   };
+  /** The access tokens past their end by more than ACCESS_AFTER go; of those with no end, each agent keeps its last KEPT_ACCESS. */
+  const prune = () => {
+    const t = now();
+    for (const [agent, list] of accessSeen) {
+      const kept = list.filter((a) => a.expires === null || a.expires + ACCESS_AFTER > t);
+      const endless = kept.filter((a) => a.expires === null);
+      const dropped = new Set(endless.slice(0, Math.max(0, endless.length - KEPT_ACCESS)));
+      accessSeen.set(agent, kept.filter((a) => !dropped.has(a)));
+    }
+  };
   const atStart = (w) => warnings.push(w);
   if (byHand?.secret) remember(null, { secret: byHand.secret }, atStart);
-  for (const [name, e] of Object.entries(held.agents)) remember(name, { access: e.access, refresh: e.refresh }, atStart);
-  for (const c of Object.values(held.clients)) remember(null, { secret: c.secret }, atStart);
+  for (const [name, e] of Object.entries(held.agents)) remember(name, { access: e.access, expires: e.expires, refresh: e.refresh, secret: e.client.secret }, atStart);
+  for (const c of held.clients) remember(null, { secret: c.secret }, atStart);
 
   // --- writing the file: at once, and where that fails, again every WRITE_RETRY ms until it is written (X478) ---
   let unwritten = false;
@@ -624,23 +721,40 @@ export function openUpstreamOAuth({ settings, now = Date.now, log = () => {}, fe
     }
   };
 
-  /** The client an agent's connection signs in with at the token endpoint. */
-  const clientOf = (e) => {
-    if (e.registration === 'settings') return byHand && byHand.id === e.clientId ? byHand : { id: e.clientId, auth: 'none', secret: null };
-    if (e.registration === 'document') return { id: e.clientId, auth: 'none', secret: null };
-    const c = held.clients[e.issuer];
-    return c && c.id === e.clientId ? c : { id: e.clientId, auth: 'none', secret: null };
+  // What is under way with an agent's connection (a call, a stream): {agent, connection, end}, ended where the agent is connected again or its tokens go (X519).
+  const watched = new Set();
+  const endWatched = (agent) => {
+    const now_ = held.agents[agent]?.id ?? null;
+    for (const w of [...watched]) {
+      if (w.agent !== agent || w.connection === now_) continue;
+      watched.delete(w);
+      w.end();
+    }
   };
-  /** The agent's connection waits for the owner again: its tokens go, from memory and from the file (X479). */
+
+  /**
+   * The client an agent's connection signs in with at the token endpoint:
+   * the one it was made with, kept with it (X515); for a client by hand, the
+   * settings' secret where they still name that client for that issuer, so
+   * that a new secret in its file is used. Never another client's, and never
+   * no secret for a client that had one.
+   */
+  const clientOf = (e) => {
+    if (e.registration === 'settings' && byHand && byHand.id === e.client.id && byHand.auth === e.client.auth && byHandIssuer === e.issuer) return byHand;
+    return e.client;
+  };
+  /** The agent's connection waits for the owner again: its tokens go, from memory and from the file (X479); what is under way with it ends. */
   const needsOwner = (agent, why) => {
     delete held.agents[agent];
     save(agent);
     log({ event: 'upstream-needs-owner', agent, why });
+    endWatched(agent);
   };
-  /** A registration the provider no longer takes (invalid_client) is forgotten, so the next connection registers again (X473). */
-  const dropRegistration = (issuerOf, agent) => {
-    if (!held.clients[issuerOf]) return;
-    delete held.clients[issuerOf];
+  /** A registration the provider no longer takes (invalid_client) is forgotten, that one alone, so the next connection registers again (X473, X515). */
+  const dropRegistration = (issuerOf, id, agent) => {
+    const at = held.clients.findIndex((c) => c.issuer === issuerOf && c.id === id);
+    if (at === -1) return;
+    held.clients.splice(at, 1);
     save(agent);
   };
 
@@ -659,17 +773,16 @@ export function openUpstreamOAuth({ settings, now = Date.now, log = () => {}, fe
       const got = await tokenRequest(e.tokenEndpoint, { grant_type: 'refresh_token', refresh_token: e.refresh, resource: e.resource }, client, { now, fetch });
       // A new connection made meanwhile is not touched by the answer for the one before.
       if (held.agents[agent] !== e) return false;
-      if (got.error) {
-        log({ event: 'upstream-refresh-failed', agent, code: got.error });
-        if (got.error === 'invalid_client' && e.registration === 'registered') dropRegistration(e.issuer, agent);
-        if (got.error === 'invalid_grant' || got.error === 'invalid_client') needsOwner(agent, got.error);
+      const t = got.tokens;
+      const next = t ? { ...e, access: t.access, expires: t.expires, refresh: t.refresh ?? e.refresh, scope: t.scope !== undefined && t.scope !== null ? t.scope : e.scope } : null;
+      const error = got.error ?? (agentOk(next) ? null : 'not-usable');
+      if (error) {
+        log({ event: 'upstream-refresh-failed', agent, code: error });
+        if (error === 'invalid_client' && e.registration === 'registered') dropRegistration(e.issuer, e.client.id, agent);
+        if (error === 'invalid_grant' || error === 'invalid_client') needsOwner(agent, error);
         return false;
       }
-      const t = got.tokens;
-      e.access = t.access;
-      e.expires = t.expires;
-      if (t.refresh) e.refresh = t.refresh;
-      if (t.scope !== undefined && t.scope !== null) e.scope = t.scope;
+      Object.assign(e, next);
       remember(agent, t);
       // Used once the file holds them; where it cannot be written, used all the same, since the provider may have spent the old refresh token (X478).
       save(agent);
@@ -680,20 +793,26 @@ export function openUpstreamOAuth({ settings, now = Date.now, log = () => {}, fe
     return p;
   };
 
-  // The connections begun at the page and waiting for the provider's answer, by "state": in memory, for CONNECT_LIFE, used once (X475).
+  // The links of the owner's page, each waiting for the provider's answer, by "state": in memory, for CONNECT_LIFE, used once (X475, X485).
   const waiting = new Map();
   const tidy = () => {
     for (const [k, w] of waiting) if (w.expires <= now()) waiting.delete(k);
   };
+  const usable = (c) => c.redirect === callback && (c.expires === 0 || c.expires * 1000 > now());
+  const signIn = (c) => ({ id: c.id, secret: c.secret, auth: c.auth });
 
   /** The client to sign in with at this server, registering where it must (X473): {client, registration} or {problem}. */
   async function clientFor(found) {
     const way = registrationWay(byHand, found.server);
-    if (way === 'settings') return { client: byHand, registration: 'settings' };
+    if (way === 'settings') {
+      // Never another provider's: discovery holds the issuer to the settings' where they name a client (X514); this is the check where it is used.
+      if (found.issuer !== byHandIssuer) return { problem: `the provider found (${found.issuer}) is not the one upstream.oauth.issuer names (${byHandIssuer}), so the client registered by hand there is not used with it.` };
+      return { client: byHand, registration: 'settings' };
+    }
     if (way === 'document') return { client: { id: clientDocumentUrl, auth: 'none', secret: null }, registration: 'document' };
-    if (way === null) return { problem: `the provider offers no way for the executor to register itself, so the client must be registered by hand at the provider. Give it the redirect address ${callback}, then name the client it gives in the settings, as upstream.oauth.client.` };
-    const kept = held.clients[found.issuer];
-    if (kept && kept.redirect === callback && (kept.expires === 0 || kept.expires * 1000 > now())) return { client: kept, registration: 'registered' };
+    if (way === null) return { problem: `the provider offers no way for the executor to register itself, so the client must be registered by hand at the provider. Give it the redirect address ${callback}, then name the client it gives in the settings, as upstream.oauth.client, with upstream.oauth.issuer.` };
+    const kept = held.clients.findLast((c) => c.issuer === found.issuer && usable(c));
+    if (kept) return { client: signIn(kept), registration: 'registered' };
     const endpoint = found.server.registration_endpoint;
     if (!fetchable(endpoint, local)) return { problem: 'the server\'s registration_endpoint is not an https address.' };
     let got;
@@ -708,34 +827,17 @@ export function openUpstreamOAuth({ settings, now = Date.now, log = () => {}, fe
     if (secret !== null && !TOKEN_TEXT.test(secret)) return { problem: 'the provider\'s answer to the registration holds a client_secret that cannot be sent.' };
     const method = v.token_endpoint_auth_method ?? (secret === null ? 'none' : 'client_secret_basic');
     if (!AUTH_METHODS.includes(method) || (method === 'none') !== (secret === null)) return { problem: `the provider registered the executor for a way of signing in it does not use (${String(method).slice(0, 40)}).` };
-    const client = { id: v.client_id, secret, auth: method, expires: Number.isInteger(v.client_secret_expires_at) ? v.client_secret_expires_at : 0, redirect: callback };
-    held.clients[found.issuer] = client;
+    const client = { issuer: found.issuer, id: v.client_id, secret, auth: method, expires: Number.isInteger(v.client_secret_expires_at) && v.client_secret_expires_at >= 0 ? v.client_secret_expires_at : 0, redirect: callback };
+    // Taken in by the rule it is read back by (X494): a registration the file could not hold is not kept, nor used.
+    if (!clientOk(client)) return { problem: 'the provider\'s answer to the registration holds a client_id or a client_secret longer than the executor keeps.' };
+    if (!usable(client)) return { problem: 'the provider registered the executor with a client_secret that has ended already (client_secret_expires_at).' };
+    // The registrations of this issuer that can no longer be used go: kept only for new connections, since each connection keeps its own client (X515).
+    held.clients = held.clients.filter((c) => c.issuer !== found.issuer || usable(c));
+    held.clients.push(client);
     remember(null, { secret });
     save(null);
-    return { client, registration: 'registered' };
+    return { client: signIn(client), registration: 'registered' };
   }
-
-  /**
-   * Discovery (X470 to X472), one at a time. With "fresh" false, as the
-   * connection page asks it, what was found within PAGE_KEPT ms (a failure:
-   * PAGE_RETRY ms) is used again, so that opening the page, which anyone
-   * may, makes few requests to the upstream and its provider.
-   */
-  let lastFound = null;
-  let finding = null;
-  const discovered = ({ fresh }) => {
-    if (finding) return finding;
-    if (!fresh && lastFound && now() - lastFound.at < (lastFound.found.problem ? PAGE_RETRY : PAGE_KEPT)) return Promise.resolve(lastFound.found);
-    finding = discoverUpstream({ url: settings.upstream.url, issuer: o.issuer, local, fetch })
-      .then((found) => {
-        lastFound = { at: now(), found };
-        return found;
-      })
-      .finally(() => {
-        finding = null;
-      });
-    return finding;
-  };
 
   /** The metadata document of the executor as a client (X473), served at CLIENT_PATH. */
   function clientDocument() {
@@ -751,20 +853,21 @@ export function openUpstreamOAuth({ settings, now = Date.now, log = () => {}, fe
     clientDocument,
     /** Every token and secret to take out of what goes to an agent, longest first (X481). */
     secrets() {
+      prune();
       const all = new Set(otherSeen);
-      for (const list of accessSeen.values()) for (const t of list) all.add(t);
+      for (const list of accessSeen.values()) for (const a of list) all.add(a.token);
       return [...all].sort((a, b) => b.length - a.length);
-    },
-    /** For the connection page: the provider's issuer and the origin of its authorisation page, which the page's form may be sent on to; or {problem}. */
-    async target() {
-      const found = await discovered({ fresh: false });
-      if (found.problem) return { problem: found.problem };
-      return { issuer: found.issuer, origin: new URL(found.server.authorization_endpoint).origin };
     },
     /** The id of the agent's connection, or null: what an upstream session is held to (X468). */
     connectionOf: (agent) => held.agents[agent]?.id ?? null,
-    /** The names of the agents connected, and those not. */
+    /** The names of the agents connected. */
     connected: () => [...settings.agents.keys()].filter((n) => held.agents[n]),
+    /** Watch what is under way with an agent's connection: "end" is called where the agent is connected again or its tokens go (X519). Gives the function that stops the watch. */
+    watch(agent, connection, end) {
+      const w = { agent, connection, end };
+      watched.add(w);
+      return () => watched.delete(w);
+    },
     /**
      * The access token for one of the agent's calls (X478): renewed first
      * where it ends within RENEW_BEFORE and a refresh token is held. Gives
@@ -799,38 +902,75 @@ export function openUpstreamOAuth({ settings, now = Date.now, log = () => {}, fe
       const f = held.agents[agent];
       return f && f.id === connection ? { token: f.access, connection: f.id } : null;
     },
-    /** The upstream answered 403 insufficient_scope (X480): the scope it named is kept for the next connection. Gives the agent's message. */
+    /**
+     * The upstream answered 403 insufficient_scope (X480): the names it gave
+     * that the connection's scope lacks are kept, for the owner to choose at
+     * the next page; never more than isScope() takes (X518). Nothing is asked
+     * for without the owner's choice. Gives the agent's message.
+     */
     scopeNeeded(agent, scope) {
       const e = held.agents[agent];
+      let kept = false;
       if (e && isScope(scope)) {
-        e.scopeNeeded = joinScopes(e.scopeNeeded, scope);
-        save(agent);
+        const more = joinScopes(e.scopeNeeded, beyond(scope, e.scope));
+        if (more !== null && more !== e.scopeNeeded && isScope(more)) {
+          e.scopeNeeded = more;
+          save(agent);
+        }
+        kept = e.scopeNeeded !== null && beyond(scope, joinScopes(e.scope, e.scopeNeeded)) === null;
       }
-      log({ event: 'upstream-scope-needed', agent });
-      return `The upstream needs a wider scope for this agent's call: the owner must connect this agent to the upstream again, at ${page}, to grant more.`;
+      log({ event: 'upstream-scope-needed', agent, kept });
+      return `The upstream needs a wider scope for this agent's call. The owner can connect this agent again, at ${page}, and choose there to ask for more.`;
     },
     /**
-     * Begin a connection for an agent, once the owner's check has passed
-     * (X475): discovery, registration where needed, and the address to send
-     * the browser to. Gives {to} or {problem}.
+     * The owner's page, once the owner's check has passed (X485): discovery,
+     * once; registration where needed; then, for each agent, whether it is
+     * connected, the scope that would be asked for, and a link to the
+     * provider's authorisation page, its "state", PKCE and agent made now,
+     * waiting CONNECT_LIFE ms and used once. Where a refusal for scope named
+     * more, a second link asks for it too. The links of an earlier page end.
+     * Gives {issuer, registration, agents: [{agent, connected, connectedTo,
+     * links: [{kind, scope, more, href}], problem}]}, or {problem}.
      */
-    async begin(agent) {
-      const found = await discovered({ fresh: true });
+    async prepare() {
+      const found = await discoverUpstream({ url: settings.upstream.url, issuer: o.issuer, local, fetch });
       if (found.problem) return { problem: found.problem };
+      // Taken in by the rule the file is read by (X494): what a connection would keep of discovery fits it.
+      if (!filled(found.issuer) || !filled(found.resource) || !filled(found.server.token_endpoint)) return { problem: 'the issuer, the resource or the token endpoint found is longer than 8,192 characters, the most the executor keeps.' };
       const reg = await clientFor(found);
       if (reg.problem) return { problem: reg.problem };
-      const scope = scopeToAsk({ agentScope: settings.agents.get(agent)?.upstreamScope ?? null, settingsScope: o.scope, found, before: held.agents[agent] ?? null });
-      const verifier = randomBytes(32).toString('base64url');
-      const state = randomBytes(32).toString('base64url');
-      tidy();
-      // A new connection begun for an agent ends any that waits for the same agent.
-      for (const [k, w] of waiting) if (w.agent === agent) waiting.delete(k);
-      waiting.set(state, { agent, verifier, issuer: found.issuer, resource: found.resource, client: reg.client, registration: reg.registration, scope, tokenEndpoint: found.server.token_endpoint, issParameter: found.server.authorization_response_iss_parameter_supported === true, fallback: found.fallback, expires: now() + CONNECT_LIFE });
-      const to = new URL(found.server.authorization_endpoint);
-      const params = { response_type: 'code', client_id: reg.client.id, redirect_uri: callback, code_challenge: createHash('sha256').update(verifier).digest('base64url'), code_challenge_method: 'S256', state, resource: found.resource, ...(scope ? { scope } : {}) };
-      for (const [k, v] of Object.entries(params)) to.searchParams.append(k, v);
-      log({ event: 'upstream-connect-begun', agent, issuer: found.issuer, registration: reg.registration, ...(found.fallback ? { resourceMetadata: 'origin' } : {}) });
-      return { to: to.href };
+      // The links of an earlier page end: so at most two for each agent wait.
+      waiting.clear();
+      const challenge = (verifier) => createHash('sha256').update(verifier).digest('base64url');
+      const linkFor = (agent, kind, scope, more) => {
+        const verifier = randomBytes(32).toString('base64url');
+        const state = randomBytes(32).toString('base64url');
+        waiting.set(state, { agent, verifier, issuer: found.issuer, resource: found.resource, client: reg.client, registration: reg.registration, scope, tokenEndpoint: found.server.token_endpoint, issParameter: found.server.authorization_response_iss_parameter_supported === true, fallback: found.fallback, expires: now() + CONNECT_LIFE });
+        const to = new URL(found.server.authorization_endpoint);
+        const params = { response_type: 'code', client_id: reg.client.id, redirect_uri: callback, code_challenge: challenge(verifier), code_challenge_method: 'S256', state, resource: found.resource, ...(scope ? { scope } : {}) };
+        for (const [k, v] of Object.entries(params)) to.searchParams.append(k, v);
+        return { kind, scope, more, href: to.href };
+      };
+      const rows = [];
+      for (const agent of settings.agents.keys()) {
+        const e = held.agents[agent];
+        const agentScope = settings.agents.get(agent)?.upstreamScope ?? null;
+        const scope = scopeToAsk({ agentScope, settingsScope: o.scope, found });
+        const row = { agent, connected: Boolean(e), connectedTo: e?.issuer ?? null, links: [], problem: null };
+        if (scope !== null && !isScope(scope)) row.problem = 'The scope to ask for is longer than 1,024 characters, the most the executor sends. Name a shorter one in upstream.oauth.scope, or in the agent\'s upstreamScope.';
+        else {
+          row.links.push(linkFor(agent, 'settings', scope, null));
+          const more = e?.scopeNeeded ? beyond(e.scopeNeeded, scope) : null;
+          if (more) {
+            const wider = scopeToAsk({ agentScope, settingsScope: o.scope, found, more });
+            if (isScope(wider)) row.links.push(linkFor(agent, 'wider', wider, more));
+            else row.problem = 'The wider scope the upstream named, with the one the settings name, is longer than 1,024 characters, the most the executor sends, so it is not offered.';
+          }
+        }
+        rows.push(row);
+      }
+      log({ event: 'upstream-page-shown', issuer: found.issuer, registration: reg.registration, links: rows.reduce((n, r) => n + r.links.length, 0), ...(found.fallback ? { resourceMetadata: 'origin' } : {}) });
+      return { issuer: found.issuer, registration: reg.registration, life: CONNECT_LIFE, agents: rows };
     },
     /**
      * The provider's answer at the callback (X475, X476): {status, title,
@@ -844,7 +984,8 @@ export function openUpstreamOAuth({ settings, now = Date.now, log = () => {}, fe
       const st = query.get('state');
       const w = st === null ? undefined : waiting.get(st);
       if (!w) return { status: 400, title: 'The connection was not made', lines: ['This answer is not one the executor waits for: it was used already, or it ended, or it was never begun here. Begin again at the connection page.'] };
-      waiting.delete(st);
+      // One link of the agent's taken: its other link, if any, ends with it.
+      for (const [k, other] of waiting) if (other.agent === w.agent) waiting.delete(k);
       const iss = query.get('iss');
       if ((iss !== null && iss !== w.issuer) || (iss === null && w.issParameter)) {
         log({ event: 'upstream-connect-failed', agent: w.agent, code: iss === null ? 'iss-missing' : 'iss-differs' });
@@ -858,25 +999,34 @@ export function openUpstreamOAuth({ settings, now = Date.now, log = () => {}, fe
       }
       const code = query.get('code');
       if (!code) return { status: 400, title: 'The connection was not made', lines: ['The answer holds no code.'] };
-      const got = await tokenRequest(w.tokenEndpoint, { grant_type: 'authorization_code', code, redirect_uri: callback, code_verifier: w.verifier, resource: w.resource }, w.client, { now, fetch });
-      if (got.error) {
-        log({ event: 'upstream-connect-failed', agent: w.agent, code: got.error });
-        if (got.error === 'invalid_client' && w.registration === 'registered') dropRegistration(w.issuer, w.agent);
-        return { status: 502, title: 'The connection was not made', lines: [`The provider's token endpoint refused the code (${got.error}).${got.error === 'invalid_client' && w.registration === 'registered' ? ' The executor registers itself again at the next connection.' : ''}`, 'Begin again at the connection page.'] };
+      // A client by hand goes to the provider that registered it alone (X514): checked again where its secret would be sent.
+      if (w.registration === 'settings' && w.issuer !== byHandIssuer) {
+        log({ event: 'upstream-connect-failed', agent: w.agent, code: 'issuer-not-the-clients' });
+        return { status: 400, title: 'The connection was not made', lines: ['This connection was begun with another provider than the one upstream.oauth.issuer names, so the client registered by hand is not sent to it.'] };
       }
+      const got = await tokenRequest(w.tokenEndpoint, { grant_type: 'authorization_code', code, redirect_uri: callback, code_verifier: w.verifier, resource: w.resource }, w.client, { now, fetch });
       const t = got.tokens;
-      // A new connection replaces the agent's one before, with its tokens (X468).
-      const e = { id: randomBytes(16).toString('base64url'), issuer: w.issuer, resource: w.resource, tokenEndpoint: w.tokenEndpoint, registration: w.registration, clientId: w.client.id, scope: t.scope === undefined ? w.scope : t.scope, access: t.access, expires: t.expires, refresh: t.refresh, connected: now(), fallback: w.fallback, scopeNeeded: null };
+      // A new connection replaces the agent's one before, with its tokens (X468); it keeps the client it was made with (X515).
+      const e = t ? { id: randomBytes(16).toString('base64url'), issuer: w.issuer, resource: w.resource, tokenEndpoint: w.tokenEndpoint, registration: w.registration, client: signIn(w.client), scope: t.scope === undefined ? w.scope : t.scope, access: t.access, expires: t.expires, refresh: t.refresh, connected: now(), fallback: w.fallback, scopeNeeded: null } : null;
+      // Taken in by the rule the file is read by (X494).
+      const refused = got.error ?? (agentOk(e) ? null : 'not-usable');
+      if (refused) {
+        log({ event: 'upstream-connect-failed', agent: w.agent, code: refused });
+        if (refused === 'invalid_client' && w.registration === 'registered') dropRegistration(w.issuer, w.client.id, w.agent);
+        return { status: 502, title: 'The connection was not made', lines: [`The provider's token endpoint refused the code (${refused}).${refused === 'invalid_client' && w.registration === 'registered' ? ' The executor registers itself again at the next connection.' : ''}`, 'Begin again at the connection page.'] };
+      }
       held.agents[w.agent] = e;
-      remember(w.agent, t);
+      remember(w.agent, { ...t, secret: e.client.secret });
       const kept = save(w.agent);
+      // What was under way with the connection before ends (X519).
+      endWatched(w.agent);
       log({ event: 'upstream-connected', agent: w.agent, issuer: e.issuer, registration: e.registration, scope: e.scope });
       return {
         status: 200,
         title: `Agent ${w.agent} is connected to the upstream`,
         lines: [
           `Agent ${w.agent} now reaches ${settings.upstream.url} with the account you signed in with at ${e.issuer}.`,
-          `Scope granted: ${e.scope ?? 'none named'}.`,
+          `Scope: ${e.scope ?? 'none named'}${t.scope === undefined ? ' (the scope asked for: the provider named none in its answer)' : ''}.`,
           `The access token ends ${e.expires === null ? 'when the upstream refuses it (the provider gave no end)' : `at ${new Date(e.expires).toISOString()}`}; ${e.refresh ? 'a refresh token is held, so the executor renews it itself' : 'no refresh token was given, so the agent must be connected again when it ends'}.`,
           ...(kept ? [] : ['The tokens file could not be written yet. The executor uses the tokens and tries the write again every second.']),
         ],

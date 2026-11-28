@@ -755,7 +755,7 @@ async function main(args) {
 
 /** "upstream": OAuth towards the upstream, on a stopped executor (DESIGN.md, X477, X483). */
 async function upstreamCommand(args) {
-  const { describeFound, discoverUpstream, forgetUpstream, readTokensFile, readTokensKey, registrationWay, scopeToAsk, writeNewKey, CALLBACK_PATH, CLIENT_PATH } = await import('./upstream-oauth.mjs');
+  const { describeFound, discoverUpstream, forgetUpstream, printable, readTokensFile, readTokensKey, registrationWay, scopeToAsk, writeNewKey, CALLBACK_PATH, CLIENT_PATH } = await import('./upstream-oauth.mjs');
   const ways = ['--discover', '--forget', '--new-key'].filter((a) => args.includes(a));
   if (ways.length !== 1) throw new Error('upstream takes one of --discover, --forget [<agent>] and --new-key <file>. Nothing was done.');
   if (ways[0] === '--new-key') {
@@ -788,9 +788,10 @@ async function upstreamCommand(args) {
     // A local address is fetched over plain HTTP only where the executor's own issuer is one (X476); with --url, where the upstream's address is one.
     const local = settings ? settings.oauth.issuer.startsWith('http:') : parsed.protocol === 'http:' && ['127.0.0.1', 'localhost'].includes(parsed.hostname);
     const found = await discoverUpstream({ url, issuer, local });
-    process.stdout.write(`What the executor finds for ${url} (requests with no credential; nothing is registered and no browser is opened):\n${found.steps.map((s, i) => `  ${i + 1}. ${s}\n`).join('')}`);
+    // What the upstream and its provider sent reaches the terminal with no control character of theirs (X517).
+    process.stdout.write(`What the executor finds for ${printable(url)} (requests with no credential; nothing is registered and no browser is opened):\n${found.steps.map((s, i) => `  ${i + 1}. ${printable(s)}\n`).join('')}`);
     if (found.problem) {
-      process.stdout.write(`Refused: ${found.problem}\n`);
+      process.stdout.write(`Refused: ${printable(found.problem)}\n`);
       return 1;
     }
     const s = found.server;
@@ -798,7 +799,7 @@ async function upstreamCommand(args) {
     let kept = null;
     if (settings) {
       try {
-        kept = readTokensFile(settings.upstream.oauth.tokens, readTokensKey(settings.upstream.oauth.key)).clients[found.issuer] ?? null;
+        kept = readTokensFile(settings.upstream.oauth.tokens, readTokensKey(settings.upstream.oauth.key)).clients.findLast((c) => c.issuer === found.issuer) ?? null;
       } catch {
         kept = null;
       }
@@ -812,7 +813,7 @@ async function upstreamCommand(args) {
     const scopes = settings
       ? [...settings.agents].map(([name, paths]) => `  scope asked for, agent ${name}: ${scopeToAsk({ agentScope: paths.upstreamScope ?? null, settingsScope: settings.upstream.oauth.scope, found }) ?? 'none'}\n`).join('')
       : `  scope asked for: ${scopeToAsk({ found }) ?? 'none'}\n`;
-    process.stdout.write(`${describeFound(found)}  registration: ${registration}\n${scopes}`);
+    process.stdout.write(`${describeFound(found)}  registration: ${printable(registration)}\n${scopes}`);
     return way === null ? 1 : 0;
   }
   const at = args.indexOf('--forget');
@@ -830,6 +831,10 @@ async function upstreamCommand(args) {
   let done;
   try {
     done = forgetUpstream(settings, agent);
+  } catch (e) {
+    // With an agent named, a file that cannot be opened is left as it is (X516).
+    process.stderr.write(`provared-mcp-executor: ${e.message}\n`);
+    return 1;
   } finally {
     await lock.release();
   }

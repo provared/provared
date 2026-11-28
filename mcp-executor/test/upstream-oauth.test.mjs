@@ -23,17 +23,28 @@ test('the whole flow, with dynamic registration: the page, the owner, the provid
     const listening = events(w, 'upstream-oauth')[0];
     assert.equal(listening.page, `${w.issuer}/oauth/upstream`);
     assert.deepEqual(listening.notConnected, ['alpha', 'beta']);
+    const asked = w.stand.seen.length;
     const page = await connectPage(w);
     assert.equal(page.status, 200, page.body);
-    assert.match(page.headers['content-security-policy'], new RegExp(`default-src 'none'.*form-action 'self' ${w.stand.as.base}.*frame-ancestors 'none'`));
+    // Before the owner's check: no request to anyone, and the form goes to the executor alone (X485).
+    assert.equal(w.stand.seen.length, asked, 'the page asks nothing of the upstream or its provider');
+    assert.match(page.headers['content-security-policy'], /default-src 'none'.*form-action 'self'; frame-ancestors 'none'/);
     assert.equal(page.headers['x-frame-options'], 'DENY');
     assert.equal(page.headers['referrer-policy'], 'same-origin');
     assert.match(page.body, /<form method="post" action="\/oauth\/upstream">/);
-    assert.match(page.body, /value="approve">Connect</);
+    assert.match(page.body, /value="approve">Continue</);
 
     const b = await beginConnect(w, 'alpha', { request: page.request });
-    assert.equal(b.status, 303, b.body);
-    assert.equal(b.headers['referrer-policy'], 'no-referrer');
+    assert.equal(b.status, 200, b.body);
+    assert.match(b.headers['content-security-policy'], /form-action 'self'; /);
+    assert.equal(b.headers['cache-control'], 'no-store');
+    // A link for each agent, the provider's issuer and the scope named on the page.
+    assert.deepEqual(b.links.map((l) => `${l.agent} ${l.kind}`), ['alpha settings', 'beta settings']);
+    assert.ok(b.body.includes(`whose issuer is ${w.stand.issuer()}`), b.body);
+    assert.match(b.body, /Not connected\./);
+    assert.match(b.body, /scope asked for: read offline_access/);
+    assert.notEqual(b.links[0].to.searchParams.get('state'), b.links[1].to.searchParams.get('state'));
+    assert.notEqual(b.links[0].to.searchParams.get('code_challenge'), b.links[1].to.searchParams.get('code_challenge'));
     assert.equal(`${b.to.origin}${b.to.pathname}`, `${w.stand.as.base}/authorize`);
     const p = Object.fromEntries(b.to.searchParams);
     assert.equal(p.response_type, 'code');
@@ -53,7 +64,7 @@ test('the whole flow, with dynamic registration: the page, the owner, the provid
     const done = await send('GET', back.href);
     assert.equal(done.status, 200, done.body);
     assert.match(done.body, /Agent alpha is connected to the upstream/);
-    assert.match(done.body, /Scope granted: read offline_access/);
+    assert.match(done.body, /Scope: read offline_access/);
     assert.match(done.body, /a refresh token is held/);
     const tokenRequest = w.stand.tokenRequests.at(-1).form;
     assert.equal(tokenRequest.grant_type, 'authorization_code');
@@ -181,7 +192,7 @@ test('the resource\'s metadata: named by the 401, at the path-inserted address, 
     try {
       await connectAgent(w, 'alpha');
       assert.equal(JSON.parse(resultText(await call(w, 'alpha', 'echo', {}))).account, 'account-one', prmAt);
-      if (prmAt === 'root') assert.equal(w.stand.hits.get(`${w.stand.rs.base}/.well-known/oauth-protected-resource/mcp`), 2, 'the path-inserted address is tried first (once at the page, once at the connection)');
+      if (prmAt === 'root') assert.equal(w.stand.hits.get(`${w.stand.rs.base}/.well-known/oauth-protected-resource/mcp`), 1, 'the path-inserted address is tried first, once, after the owner\'s check');
     } finally {
       await w.close();
     }
@@ -190,7 +201,7 @@ test('the resource\'s metadata: named by the 401, at the path-inserted address, 
   try {
     const c = await connectAgent(w, 'alpha');
     assert.equal(c.begun.to.searchParams.get('resource'), w.stand.url, 'the resource sent is the upstream\'s address');
-    assert.ok(events(w, 'upstream-connect-begun').some((e) => e.resourceMetadata === 'origin'));
+    assert.ok(events(w, 'upstream-page-shown').some((e) => e.resourceMetadata === 'origin'));
     assert.equal(JSON.parse(resultText(await call(w, 'alpha', 'echo', {}))).account, 'account-one');
   } finally {
     await w.close();
@@ -201,7 +212,7 @@ test('the issuer: settable where the upstream\'s host names another; one whose m
   // The MCP server's host publishes server metadata whose issuer is another address: refused.
   const w = await upstreamWorld({ cfg: { prmAt: 'none', rsMetadata: true, rsMetadataIssuer: 'https://login.example' } });
   try {
-    const page = await connectPage(w);
+    const page = await beginConnect(w, 'alpha');
     assert.equal(page.status, 502);
     assert.match(page.body, /names the issuer &#34;https:\/\/login\.example&#34;/);
     assert.equal(w.stand.hits.get(`${w.stand.rs.base}/.well-known/openid-configuration`), undefined, 'the next address is not tried');
@@ -216,7 +227,7 @@ test('the issuer: settable where the upstream\'s host names another; one whose m
   // Where the resource's metadata names servers, the issuer set must be one of them.
   const v = await upstreamWorld({ oauth: { issuer: 'https://not-listed.example' } });
   try {
-    const page = await connectPage(v);
+    const page = await beginConnect(v, 'alpha');
     assert.equal(page.status, 502);
     assert.match(page.body, /is not one of the servers/);
   } finally {
@@ -227,14 +238,14 @@ test('the issuer: settable where the upstream\'s host names another; one whose m
     const x = await upstreamWorld({ cfg: { issuerPath: '/tenant/one', metadataAt } });
     try {
       await connectAgent(x, 'alpha');
-      assert.equal(x.stand.hits.get(`${x.stand.as.base}${x.stand.metadataPaths()[0]}`), 2, metadataAt);
+      assert.equal(x.stand.hits.get(`${x.stand.as.base}${x.stand.metadataPaths()[0]}`), 1, metadataAt);
     } finally {
       await x.close();
     }
   }
   const y = await upstreamWorld({ cfg: { issuerPath: '/mcp', metadataAt: 'all', metaIssuer: `http://127.0.0.1:1/mcp` } });
   try {
-    const page = await connectPage(y);
+    const page = await beginConnect(y, 'alpha');
     assert.equal(page.status, 502);
     assert.equal(y.stand.hits.get(`${y.stand.as.base}/.well-known/oauth-authorization-server/mcp`), 1);
     assert.equal(y.stand.hits.get(`${y.stand.as.base}/.well-known/openid-configuration/mcp`), undefined, 'the next address is not tried in its place');
@@ -247,7 +258,7 @@ test('PKCE: absent, or without S256, is refused; S256 beside plain is taken', as
   for (const pkce of [null, ['plain']]) {
     const w = await upstreamWorld({ cfg: { pkce } });
     try {
-      const page = await connectPage(w);
+      const page = await beginConnect(w, 'alpha');
       assert.equal(page.status, 502);
       assert.match(page.body, /does not offer PKCE with S256/);
     } finally {
@@ -276,7 +287,7 @@ test('the resource: sent as the metadata writes it, on the request and both toke
     assert.equal(w.stand.tokenRequests[1].form.scope, undefined, 'no scope on a renewal');
     w.stand.cfg.resource = `${w.stand.rs.base}/other`;
     await reopen(w);
-    const page = await connectPage(w);
+    const page = await beginConnect(w, 'alpha');
     assert.equal(page.status, 502);
     assert.match(page.body, /which is not the upstream&#39;s address/);
   } finally {
@@ -307,13 +318,18 @@ test('state: an unknown, a spent and an expired one are refused, and nothing is 
     const twice = await send('GET', `${back2.href}&code=another`);
     assert.equal(twice.status, 400);
     assert.match(twice.body, /names code more than once/);
-    // A new connection begun for an agent ends the one that waits for the same agent; another agent's still waits.
+    // A new page ends the links of the one before; each of its own links waits, one for each agent.
     const first = await atProvider(w, (await beginConnect(w, 'beta')).to);
-    const forAlpha = await atProvider(w, (await beginConnect(w, 'alpha')).to);
-    const second = await atProvider(w, (await beginConnect(w, 'beta')).to);
-    assert.equal((await send('GET', first.href)).status, 400, 'ended by the later one');
+    const later = await beginConnect(w, 'beta');
+    const forAlpha = await atProvider(w, later.links.find((l) => l.agent === 'alpha').to);
+    const second = await atProvider(w, later.to);
+    assert.equal((await send('GET', first.href)).status, 400, 'ended by the later page');
     assert.equal((await send('GET', second.href)).status, 200);
     assert.equal((await send('GET', forAlpha.href)).status, 200);
+    // The callback takes GET alone: a HEAD spends nothing (X520).
+    const third = await atProvider(w, (await beginConnect(w, 'beta')).to);
+    assert.equal((await send('HEAD', third.href)).status, 405);
+    assert.equal((await send('GET', third.href)).status, 200, 'the state is still waiting after the HEAD');
   } finally {
     await w.close();
   }
@@ -348,7 +364,7 @@ test('documents: a redirection is never followed; one too large or not JSON is r
   for (const [cfg, words] of [[{ metaMode: 'big' }, /longer than 65536 bytes/], [{ metaMode: 'not-json' }, /not JSON/]]) {
     const w = await upstreamWorld({ cfg });
     try {
-      const page = await connectPage(w);
+      const page = await beginConnect(w, 'alpha');
       assert.equal(page.status, 502);
       assert.match(page.body, words);
     } finally {
@@ -369,7 +385,7 @@ test('documents: a redirection is never followed; one too large or not JSON is r
       res.writeHead(302, { location: `${w.stand.rs.base}/elsewhere` });
       res.end();
     });
-    const page = await connectPage(w);
+    const page = await beginConnect(w, 'alpha');
     assert.equal(page.status, 502);
     assert.match(page.body, /the answer was 302/);
     assert.ok(!w.stand.seen.some((s) => s.url.endsWith('/elsewhere')), 'not followed');
@@ -395,9 +411,9 @@ test('the connection page takes the owner\'s passkey alone: a check that says re
     assert.equal((await beginConnect(w, 'alpha', { fields: { owner: 'wrong' } })).status, 403);
     assert.equal((await beginConnect(w, 'alpha', { origin: 'https://elsewhere.example' })).status, 403);
     assert.equal((await beginConnect(w, 'alpha', { origin: null })).status, 403);
-    assert.equal((await beginConnect(w, 'nobody')).status, 400);
+    assert.equal(w.stand.seen.length, 0, 'no refused answer asked anything of the upstream or its provider');
     const page = await connectPage(w);
-    assert.equal((await beginConnect(w, 'alpha', { request: page.request })).status, 303);
+    assert.equal((await beginConnect(w, 'alpha', { request: page.request })).status, 200);
     assert.equal((await beginConnect(w, 'alpha', { request: page.request })).status, 400, 'a page is used once');
     // A client's request at the authorisation page is not one of this page's, and this page's is not one of that page's.
     const asClient = await send('POST', `${w.issuer}/oauth/authorize`, { headers: { 'content-type': 'application/x-www-form-urlencoded', origin: w.issuer }, body: new URLSearchParams({ request: (await connectPage(w)).request, agent: 'alpha', decision: 'approve', owner: OWNER_WORD }).toString() });
@@ -437,7 +453,7 @@ test('with the executor\'s own check: no owner yet, the page says to set up the 
     // The passkey: the page's own steps, the challenge sealed into this page's request.
     const fields = await prove(w, passkey)((await connectPage(w)).request);
     const b = await beginConnect(w, 'alpha', { request: fields.request, fields });
-    assert.equal(b.status, 303, b.body);
+    assert.equal(b.status, 200, b.body);
     const r = await send('GET', (await atProvider(w, b.to)).href);
     assert.equal(r.status, 200, r.body);
   } finally {

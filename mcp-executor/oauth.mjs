@@ -984,32 +984,48 @@ export function openFrontDoor({ settings, now = Date.now, log = () => {}, ownerC
   const upstreamPaths = upstream ? Object.values(upstream.paths) : [];
   const upstreamProblem = (res, status, text) => sendPage(res, status, 'The upstream cannot be connected', `<p>${escape(text)}</p>`);
 
-  /** GET /oauth/upstream: choose the agent; the owner's check, by the passkey alone (X482). */
-  async function upstreamPage(res) {
+  /**
+   * GET /oauth/upstream: a title and the owner's check, by the passkey alone
+   * (X482), and nothing else: no name of the executor, the upstream, the
+   * provider or any agent, and no request to anyone, since anyone may open
+   * it (X485). Its form goes to this executor alone (form-action 'self').
+   */
+  function upstreamPage(res) {
     if (!ownerCheck) return upstreamProblem(res, 503, 'No owner\'s check is set up on this executor, so no agent can be connected here.');
     if (given === undefined && !state.owner) return upstreamProblem(res, 409, 'This executor has no owner yet. Set up the owner first: stop the executor, run "provared-mcp-executor owner" on the server, start it again and open the link it prints. Then come back to this page.');
-    // Where the browser goes once the owner has passed: the provider's authorisation page, whose origin the page's form may be sent on to (X212).
-    const target = await upstream.target();
-    if (target.problem) return upstreamProblem(res, 502, `The upstream's authorisation server was not found, or is not usable: ${target.problem}`);
-    const names = [...settings.agents.keys()];
-    const connected = upstream.connected();
     const sealed = seals.seal({ id: newToken(), kind: 'upstream', expires: now() + REQUEST_LIFE });
     const check = typeof ownerCheck.passkeyForm === 'function' ? ownerCheck.passkeyForm() : ownerCheck.form();
     const body = [
-      `<p>This connects one agent of ${escape(settings.name ?? 'this executor')} to the upstream at ${escape(settings.upstream.url)}. You sign in at the upstream's provider (${escape(target.issuer)}) with the account that agent is to act as, and approve there. The executor then keeps that agent's tokens, encrypted, and sends them on that agent's calls only.</p>`,
-      `<p>Connected now: ${escape(connected.length > 0 ? connected.join(', ') : 'none')}. A new connection for an agent replaces the one it had.</p>`,
-      '<p><strong>Connect only when you began this yourself, just now.</strong></p>',
       `<form method="post" action="${upstream.paths.page}">`,
       `<input type="hidden" name="request" value="${escape(sealed)}">`,
-      `<p><label>The agent <select name="agent">${names.map((n) => `<option value="${escape(n)}">${escape(n)}${connected.includes(n) ? ' (connected)' : ''}</option>`).join('')}</select></label></p>`,
       check,
-      '<p><button type="submit" name="decision" value="approve">Connect</button></p>',
+      '<p><button type="submit" name="decision" value="approve">Continue</button></p>',
       '</form>',
     ].join('\n');
-    sendPage(res, 200, 'Connect an agent to the upstream', body, { formTo: [target.origin], scripts: ownerCheck.scripts === true });
+    sendPage(res, 200, 'Connect the upstream', body, { scripts: ownerCheck.scripts === true });
   }
 
-  /** POST /oauth/upstream: the owner's check, then the browser is sent to the provider (X475, X482). */
+  /** The page the owner's check is answered with (X485): each agent, whether it is connected, the provider's issuer, the scope that would be asked for, and its links to the provider. */
+  function upstreamAgents(res, ready) {
+    const rows = ready.agents.map((r) => {
+      const links = r.links.map((l) => `<li><a class="connect" data-agent="${escape(r.agent)}" data-kind="${l.kind}" href="${escape(l.href)}">${l.kind === 'wider' ? `Connect ${escape(r.agent)}, asking for more: ${escape(l.more)}` : `Connect ${escape(r.agent)}`}</a> (scope asked for: ${escape(l.scope ?? 'none named')})</li>`);
+      return [
+        `<h2>Agent ${escape(r.agent)}</h2>`,
+        `<p>${r.connected ? `Connected now, to ${escape(r.connectedTo)}. A new connection replaces this one.` : 'Not connected.'}</p>`,
+        ...(r.links.some((l) => l.kind === 'wider') ? ['<p>The upstream refused a call of this agent for want of scope, and named more. The first link asks for the scope the settings name; the second asks for more as well. Nothing more is asked for unless you choose the second.</p>'] : []),
+        ...(r.problem ? [`<p>${escape(r.problem)}</p>`] : []),
+        links.length ? `<ul>\n${links.join('\n')}\n</ul>` : '',
+      ].join('\n');
+    });
+    const body = [
+      `<p>The upstream at ${escape(settings.upstream.url)}, through its provider, whose issuer is ${escape(ready.issuer)}. Choose an agent's link, then sign in at the provider with the account that agent is to act as, and approve there. The executor then keeps that agent's tokens, encrypted, and sends them on that agent's calls only.</p>`,
+      `<p>Each link can be used once, within ${Math.round(ready.life / 60000)} minutes; opening this page again ends them.</p>`,
+      ...rows,
+    ].join('\n');
+    sendPage(res, 200, 'Connect an agent to the upstream', body);
+  }
+
+  /** POST /oauth/upstream: the owner's check, then discovery, registration where needed, and the agents' page (X475, X482, X485). */
   async function upstreamBegin(req, res) {
     if (req.headers.origin !== issuer) {
       req.resume();
@@ -1021,10 +1037,8 @@ export function openFrontDoor({ settings, now = Date.now, log = () => {}, ownerC
     tidy();
     const r = waitingUpstream(form.get('request'));
     if (!r) return upstreamProblem(res, 400, 'This page has ended or is not known. Open the connection page again.');
-    if (form.get('decision') !== 'approve') return upstreamProblem(res, 400, 'The answer is not Connect.');
+    if (form.get('decision') !== 'approve') return upstreamProblem(res, 400, 'The answer is not Continue.');
     if (!ownerCheck) return upstreamProblem(res, 503, 'No owner\'s check is set up on this executor, so no agent can be connected.');
-    const agent = form.get('agent');
-    if (!settings.agents.has(agent)) return upstreamProblem(res, 400, 'That is not an agent of the settings.');
     // The passkey alone (X482): the recovery code's box is not read here, so a code typed into a form sent here is not spent.
     const fields = new URLSearchParams(form);
     fields.delete(FIELD_RECOVERY);
@@ -1041,16 +1055,18 @@ export function openFrontDoor({ settings, now = Date.now, log = () => {}, ownerC
     }
     if (answered.has(r.id)) return upstreamProblem(res, 400, 'This page has ended or is not known. Open the connection page again.');
     answered.set(r.id, r.expires);
-    const begun = await upstream.begin(agent);
-    if (begun.problem) return upstreamProblem(res, 502, `The upstream cannot be connected: ${begun.problem}`);
-    redirect(res, begun.to);
+    // Only now, the owner proved: discovery, and what it found, shown to the owner alone (X485).
+    const ready = await upstream.prepare();
+    if (ready.problem) return upstreamProblem(res, 502, `The upstream's authorisation server was not found, or is not usable: ${ready.problem}`);
+    upstreamAgents(res, ready);
   }
 
   /** The executor's own addresses for the upstream: the page, the callback, the client's document. */
   async function upstreamTake(req, res, path) {
     if (path === upstream.paths.page && req.method === 'POST') return upstreamBegin(req, res);
     req.resume();
-    if (req.method !== 'GET' && req.method !== 'HEAD') return upstreamProblem(res, 405, path === upstream.paths.page ? 'The page takes GET and POST.' : 'This address takes GET.');
+    // The callback takes GET alone: a HEAD would spend a "state" with no page to show for it (X520).
+    if (path === upstream.paths.callback ? req.method !== 'GET' : req.method !== 'GET' && req.method !== 'HEAD') return upstreamProblem(res, 405, path === upstream.paths.page ? 'The page takes GET and POST.' : 'This address takes GET.');
     if (path === upstream.paths.client) return sendJson(res, 200, upstream.clientDocument(), { 'cache-control': 'max-age=3600' });
     if (path === upstream.paths.page) return upstreamPage(res);
     const a = await upstream.answer(new URL(req.url, issuer).searchParams);

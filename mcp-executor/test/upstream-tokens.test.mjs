@@ -14,9 +14,9 @@ import { fileURLToPath } from 'node:url';
 
 const { call, beginSession, post, request } = await import('./http-world.mjs');
 const { CREDENTIAL_REMOVED, checkHttpConfig, readHttpSettings } = await import('../http.mjs');
-const { reopen } = await import('./oauth-world.mjs');
+const { reopen, send } = await import('./oauth-world.mjs');
 const { TOKENS_AAD, WRITE_RETRY, openTokens, readTokensKey, sealTokens } = await import('../upstream-oauth.mjs');
-const { upstreamWorld, connectAgent, resultText } = await import('./upstream-world.mjs');
+const { upstreamWorld, atProvider, beginConnect, connectAgent, resultText } = await import('./upstream-world.mjs');
 const { until } = await import('./world.mjs');
 
 const BIN = fileURLToPath(new URL('../bin.mjs', import.meta.url));
@@ -65,9 +65,11 @@ test('the tokens file: AES-256-GCM under the key, a new nonce at each write, the
     w.executor = null;
     const good = readFileSync(w.tokensPath, 'utf8');
     const key = readFileSync(w.keyPath, 'utf8');
+    // Each refusal leaves the file byte for byte as it was before the start was tried.
     const stops = async (why) => {
+      const before = readFileSync(w.tokensPath);
       await assert.rejects(reopen(w), why);
-      assert.ok(!existsSync(w.tokensPath) || readFileSync(w.tokensPath, 'utf8') !== '' , 'the file is not replaced');
+      assert.ok(readFileSync(w.tokensPath).equals(before), 'the file is left byte for byte as it was');
     };
     // Another key.
     writeFileSync(w.keyPath, `${Buffer.alloc(32, 7).toString('base64url')}\n`);
@@ -80,12 +82,17 @@ test('the tokens file: AES-256-GCM under the key, a new nonce at each write, the
     writeFileSync(w.tokensPath, JSON.stringify(changed));
     await stops(/the key does not open the file/);
     // Another form: plain JSON, or a member more.
-    writeFileSync(w.tokensPath, JSON.stringify({ agents: {}, clients: {} }));
+    writeFileSync(w.tokensPath, JSON.stringify({ agents: {}, clients: [] }));
     await stops(/not in the form the executor writes/);
     writeFileSync(w.tokensPath, JSON.stringify({ ...JSON.parse(good), more: 1 }));
     await stops(/not in the form the executor writes/);
     // Encrypted right, with an inside of another form.
-    writeFileSync(w.tokensPath, sealTokens(readTokensKey({ file: w.keyPath }), { agents: { alpha: { access: 'x' } }, clients: {} }));
+    writeFileSync(w.tokensPath, sealTokens(readTokensKey({ file: w.keyPath }), { agents: { alpha: { access: 'x' } }, clients: [] }));
+    await stops(/not in the form the executor writes/);
+    // A text longer than the executor keeps, in a file of the right form otherwise (X494).
+    const long = openTokens(readTokensKey({ file: w.keyPath }), good);
+    long.agents.alpha.access = 'a'.repeat(8193);
+    writeFileSync(w.tokensPath, sealTokens(readTokensKey({ file: w.keyPath }), long));
     await stops(/not in the form the executor writes/);
     writeFileSync(w.tokensPath, good);
     // A key of another length, or not base64url, or none.
@@ -192,10 +199,39 @@ test('a refusal for scope (X480): the agent is told to have the owner connect ag
     w.stand.cfg.insufficient = 'echo';
     const r = await call(w, 'alpha', 'echo', {});
     assert.match(JSON.stringify(r.json), /needs a wider scope for this agent/);
-    assert.ok(events(w, 'upstream-scope-needed').some((e) => e.agent === 'alpha'));
+    assert.ok(events(w, 'upstream-scope-needed').some((e) => e.agent === 'alpha' && e.kept === true));
     w.stand.cfg.insufficient = null;
-    const c = await connectAgent(w, 'alpha');
+    // The next page: two links for alpha, the settings' scope and, chosen apart, the wider one, its extra names shown (X518); one for beta.
+    const page = await beginConnect(w, 'alpha');
+    assert.deepEqual(page.links.map((l) => `${l.agent} ${l.kind} ${l.to.searchParams.get('scope')}`), ['alpha settings read', 'alpha wider read write', 'beta settings read']);
+    assert.match(page.body, /asking for more: write/);
+    // The settings' link asks for no more than the settings, and taking it ends the other.
+    const plain = await send('GET', (await atProvider(w, page.to)).href);
+    assert.equal(plain.status, 200, plain.body);
+    assert.equal(w.stand.authorize.at(-1).scope, 'read');
+    const wider = await send('GET', (await atProvider(w, page.links[1].to)).href);
+    assert.equal(wider.status, 400, 'the other link of the agent ended');
+    // The new connection holds nothing more: the wider link comes again only after another refusal.
+    assert.deepEqual((await beginConnect(w, 'alpha')).links.map((l) => l.kind), ['settings', 'settings']);
+    w.stand.cfg.insufficient = 'echo';
+    await call(w, 'alpha', 'echo', {});
+    w.stand.cfg.insufficient = null;
+    const c = await connectAgent(w, 'alpha', 'account-one', { kind: 'wider' });
     assert.equal(c.begun.to.searchParams.get('scope'), 'read write');
+    assert.equal(held(w).agents.alpha.scopeNeeded, null);
+    // What a refusal names is kept to 1,024 characters (X518): a longer one is not kept, and the log says so.
+    const names = (from) => Array.from({ length: 40 }, (_, i) => `scope-name-${from + i}`).join(' ');
+    assert.ok(names(0).length < 1024 && `${names(0)} ${names(40)}`.length > 1024);
+    w.stand.cfg.insufficient = 'echo';
+    w.stand.cfg.insufficientScope = names(0);
+    await call(w, 'alpha', 'echo', {});
+    assert.equal(held(w).agents.alpha.scopeNeeded, names(0));
+    w.stand.cfg.insufficientScope = names(40);
+    await call(w, 'alpha', 'echo', {});
+    assert.equal(held(w).agents.alpha.scopeNeeded, names(0), 'not taken past 1,024 characters');
+    assert.ok(events(w, 'upstream-scope-needed').some((e) => e.kept === false));
+    delete w.stand.cfg.insufficientScope;
+    w.stand.cfg.insufficient = null;
     // An agent's own scope comes before the settings'.
     w.settings.agents.beta.upstreamScope = 'beta-only';
     await reopen(w);
@@ -347,7 +383,7 @@ test('"check" names each agent\'s connection; "upstream --new-key", "--forget" a
     // With --url and --issuer, without settings; and a refusal, with code 1.
     const byUrl = await run(['upstream', '--discover', '--url', w.stand.url, '--issuer', w.stand.issuer()], w.folder);
     assert.equal(byUrl.code, 0, byUrl.stdout);
-    assert.match(byUrl.stdout, new RegExp(`issuer: ${w.stand.issuer()}`));
+    assert.ok(byUrl.stdout.includes(`issuer: "${w.stand.issuer()}"`), byUrl.stdout);
     w.stand.cfg.pkce = ['plain'];
     const refused = await run(['upstream', '--discover', '--url', w.stand.url], w.folder);
     assert.equal(refused.code, 1);
@@ -360,8 +396,14 @@ test('"check" names each agent\'s connection; "upstream --new-key", "--forget" a
     const left = held(w);
     assert.equal(left.agents.alpha, undefined);
     assert.equal(Object.keys(left.clients).length, 1);
-    // With a key that does not open the file, the file goes whole.
+    // With a key that does not open the file: with an agent named, nothing is done, code 1, the reason said (X516); with none, the file goes whole.
     writeFileSync(w.keyPath, `${Buffer.alloc(32, 9).toString('base64url')}\n`);
+    const before = readFileSync(w.tokensPath);
+    const one = await run(['upstream', '--forget', 'beta', '--config', w.configPath], w.folder);
+    assert.equal(one.code, 1, one.stdout);
+    assert.match(one.stderr, /the key does not open the file/);
+    assert.match(one.stderr, /nothing was done/);
+    assert.ok(readFileSync(w.tokensPath).equals(before), 'left byte for byte');
     const whole = await run(['upstream', '--forget', '--config', w.configPath], w.folder);
     assert.equal(whole.code, 0, whole.stderr);
     assert.match(whole.stdout, /taken away whole/);

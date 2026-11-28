@@ -114,10 +114,12 @@ export async function standIns(cfg = {}) {
       s.registered += 1;
       s.registration = v;
       const id = `dyn-client-${s.registered}`;
-      const secret = c.dcrSecret ? `dyn-secret-${b64(randomBytes(12))}` : null;
+      const secret = c.dcrSecret ? (c.dcrSecretLength ? 's'.repeat(c.dcrSecretLength) : `dyn-secret-${b64(randomBytes(12))}`) : null;
       s.clients.set(id, { secret, auth: secret ? 'client_secret_basic' : 'none' });
       if (secret) s.given.push(secret);
-      return json(res, 201, { client_id: id, ...(secret ? { client_secret: secret, client_secret_expires_at: 0, token_endpoint_auth_method: 'client_secret_basic' } : { token_endpoint_auth_method: 'none' }) });
+      // "dcrSecretEnds": the secret ends this many seconds after the registration (client_secret_expires_at).
+      const ends = c.dcrSecretEnds ? Math.floor(Date.now() / 1000) + c.dcrSecretEnds : 0;
+      return json(res, 201, { client_id: id, ...(secret ? { client_secret: secret, client_secret_expires_at: ends, token_endpoint_auth_method: 'client_secret_basic' } : { token_endpoint_auth_method: 'none' }) });
     }
     if (req.method === 'POST' && path === '/token') {
       const form = new URLSearchParams(await readBody(req));
@@ -165,7 +167,7 @@ export async function standIns(cfg = {}) {
     if (c.metaMode === 'not-json') return json(res, 200, '<html>not json</html>');
     const doc = {
       issuer: c.metaIssuer ?? issuer,
-      authorization_endpoint: `${as.base}/authorize`,
+      authorization_endpoint: `${as.base}/authorize${c.authorizeSuffix ?? ''}`,
       token_endpoint: `${as.base}/token`,
       ...(c.dcr ? { registration_endpoint: `${as.base}/register` } : {}),
       response_types_supported: ['code'],
@@ -180,13 +182,14 @@ export async function standIns(cfg = {}) {
     return json(res, 200, doc);
   }
   /** New tokens for an account: the access token, and a refresh token where the settings give one. */
+  // "tokenForm" 'base64': access tokens in plain Base64, with "/", "+" and "="; "expiresIn" null: no end given; "shortRefresh": refresh tokens of 8 characters.
   s.issue = (account, client, resource, scope, { keep = false } = {}) => {
-    const access = `at-${account}-${b64(randomBytes(12))}`;
-    s.access.set(access, { account, expires: Date.now() + s.cfg.expiresIn * 1000, resource });
+    const access = s.cfg.tokenForm === 'base64' ? `at-${account}-${randomBytes(12).toString('base64')}/+=` : `at-${account}-${b64(randomBytes(12))}`;
+    s.access.set(access, { account, expires: s.cfg.expiresIn === null ? Infinity : Date.now() + s.cfg.expiresIn * 1000, resource });
     s.given.push(access);
-    const out = { access_token: access, token_type: 'bearer', expires_in: s.cfg.expiresIn, ...(scope ? { scope } : {}) };
+    const out = { access_token: access, token_type: 'bearer', ...(s.cfg.expiresIn === null ? {} : { expires_in: s.cfg.expiresIn }), ...(scope ? { scope } : {}) };
     if (s.cfg.giveRefresh && !keep) {
-      const refresh = `rt-${account}-${b64(randomBytes(12))}`;
+      const refresh = s.cfg.shortRefresh ? `rt${b64(randomBytes(6))}`.slice(0, 8) : `rt-${account}-${b64(randomBytes(12))}`;
       s.refresh.set(refresh, { account, client, resource, scope });
       s.given.push(refresh);
       out.refresh_token = refresh;
@@ -234,9 +237,17 @@ export async function standIns(cfg = {}) {
       return json(res, 200, { jsonrpc: '2.0', id: m.id, result: { protocolVersion: m.params?.protocolVersion ?? '2025-11-25', capabilities: { tools: {} }, serverInfo: { name: 'stand-in', version: '1' } } }, { 'mcp-session-id': id });
     }
     if (m.method === 'tools/call') {
-      if (c.insufficient === m.params?.name) return json(res, 403, { error: 'insufficient_scope' }, { 'www-authenticate': 'Bearer error="insufficient_scope", scope="write"' });
+      if (c.insufficient === m.params?.name) return json(res, 403, { error: 'insufficient_scope' }, { 'www-authenticate': `Bearer error="insufficient_scope", scope="${c.insufficientScope ?? 'write'}"` });
+      // "callDelay": the answer waits this many ms. "echo": 'secrets' (every token and secret given), 'header' (the Authorization sent). "escape": the answer's JSON written with "\/" for "/" and "+" for "+", as some JSON writers do. "sse": the answer as one event of a stream.
+      if (c.callDelay) await new Promise((d) => setTimeout(d, c.callDelay));
       const echoed = c.echo === 'secrets' ? s.given.join(' ') : c.echo === 'header' ? req.headers.authorization : '';
-      return json(res, 200, { jsonrpc: '2.0', id: m.id, result: { content: [{ type: 'text', text: JSON.stringify({ account, args: m.params.arguments ?? null, echoed }) }] } });
+      let text = JSON.stringify({ jsonrpc: '2.0', id: m.id, result: { content: [{ type: 'text', text: JSON.stringify({ account, args: m.params.arguments ?? null, echoed }) }] } });
+      if (c.escape) text = text.replaceAll('/', '\\/').replaceAll('+', '\\u002b');
+      if (c.sse) {
+        res.writeHead(200, { 'content-type': 'text/event-stream' });
+        return res.end(`event: message\ndata: ${text}\n\n`);
+      }
+      return json(res, 200, text);
     }
     if (m.method === 'tools/list') return json(res, 200, { jsonrpc: '2.0', id: m.id, result: { tools: [{ name: 'echo', inputSchema: { type: 'object' } }] } });
     if (m.id === undefined) {
@@ -275,7 +286,8 @@ export async function upstreamWorld({ agents = ['alpha', 'beta'], cfg = {}, oaut
   w.tokensPath = join(w.folder, 'data', 'upstream-tokens.json');
   w.statePath = join(w.folder, 'data', 'oauth-state.json');
   w.settings.oauth = { issuer, clients: [], state: 'data/oauth-state.json' };
-  w.settings.upstream = { url: s.url, oauth: { key: { file: 'secrets/tokens.key' }, ...oauth } };
+  // A client by hand needs its provider's issuer (X514): the stand-in's, unless the test names one.
+  w.settings.upstream = { url: s.url, oauth: { key: { file: 'secrets/tokens.key' }, ...(oauth.client ? { issuer: s.issuer() } : {}), ...oauth } };
   for (const [name, extra] of Object.entries(agentsConfig)) Object.assign(w.settings.agents[name], extra);
   w.clock = { offset: 0 };
   w.more = { now: () => Date.now() + w.clock.offset, ownerCheck };
@@ -294,11 +306,18 @@ export async function connectPage(w) {
   return { ...r, request: /name="request" value="([^"]+)"/.exec(r.body)?.[1] };
 }
 
-/** The owner's answer on the connection page: the 303 and where it goes. */
-export async function beginConnect(w, agent, { request, fields = { owner: OWNER_WORD }, origin = w.issuer } = {}) {
+/** The links of the agents' page: [{agent, kind, to}], "kind" 'settings' or 'wider'. */
+export function pageLinks(body) {
+  const unescape = (t) => t.replace(/&#(\d+);/g, (_, n) => String.fromCharCode(Number(n)));
+  return [...String(body).matchAll(/<a class="connect" data-agent="([^"]*)" data-kind="([^"]*)" href="([^"]*)">/g)].map((m) => ({ agent: unescape(m[1]), kind: m[2], to: new URL(unescape(m[3])) }));
+}
+
+/** The owner's answer on the connection page: the agents' page, its links, and "to", the agent's link of this kind. */
+export async function beginConnect(w, agent, { request, fields = { owner: OWNER_WORD }, origin = w.issuer, kind = 'settings' } = {}) {
   const sealed = request ?? (await connectPage(w)).request;
-  const r = await send('POST', `${w.issuer}/oauth/upstream`, { headers: { 'content-type': 'application/x-www-form-urlencoded', ...(origin ? { origin } : {}) }, body: new URLSearchParams({ request: sealed, agent, decision: 'approve', ...fields }).toString() });
-  return { ...r, to: r.headers.location ? new URL(r.headers.location) : null };
+  const r = await send('POST', `${w.issuer}/oauth/upstream`, { headers: { 'content-type': 'application/x-www-form-urlencoded', ...(origin ? { origin } : {}) }, body: new URLSearchParams({ request: sealed, decision: 'approve', ...fields }).toString() });
+  const links = r.status === 200 ? pageLinks(r.body) : [];
+  return { ...r, links, to: links.find((l) => l.agent === agent && l.kind === kind)?.to ?? null };
 }
 
 /** The browser at the provider: the provider's answer, sent back to the executor's callback as a 302. Gives the callback's address. */
@@ -310,9 +329,10 @@ export async function atProvider(w, to, account = 'account-one') {
 }
 
 /** The whole connection of an agent, with an account at the provider: the callback page. */
-export async function connectAgent(w, agent, account = 'account-one') {
-  const b = await beginConnect(w, agent);
-  assert.equal(b.status, 303, b.body);
+export async function connectAgent(w, agent, account = 'account-one', { kind = 'settings' } = {}) {
+  const b = await beginConnect(w, agent, { kind });
+  assert.equal(b.status, 200, b.body);
+  assert.ok(b.to, `a ${kind} link for ${agent}: ${b.body}`);
   const back = await atProvider(w, b.to, account);
   const r = await send('GET', back.href);
   assert.equal(r.status, 200, r.body);

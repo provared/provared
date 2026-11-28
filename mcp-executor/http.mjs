@@ -38,7 +38,7 @@ import { CODES, MAX_LINE_BYTES, errorAnswer, foldName, idKey, isId, misspelt, re
 import { openLocalSessions, readSessionSettings } from './local.mjs';
 import { LOCK_WAIT_MS, lockState } from './lock.mjs';
 import { CLIENT_LIMIT, OAUTH_PATH, OAUTH_TIMEOUT, WELL_KNOWN, openFrontDoor, readOAuthSettings } from './oauth.mjs';
-import { bearerChallenge, describeUpstream, isScope, openUpstreamOAuth, readUpstreamOAuthSettings } from './upstream-oauth.mjs';
+import { bearerChallenge, describeUpstream, isScope, openUpstreamOAuth, readUpstreamOAuthSettings, scrubbed, scrubbedEvents } from './upstream-oauth.mjs';
 
 /** The most a POST body may be, unless the settings say otherwise: 4 MiB, the MCP TypeScript SDK's own limit. */
 export const BODY_LIMIT = 4 * 1024 * 1024;
@@ -515,16 +515,17 @@ export async function openHttpExecutor(config, more = {}) {
   // The sessions of a local program, each with a program of its own, where the settings name "server" in place of "upstream" (local.mjs; DESIGN.md, section 10.1).
   const local = settings.server ? openLocalSessions({ settings, env: program.env, credentialNames: program.credentialNames, log, backlog: BACKLOG_LIMIT, ...(more.serverStderr === undefined ? {} : { serverStderr: more.serverStderr }) }) : null;
 
-  /** The text with the upstream's credential taken out, wherever it stands; through OAuth, every token and secret held since the start, of any agent, longest first (X481). Everything that goes to an agent passes through here. */
-  const scrub = upstreamOAuth
-    ? (text) => {
-        let out = text;
-        for (const held of upstreamOAuth.secrets()) out = out.split(held).join(CREDENTIAL_REMOVED);
-        return out;
-      }
-    : credential
-      ? (text) => text.split(credential.token).join(CREDENTIAL_REMOVED)
-      : (text) => text;
+  /**
+   * The text with the upstream's credential taken out; through OAuth, every
+   * token and secret X481 names, of any agent, longest first. A JSON text is
+   * read first, so that a credential written with JSON's escapes is found
+   * too; any other text is searched as it is written (X481). Everything that
+   * goes to an agent passes through here: scrubEvents for a text of
+   * server-sent events, each "data:" line as a text.
+   */
+  const secretsNow = upstreamOAuth ? () => upstreamOAuth.secrets() : credential ? () => [credential.token] : () => [];
+  const scrub = (text) => scrubbed(text, secretsNow(), CREDENTIAL_REMOVED);
+  const scrubEvents = (text) => scrubbedEvents(text, secretsNow(), CREDENTIAL_REMOVED);
 
   /** Set by close(): no new request is taken, no waiting call is sent, and a call with the upstream is settled as the executor's stop. */
   let stopping = false;
@@ -1030,6 +1031,8 @@ export async function openHttpExecutor(config, more = {}) {
     const fail_ = finishAnd(fail);
     /** Through OAuth towards the upstream, the agent's token this exchange was sent with, and its connection there (X478, X479). */
     let sentWith = null;
+    /** Through OAuth towards the upstream, the end of the watch on the agent's connection (X519). */
+    let unwatch = null;
     /** Send the request; "again", through OAuth, the renewed token it is sent with once more after a 401 (X479). */
     const send = async (again = null) => {
       let sending = headers;
@@ -1038,8 +1041,26 @@ export async function openHttpExecutor(config, more = {}) {
         const t = again ?? (await upstreamOAuth.tokenFor(agent.name));
         if (finished) return done();
         if (t.refusal) return fail_(502, t.refusal);
+        // The session is held to the connection when the token is put on, not only when the request came: a connection made again meanwhile uses no session begun before it (X468, X519).
+        const sid = headers['mcp-session-id'];
+        if (typeof sid === 'string' && sessions.get(sid)?.upstream !== t.connection) {
+          agent.log({ event: 'session-ended', why: 'another-connection' });
+          forgetSession(sid, agent);
+          return fail_(404, 'The session was begun under this agent\'s connection to the upstream before the one it has now, so nothing was sent. Begin a new session.');
+        }
         sentWith = t;
         sending = { ...headers, authorization: `Bearer ${t.token}` };
+        // What is under way with this connection ends where the agent is connected again or its tokens go, as the front door's own connections do (X519).
+        if (!unwatch) {
+          unwatch = upstreamOAuth.watch(agent.name, t.connection, () => {
+            unwatch = null;
+            if (finished) return;
+            agent.log({ event: 'upstream-connection-ended', kind });
+            req?.destroy();
+            fail_(502, 'The agent\'s connection to the upstream was made again, or its tokens were taken away, while this was under way, so it was cut.');
+          });
+          end.then(() => unwatch?.());
+        }
       }
       let mine;
       try {
@@ -1115,7 +1136,7 @@ export async function openHttpExecutor(config, more = {}) {
               if (finished) return;
               if (event.data === null) {
                 gaveEvent(agent, eventIdOf(event.others));
-                return toAgent(scrub(event.raw));
+                return toAgent(scrubEvents(event.raw));
               }
               const read = readMessage(Buffer.from(event.data), { strictNumbers: false });
               const m = read.refused ? null : read.message;
@@ -1145,12 +1166,12 @@ export async function openHttpExecutor(config, more = {}) {
                     agent.log({ event: list.notRead });
                     return toAgent(sseEvent(event.others, list.answer()));
                   }
-                  return toAgent(scrub(sseEvent(event.others, filtered ? filtered.text : (spliceId(event.data, clientId) ?? event.data))));
+                  return toAgent(scrubEvents(sseEvent(event.others, filtered ? filtered.text : (spliceId(event.data, clientId) ?? event.data))));
                 }
                 if (kind === 'call') agent.log({ event: 'upstream-other-id', id: typeof foundId === 'string' ? foundId.slice(0, 80) : foundId });
               }
               if (m && read.kind === 'request') askedOf(ctx, m);
-              toAgent(scrub(event.raw));
+              toAgent(scrubEvents(event.raw));
             },
           });
           up.on('data', (chunk) => {
@@ -1585,7 +1606,7 @@ export async function openHttpExecutor(config, more = {}) {
         res.destroy();
         return false;
       }
-      res.write(scrub(sseEvent([], text)));
+      res.write(scrubEvents(sseEvent([], text)));
       return true;
     };
     const close = () => {
@@ -1818,7 +1839,7 @@ export async function openHttpExecutor(config, more = {}) {
           key: (id) => callKey(sessionId, id),
           answer: (text) => {
             if (ctx.streaming) {
-              if (!res.writableEnded && !res.destroyed) res.end(scrub(sseEvent(ctx.finalEvent ?? [], text)));
+              if (!res.writableEnded && !res.destroyed) res.end(scrubEvents(sseEvent(ctx.finalEvent ?? [], text)));
               return;
             }
             json(res, ctx.answerStatus ?? 200, scrub(text));
