@@ -492,7 +492,7 @@ async function main(args) {
     const stop = async () => {
       const { endsNotWritten, tokensNotWritten } = await executor.close();
       // Tokens renewed while the executor ran that the tokens file does not hold: the provider may have spent the refresh token the file still holds, so the next start may find that agent not connected (DESIGN.md, X478).
-      if (tokensNotWritten) await new Promise((done) => process.stderr.write('provared-mcp-executor: tokens of the upstream renewed while the executor ran could not be written to the tokens file (upstream.oauth.tokens), even at this stop. The file holds the ones before, which the provider may no longer take: an agent may need to be connected again.\n', done));
+      if (tokensNotWritten === true) await new Promise((done) => process.stderr.write('provared-mcp-executor: tokens of the upstream renewed while the executor ran could not be written to the tokens file (upstream.oauth.tokens), even at this stop. The file holds the ones before, which the provider may no longer take: an agent may need to be connected again.\n', done));
       // A connection ended while the executor ran, and the state file could not be written since, even now: the file still holds it, so the next start would bring it back. That must not pass unseen (DESIGN.md, X210).
       if (endsNotWritten.length > 0) {
         const one = endsNotWritten.length === 1;
@@ -505,7 +505,7 @@ async function main(args) {
         );
         return;
       }
-      process.exit(tokensNotWritten ? 1 : 0);
+      process.exit(tokensNotWritten === true ? 1 : 0);
     };
     process.on('SIGINT', stop);
     process.on('SIGTERM', stop);

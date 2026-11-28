@@ -725,7 +725,10 @@ export async function openHttpExecutor(config, more = {}) {
     const params = isObject(m.params) ? m.params : {};
     const tasksMethod = foldName(m.method).startsWith('tasks/');
     const asks = Object.keys(params).some((k) => foldName(k) === 'task');
-    const why = 'In front of an upstream every agent reaches it with the executor\'s one credential, as one caller, so one agent\'s task could be read or cancelled by another; the settings do not allow tasks (allowTasks).';
+    // Through OAuth each agent has its own credential at the upstream, and tasks stay refused all the same, as before (X484).
+    const why = upstreamOAuth
+      ? 'In front of an upstream the executor does not take tasks unless the settings allow them (allowTasks), even where each agent reaches it with a credential of its own.'
+      : 'In front of an upstream every agent reaches it with the executor\'s one credential, as one caller, so one agent\'s task could be read or cancelled by another; the settings do not allow tasks (allowTasks).';
     // A subscription (2026-07-28) that names tasks, in params.notifications.taskIds: without allowTasks, refused; with it, only where every task it names is this agent's (X455).
     if (foldName(m.method) === foldName('subscriptions/listen')) {
       if (misspelt(params, ['notifications']) !== null) return { rpc: CODES.invalidParams, message: 'The params name "notifications" in other capitals, which two readers may read differently.' };
@@ -1989,8 +1992,8 @@ export async function openHttpExecutor(config, more = {}) {
      * the state file, even now ({agent, client, why} each; none in the usual
      * case). The file still holds them, so a start from it would bring them
      * back: whoever stops the executor must be told (the command "http" says
-     * so and ends with code 1; DESIGN.md, X210). And {tokensNotWritten}:
-     * through OAuth towards the upstream, whether tokens renewed while it ran
+     * so and ends with code 1; DESIGN.md, X210). And, only where the
+     * settings name upstream.oauth, {tokensNotWritten}: whether tokens renewed while it ran
      * are still not in the tokens file (X478); the command then ends with 1.
      */
     async close() {
@@ -2025,7 +2028,7 @@ export async function openHttpExecutor(config, more = {}) {
       const tokensNotWritten = upstreamOAuth ? upstreamOAuth.close() : false;
       // Nothing more is written: another program may now open the files.
       await releaseAll();
-      return { endsNotWritten, tokensNotWritten };
+      return upstreamOAuth ? { endsNotWritten, tokensNotWritten } : { endsNotWritten };
     },
   };
 }

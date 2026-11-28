@@ -438,7 +438,7 @@ export async function discoverUpstream({ url, issuer = null, local = false, fetc
     // The 2025-03-26 way, which one surveyed server still uses: the server's metadata at the upstream's own origin, and the upstream's address as the resource.
     out.fallback = true;
     out.resource = url;
-    say(`No resource metadata was found, so the server's metadata is looked for at the upstream's own origin, and the resource sent is ${url}.`);
+    say(`No resource metadata was found, so the resource sent is ${url}, and the server's metadata is looked for ${issuer === null ? 'at the upstream\'s own origin (the 2025-03-26 way)' : `for the issuer the settings name (${issuer})`}.`);
   }
   const servers = out.resourceDocument?.document.authorization_servers ?? null;
   if (issuer !== null) {
@@ -481,7 +481,7 @@ export function describeFound(found) {
   const s = found.server;
   const lines = [
     `resource sent: ${found.resource}`,
-    `resource metadata: ${found.fallback ? 'none found, so the upstream\'s own origin was used (the 2025-03-26 way)' : found.resourceDocument.at}`,
+    `resource metadata: ${found.fallback ? 'none found (the 2025-03-26 way): the resource sent is the upstream\'s address' : found.resourceDocument.at}`,
     `issuer: ${found.issuer}`,
     `server metadata: ${found.serverAt}`,
     `authorization_endpoint: ${s.authorization_endpoint}`,

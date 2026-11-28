@@ -219,7 +219,8 @@ export async function standIns(cfg = {}) {
       res.writeHead(404);
       return res.end();
     }
-    const account = s.accountOf(req.headers.authorization);
+    // "refuseAll": every token is refused, as by an upstream that has withdrawn the client.
+    const account = c.refuseAll ? null : s.accountOf(req.headers.authorization);
     if (!account) {
       const params = [...(c.prmAt === 'named' ? [`resource_metadata="${rs.base}/named-metadata"`] : []), ...(c.challengeScope ? [`scope="${c.challengeScope}"`] : []), ...(req.headers.authorization ? ['error="invalid_token"'] : [])];
       return json(res, 401, { error: 'unauthorized' }, { 'www-authenticate': `Bearer${params.length ? ` ${params.join(', ')}` : ''}` });

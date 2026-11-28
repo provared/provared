@@ -151,6 +151,14 @@ test('a refused token (X479): renewed once and sent once more; a renewal that fa
     assert.equal(JSON.parse(resultText(r)).account, 'account-one');
     assert.equal(w.stand.refreshed, 1);
     assert.equal(posts() - before, 2, 'the call went once refused and once taken');
+    // A second 401, to the renewed token: no second renewal and no third sending; the agent is told the credential was refused.
+    w.stand.cfg.refuseAll = true;
+    const twice = posts();
+    const refusedTwice = await call(w, 'alpha', 'echo', {});
+    assert.match(JSON.stringify(refusedTwice.json), /The upstream refused the executor's credential \(HTTP 401\)/);
+    assert.equal(w.stand.refreshed, 2);
+    assert.equal(posts() - twice, 2);
+    w.stand.cfg.refuseAll = false;
     // The provider fails (500): the tokens are kept, and the agent is told the upstream refused the credential.
     w.stand.revokeAccess('account-one');
     Object.assign(w.stand.cfg, { refreshError: 'server_error', refreshStatus: 500 });

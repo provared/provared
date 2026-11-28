@@ -91,21 +91,21 @@ test('the whole flow, with dynamic registration: the page, the owner, the provid
 });
 
 test('registered by hand: client_secret_basic, client_secret_post and none, each sent its own way, and nothing registered', async () => {
-  for (const auth of ['client_secret_basic', 'client_secret_post', 'none']) {
-    const secret = auth === 'none' ? null : 'hand-made-client-secret-0123456789';
-    const w = await upstreamWorld({ open: false, cfg: { authMethods: ['client_secret_post'] }, oauth: { client: { id: 'hand-client', ...(secret ? { secret: { file: 'secrets/client' }, auth } : {}) } } });
+  for (const method of ['client_secret_basic', 'client_secret_post', 'none']) {
+    const secret = method === 'none' ? null : 'hand-made-client-secret-0123456789';
+    const w = await upstreamWorld({ open: false, cfg: { authMethods: ['client_secret_post'] }, oauth: { client: { id: 'hand-client', ...(secret ? { secret: { file: 'secrets/client' }, auth: method } : {}) } } });
     try {
       if (secret) writeFileSync(join(w.folder, 'secrets', 'client'), `${secret}\n`);
-      w.stand.clients.set('hand-client', { secret, auth });
+      w.stand.clients.set('hand-client', { secret, auth: method });
       await reopen(w);
       await connectAgent(w, 'alpha');
-      assert.equal(w.stand.registered, 0, auth);
+      assert.equal(w.stand.registered, 0, method);
       const t = w.stand.tokenRequests.at(-1);
       assert.equal(t.form.client_id, 'hand-client');
-      if (auth === 'client_secret_basic') {
+      if (method === 'client_secret_basic') {
         assert.equal(t.authorization, `Basic ${Buffer.from(`hand-client:${secret}`).toString('base64')}`);
         assert.equal(t.form.client_secret, undefined);
-      } else if (auth === 'client_secret_post') {
+      } else if (method === 'client_secret_post') {
         assert.equal(t.form.client_secret, secret);
         assert.equal(t.authorization, null);
       } else {
@@ -113,7 +113,7 @@ test('registered by hand: client_secret_basic, client_secret_post and none, each
         assert.equal(t.authorization, null);
       }
       assert.ok(events(w, 'upstream-connected').some((e) => e.registration === 'settings'));
-      assert.equal(JSON.parse(resultText(await call(w, 'alpha', 'echo', {}))).account, 'account-one', auth);
+      assert.equal(JSON.parse(resultText(await call(w, 'alpha', 'echo', {}))).account, 'account-one', method);
     } finally {
       await w.close();
     }
@@ -307,6 +307,13 @@ test('state: an unknown, a spent and an expired one are refused, and nothing is 
     const twice = await send('GET', `${back2.href}&code=another`);
     assert.equal(twice.status, 400);
     assert.match(twice.body, /names code more than once/);
+    // A new connection begun for an agent ends the one that waits for the same agent; another agent's still waits.
+    const first = await atProvider(w, (await beginConnect(w, 'beta')).to);
+    const forAlpha = await atProvider(w, (await beginConnect(w, 'alpha')).to);
+    const second = await atProvider(w, (await beginConnect(w, 'beta')).to);
+    assert.equal((await send('GET', first.href)).status, 400, 'ended by the later one');
+    assert.equal((await send('GET', second.href)).status, 200);
+    assert.equal((await send('GET', forAlpha.href)).status, 200);
   } finally {
     await w.close();
   }

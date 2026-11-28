@@ -883,10 +883,147 @@ form. A virtual authenticator is not a device: the
 pages have not been tried here with a computer's own authenticator, a
 phone or a security key.
 There is no
-revocation endpoint, no dynamic
-client registration, and no OAuth towards the upstream: the upstream still
-gets the executor's fixed token. The folder `recipes/` in the repository
-holds the settings for particular clients.
+revocation endpoint and no dynamic
+client registration at the executor's own front door. Towards the upstream
+the executor can be an OAuth client too: see the next section. The folder
+`recipes/` in the repository holds the settings for particular clients.
+
+### OAuth towards the upstream
+
+Many hosted MCP servers take no fixed token. They take only an access
+token from their own OAuth authorisation server, given to a client that a
+person has signed in and approved. With `upstream.oauth` in place of
+`upstream.credential`, the executor is that client, with one connection
+for each agent. The owner signs in at the upstream's provider once for
+each agent, in a browser, from a page of the executor's, with the account
+that agent is to act as. The executor then keeps that agent's access token
+and refresh token, sends the access token on that agent's calls only, and
+renews it itself. To the agents nothing changes: their own `Authorization`
+is still removed, the upstream's tokens never reach them, and each call is
+still checked against the agent's permission and written to its book.
+
+It needs the executor's own `oauth` settings (above): their issuer is the
+public address the browser comes back to, and their owner is the one person
+who may connect the upstream. `upstream.oauth` beside `upstream.credential`,
+or without `oauth`, stops the start.
+
+```json
+"upstream": {
+  "url": "https://mcp.example.com/mcp",
+  "oauth": {
+    "key": { "file": "/run/secrets/upstream-tokens.key" }
+  }
+},
+"agents": {
+  "reports": { "secretHash": "…", "slip": "slips/reports.json", "upstreamScope": "read" }
+}
+```
+
+- `key`, required: where the key of the tokens file is read from,
+  `{"file": <path>}` or `{"env": <the name of a variable>}`. Never the key
+  itself. Keep it outside the data folder, so that a copy of that folder
+  (a backup, a volume) carries no usable token. A key file in the tokens
+  file's folder gives a warning.
+- `tokens`: the tokens file; by default `upstream-tokens.json` beside the
+  state file.
+- `issuer`: the provider's issuer, where the upstream's metadata names none,
+  several, or a wrong one. Where the metadata names servers, it must be one
+  of them.
+- `scope`: the scope to ask for, names separated by spaces, in place of
+  the one found. An agent's `upstreamScope` comes before it.
+- `client`: a client registered by hand at the provider:
+  `{"id": "…", "secret": {"file": "…"}, "auth": "client_secret_basic"}`.
+  `auth` may be `client_secret_basic`, `client_secret_post` or `none`;
+  `secret` and `auth` may be left out together, for a public client.
+
+To set it up:
+
+1. `provared-mcp-executor upstream --new-key /run/secrets/upstream-tokens.key`
+   writes a new key, 32 random bytes as 43 characters of base64url, to a new
+   file that only its owner may read. It refuses a file that exists.
+2. `provared-mcp-executor upstream --discover --config executor-http.json`
+   finds the upstream's authorisation server and prints each request it made,
+   what it found, and how the executor would register and what scope it
+   would ask for. It registers nothing and opens no browser. Without
+   settings: `upstream --discover --url <address> [--issuer <issuer>]`.
+3. Where it says the provider offers no way to register, register a client
+   there by hand, with the redirect address
+   `<issuer>/oauth/upstream/callback`, and name it in `upstream.oauth.client`.
+4. Start the executor. The log's `upstream-oauth` line names the page and
+   the agents not connected. Open `<issuer>/oauth/upstream`, choose the
+   agent, press Connect and use the owner's passkey. The browser goes to the
+   provider; sign in there with that agent's account and approve. The page
+   it comes back to says what was granted, when the access token ends, and
+   whether a refresh token is held.
+
+What it does:
+
+- Discovery, at each connection and never at a call: one JSON-RPC `ping`
+  with no `Authorization`; the resource's metadata from the 401's
+  `resource_metadata`, or else at the two addresses of RFC 9728; then the
+  server's metadata at the addresses the MCP specification lists, in its
+  order. A document is used only where its `resource` is the upstream's
+  address (the scheme and host in lower case, a default port and one
+  closing slash dropped) and, for the server's metadata, where its `issuer`
+  is the issuer, character for character; otherwise the connection is
+  refused with the reason, and the next address is not tried in its place.
+  Where no resource metadata is found at all, the server's metadata is read
+  at the upstream's own origin, and `check` says so.
+- Registration: the settings' `client` first; then a Client ID Metadata
+  Document, which the executor serves at `<issuer>/oauth/upstream/client`,
+  where the server says it takes one; then dynamic registration, once for
+  each issuer, kept in the tokens file and made again after the provider
+  answers `invalid_client`. One registration serves every agent.
+- The request: PKCE with S256 only (a server that does not offer it is
+  refused), a random `state` used once within 10 minutes, `resource` on
+  every request and token request, and the `iss` of RFC 9207 checked where
+  it is given, and required where the server says it gives it, on an error
+  answer too.
+- Each agent's access token is renewed 60 seconds before it ends, one
+  renewal at a time for each agent. Where the upstream answers 401, the
+  executor renews once and sends that request once more. Where the provider
+  answers `invalid_grant`, or there is no refresh token, that agent's tokens
+  are dropped, and its calls are answered 502, naming the page, until the
+  owner connects it again (the log says `upstream-needs-owner`). A 403 with
+  `insufficient_scope` is answered 502 too; the scope named is asked for at
+  the next connection, with the scope granted before.
+- Every access token, refresh token and client secret the executor has
+  held since it started, of any agent, is taken out of every text that goes
+  to any agent. None is written to the log, a page or a book.
+- An upstream session (`Mcp-Session-Id`) is held to the agent and to its
+  connection at the upstream: another agent cannot use it, and neither can
+  the same agent once it is connected again, perhaps with another account.
+- The tokens file is always encrypted: AES-256-GCM from Node.js's own
+  `node:crypto`, a new 12-byte nonce at each write, the additional data
+  `provared-mcp-executor upstream-tokens 1`, written whole through a
+  temporary file with mode 0600, as the state file is. A wrong key, a
+  changed file, a file of another form or a missing key stops the start,
+  and the file is left as it is. Where a write fails at a renewal, the new
+  tokens are used all the same, the write is tried again every second, and
+  `http` ends with code 1 if they are still not written when it stops.
+
+`upstream --forget [<agent>] --config <settings>`, on a stopped executor,
+takes one agent's tokens, or every agent's, out of the file, and keeps the
+registrations. With no key, or a key that does not open the file, it takes
+the file away whole. To change the key: `--forget`, a new key, and each
+agent connected again.
+
+What it does not do: no one but the owner signs in; no OAuth towards a
+local program; no `private_key_jwt`; no revocation at the provider when a
+connection is replaced or forgotten (withdraw it at the provider); no
+step-up of its own (the owner connects again); no page on the owner's own
+computer for an executor without a public address. The books do not say
+which account at the upstream was used. Tasks stay refused in front of an
+upstream unless `allowTasks` allows them, as before. The key protects the
+tokens from a copy of the data folder, not from whoever can read both the
+file and the key, as the executor's own user can.
+
+How it is tested: against a stand-in MCP server and a stand-in authorisation
+server on this computer, which serve the shapes of metadata that hosted
+servers publish. `upstream --discover` has been run against the public
+documents of ten hosted MCP servers, with no registration and no sign-in.
+No connection has been made with a real provider: the sign-in, the tokens
+and the renewal are tested against the stand-ins only.
 
 ## The settings
 
