@@ -4891,11 +4891,11 @@ documents only; nothing registered): every one asks for PKCE with S256.
 Three offer Client ID Metadata Documents and dynamic registration; four
 offer dynamic registration only (which the 2026-07-28 specification
 marks as deprecated); three offer neither, so a client must be
-registered by hand at the provider. One publishes no resource metadata
-at all, only server metadata at its own origin (the 2025-03-26 way).
-One publishes server metadata at its MCP host whose `issuer` is another
-address, which the specification forbids a client to use; its real
-issuer's own documents are correct. Five send `iss` in the answer and
+registered by hand at the provider. Two publish no resource metadata
+at all. One of them has only server metadata at its own origin (the
+2025-03-26 way). The other has server metadata at its MCP host whose
+`issuer` is another address, which the specification forbids a client
+to use; its real issuer's own documents are correct. Five send `iss` in the answer and
 say so; five do not. Two name a resource that differs from the address
 answered only by a closing slash. So all three ways of registering are
 needed, the server's issuer must be settable by hand, and the closing
@@ -4910,13 +4910,14 @@ The flow:
    (502), with a message that the owner must connect that agent to the
    upstream, and the log says `upstream-not-connected`. The start prints
    the address of the page.
-3. The owner opens `<issuer>/oauth/upstream`, chooses the agent, and
-   passes the owner's check (14.1). The executor then finds the
-   upstream's authorisation
-   server, registers itself there if it must, and sends the browser to
+3. The owner opens `<issuer>/oauth/upstream` and passes the owner's
+   check (14.1). Only then does the executor find the upstream's
+   authorisation server and register itself there if it must. It
+   answers with a page that lists every agent, with a link for each to
    that server's authorisation page, with PKCE (S256), `state`, the
-   resource and the scope.
-4. The owner signs in at the upstream's provider and approves. The
+   resource and the scope (X485).
+4. The owner follows the link of the agent to connect, signs in at the
+   upstream's provider and approves. The
    browser comes back to `<issuer>/oauth/upstream/callback` with a code.
    The executor checks `state` and `iss`, trades the code for tokens,
    writes them, encrypted, to its file under that agent, and shows the
@@ -4945,8 +4946,9 @@ organisation runs each automated job), with its own scope and its own
 tokens. An agent with no connection reaches nothing (step 2); the others
 are not affected. A new connection for an agent replaces that agent's
 one before, with its tokens. The executor's registration at a provider
-(X473) is one, shared by all the agents, since the client is the
-executor. Why: the choice is made for what a typical large organisation
+(X473) is shared by all the agents connected while it lasts, since the
+client is the executor; each connection keeps the client it was made
+with (X515). Why: the choice is made for what a typical large organisation
 needs. Such an organisation gives each
 automated job its own account with the least access its work needs,
 expects the provider's own audit log to tell the jobs apart, and does
@@ -4960,7 +4962,8 @@ every agent: the executor has one owner (X223).
 optional:
 - `issuer`: the authorisation server's issuer, where the resource's
   metadata names none, several, or a wrong one. Where the metadata names
-  servers, it must be one of them.
+  servers, it must be one of them. Required where `client` is named
+  (X514).
 - `scope`: the scope to ask for, a string of names separated by spaces,
   in place of the one found (X474).
 - `client`: a client registered by hand at the provider:
@@ -4978,8 +4981,10 @@ An agent may name `upstreamScope` beside its slip, a scope for its own
 connection in place of `upstream.oauth.scope` (X474). Any other member is
 set aside with a warning, as elsewhere.
 
-**X470. Finding the resource's metadata.** At each connection, never at
-a call, the executor sends the upstream one request with no
+**X470. Finding the resource's metadata.** Once each time the owner
+passes the check at the connection page (X485), never at a call and
+never for a visitor who has not passed it, the executor sends the
+upstream one request with no
 `Authorization`: a JSON-RPC `ping`, posted as a call would be. Where the
 answer is 401 with `WWW-Authenticate: Bearer` naming `resource_metadata`,
 that address is read; its `scope`, if any, is kept for X474. Otherwise
@@ -5034,11 +5039,12 @@ registration.** The executor uses the first that applies.
 3. Dynamic registration (RFC 7591), where the metadata names a
    `registration_endpoint`: one POST with the same members and
    `application_type` `"web"`. The `client_id`, and a `client_secret`
-   with its method where one is given, are kept in the tokens file under
+   with its method where one is given, are kept in the tokens file with
    the issuer, and used again at the next connection to the same issuer;
    it registers again where the issuer has changed, the secret has
    expired (`client_secret_expires_at`), or the token endpoint answered
-   `invalid_client`.
+   `invalid_client`. Each agent's connection keeps the client it was
+   made with (X515).
 4. Otherwise the page says the client must be registered by hand at the
    provider, with the callback address to give it, and names the setting.
 Why: the specification's order, which also marks dynamic registration as
@@ -5050,18 +5056,19 @@ needs.
 then `upstream.oauth.scope` where set; otherwise the `scope` of the 401 in X470; otherwise every name in the
 resource's `scopes_supported`; otherwise no `scope` at all. To that is
 added `offline_access` where the server's `scopes_supported` holds it,
-so that a refresh token is given (the specification allows this). At a
-new connection after a refusal for scope (X480), the scope asked for is
-the one granted before together with the one the refusal named. The
-scope granted, as the token answer gives it (or the one asked for where
+so that a refresh token is given (the specification allows this). After
+a refusal for scope (X480), the owner's page offers a second link that
+asks for the names the refusal added as well; nothing more is asked for
+unless the owner chooses that link (X518). The scope granted, as the token answer gives it (or the one asked for where
 it gives none), is kept and shown to the owner.
 
 **X475. The request to the provider, and its answer.** `state` is 32
-random bytes in base64url. Before the browser is sent on, the executor
-keeps, in memory, under the `state`: the agent, the PKCE verifier, the
-issuer, the resource, the client and the scope, for 10 minutes, used
-once. A new connection begun for an agent ends any that waits for the
-same agent. The browser is sent with 303 to
+random bytes in base64url. For each link of the owner's page (X485), the
+executor keeps, in memory, under its `state`: the agent, the PKCE
+verifier, the issuer, the resource, the client, the scope and the token
+endpoint, for 10 minutes, used once. A new page ends the links of the
+page before; a link of an agent's that is used ends that agent's other
+link. The link goes to
 the `authorization_endpoint`, with `response_type=code`, `client_id`,
 `redirect_uri`, `code_challenge` and `code_challenge_method=S256`,
 `state`, `resource` and `scope`. At the callback, an unknown, spent or
@@ -5154,20 +5161,35 @@ next call tries again.
 
 **X480. A refusal for scope.** Where the upstream answers 403 with
 `error="insufficient_scope"`, the agent is answered 502 with a message
-that the owner must connect the upstream again to grant more, the scope
-named is kept for X474, and the log says `upstream-scope-needed`. The
-executor does not send the owner's browser anywhere by itself. Why: a
+that the owner can connect the agent again and choose there to ask for
+more, the names of the scope it gave that the connection lacks are kept
+for the owner's page (X474, X518), and the log says
+`upstream-scope-needed`. The executor does not send the owner's browser
+anywhere by itself, and asks for nothing more unless the owner chooses
+it. Why: a
 step-up needs the owner's browser, which a call from an agent does not
 have. The other way: queue the call until the owner approves; not
 needed while one person runs the executor.
 
-**X481. The upstream's tokens never reach an agent.** Every access token,
-refresh token and client secret the executor has held since it started,
-for any agent (for each agent its last 32 access tokens; every refresh
-token and secret), is taken out of every text that goes to any agent, as the fixed token is today
-(`CREDENTIAL_REMOVED`). The start and each new token warn where a token
-is shorter than 16 characters, as today. No token or secret is written
-to the log, the page, an error message or a book.
+**X481. The upstream's tokens are taken out of what goes to an agent.**
+These are taken out of every text that goes to any agent, as the fixed
+token is (`CREDENTIAL_REMOVED`): every refresh token and client secret
+the executor has held since it started; every access token it has held
+since it started, of any agent, until 10 minutes after its end; and of
+the access tokens with no end, each agent's last 32. An access token
+more than 10 minutes past its end, or older than an agent's last 32
+with no end, is no longer looked for. A text the upstream sends that is
+JSON (a body, or the text of each `data:` line of a stream) is read
+first: each of its strings, keys too, is taken as JSON reads it, so that
+a token written with JSON's escapes (`\/`, `+`) is found; a string
+that holds one is written again without it, and the rest of the text is
+left as it came; the fixed `upstream.credential` is taken out the same
+way. Any other text (a header, a body or a line that is not JSON) is
+searched as it is written, so a token written there in another form
+(escaped, encoded, split) is not found. Within a JSON text,
+numbers and the like are not searched. The start and each new token warn
+where a token is shorter than 16 characters. No token or secret is
+written to the log, the page, an error message or a book.
 
 **X482. The owner's check at the connection page is the passkey alone.**
 The page uses the owner's check of 14.1, passing only for `passkey`:
@@ -5186,13 +5208,15 @@ X470 found no resource metadata, that it used the upstream's origin. The
 command `upstream --discover` (on a stopped executor; the network only)
 does X470 to X473 and prints what it found and what it would do, with no
 registration made and no browser opened. The log adds
-`upstream-connect-begun`, `upstream-connected` (issuer, registration,
+`upstream-page-shown` (issuer, registration, the number of links; X485),
+`upstream-connected` (issuer, registration,
 scope), `upstream-refreshed`, `upstream-refresh-failed` (the error code
 only), `upstream-needs-owner`, `upstream-scope-needed` and
 `upstream-not-connected`, each with the agent. The command
 `upstream --forget [<agent>]` (on a stopped executor) removes one
 agent's tokens, or every agent's, keeping the registrations; with no
-key, or one that does not open the file, it removes the file whole.
+key, or one that does not open the file, it removes the file whole
+where no agent is named, and does nothing where one is (X516).
 
 **X484. What it does not do.** No sign-in by anyone but the owner (an
 organisation's administrator signs in for each agent, with that agent's
@@ -5205,6 +5229,212 @@ which account at the upstream the executor used. Tasks stay refused in
 front of an upstream (`allowTasks`, section 10), as today, although each
 agent now has its own credential there; whether that rule can be eased
 is for a later release.
+
+The choices below were made in building this section, and those from
+X514 on at its first review.
+
+**X485. The connection page, in two steps.** `GET /oauth/upstream`
+shows a title and the owner's check (X482), and nothing else: no name of
+the executor, the upstream, the provider or any agent; it asks nothing
+of the upstream or its provider; its form goes to the executor alone
+(`form-action 'self'`). Once the check has passed, the executor finds
+the provider (X470 to X472), once, registers itself where it must
+(X473), and answers with a page (200) listing every agent: whether it is
+connected, and to which issuer; the provider's issuer; the scope that
+would be asked for; and a plain link to the provider's authorisation
+page, whose `state`, PKCE and agent are made then (X475). A reason why
+the provider cannot be used is shown on this page only, after the check.
+Why: browsers apply `form-action` to every redirection after a form, so
+a form answered with 303 to a provider that sends the browser on to a
+sign-in page elsewhere is stopped with nothing said; a plain link is not
+held to `form-action`. And a page anyone may open says nothing and asks
+nothing of anyone. The cost is one more click. The other way, built
+first and dropped at review: discovery when the page is opened, kept 5
+minutes, the provider's origin added to `form-action`, and a 303.
+
+**X486. A resource metadata document that is not usable.** One that
+answers 200 but is not usable (not JSON, too large, another resource, no
+`authorization_servers`) stops the connection with the reason; so does
+any failure at the address the 401 named. A well-known address that
+answers another status, or not at all, passes to the next. The other
+way: try the next address, then the origin.
+
+**X487. The resource metadata addresses.** For an address whose path is
+`/` (and no query), only the root address is tried; a query is kept
+after the path in the path-inserted address (RFC 9728, section 3.1).
+
+**X488. Server metadata that is not usable.** Another status, or no
+answer, passes to the next address; a 200 that is not JSON or too large
+stops. The other way: pass to the next.
+
+**X489. The request with no credential.** `{"jsonrpc":"2.0","id":1,
+"method":"ping"}`, `content-type: application/json`, `accept:
+application/json, text/event-stream`, no `MCP-Protocol-Version`; only
+the status and the headers are read.
+
+**X490. Reading `WWW-Authenticate`.** The first Bearer challenge is
+taken, its parameter names in lower case; a parameter given twice keeps
+its first value.
+
+**X491. `upstream.oauth.issuer` against the metadata.** Compared with
+the document's `authorization_servers` character for character.
+
+**X492. The key's text.** The key file, and the variable, may end in one
+`\n` or `\r\n`, as every credential file the guard reads; the 43
+characters must be the one base64url form of 32 bytes.
+
+**X493. The data folder.** The folder of the tokens file. A key file in
+it, or under it, gives a warning.
+
+**X494. The JSON inside the tokens file.** `{"agents": {<name>: {id,
+issuer, resource, tokenEndpoint, registration, client: {id, secret,
+auth}, scope, access, expires (ms, or null), refresh, connected,
+fallback, scopeNeeded}}, "clients": [{issuer, id, secret, auth, expires
+(client_secret_expires_at, 0 for never), redirect}]}`, held to that form.
+Each text is at most 8,192 characters (a client id 1,024, a scope 1,024,
+as `isScope` takes); a token and a secret are printable with no space;
+`expires` is a whole number a date can hold. The same rule is applied
+to what the executor takes in to keep (a registration, a token answer,
+what discovery found) before it keeps it: what the file could not hold
+is refused at once, so the executor never writes a file it would then
+refuse to read. An agent in the file but not in the settings is kept,
+and its tokens are still taken out (X481). The agents are kept by name
+with nothing an object has of its own, so an agent may be called
+`constructor`.
+
+**X495. The first tokens, where the file cannot be written.** Used all
+the same, with the same retry as a renewal (X478). The other way: refuse
+the connection.
+
+**X496. Dynamic registration's answer.** 200 or 201; the method from the
+answer, `client_secret_basic` where a secret comes with none named; any
+other method refused. A kept registration is used only where its
+redirect address is still the executor's callback.
+
+**X497. Signing in at the token endpoint.** `client_secret_basic` as RFC
+6749 section 2.3.1 (each part form-encoded); `client_id` in the body
+always, as X476 lists it.
+
+**X498. `invalid_client`.** At a renewal or at the callback, the
+registration with that id at that issuer is dropped, that one alone,
+where it was dynamic (X515); the agent waits for the owner, as for
+`invalid_grant`.
+
+**X499. Scopes.** Joined, each name once, in the order first given,
+`offline_access` last; names from metadata kept only where RFC 6749's
+grammar allows; an empty `scope` in a token answer is none.
+
+**X500. `expires_in`.** A positive number whose end a date can hold;
+anything else means no end.
+
+**X501. A `refresh_token` that cannot be sent.** One that is not
+printable with no space, or is longer than 8,192 characters, refuses the
+whole token answer.
+
+**X502. More log events.** `upstream-connect-failed` (agent, code);
+`upstream-oauth` at the start (the page, the agents connected and not);
+`upstream-connection-ended` (agent, kind; X519); `upstream-needs-owner`
+carries `why`; `upstream-scope-needed` carries `kept` (X518); the page's
+refusals use `oauth-refused` with `page: "upstream"`.
+
+**X503. No owner yet.** With the executor's own check and no owner, the
+page answers 409 and says to set up the owner first; a check that passes
+by anything but the passkey is answered 403.
+
+**X504. The page's waiting request.** Sealed as the authorisation page's
+is (X228), with `kind: "upstream"`, so the passkey's challenge address
+works unchanged; it lasts 10 minutes and is answered once.
+
+**X505. `upstream --discover` without settings.** With `--url <address>
+[--issuer <issuer>]`; plain `http` is then fetched only where the
+upstream's own address is local. It ends with 0 where the provider is
+usable and a way to register exists, and 1 otherwise.
+
+**X506. `upstream --forget` and the lock.** It takes the state file's
+lock, as `owner` does, so it is refused while the executor runs.
+
+**X507. What a session is held to.** A random connection id (16 bytes),
+made at each new connection and kept across renewals.
+
+**X508. A 401 within one connection.** The request is sent again only
+within the same connection: a token of a newer connection is never used
+for a request begun under the one before (X519).
+
+**X509. The provider's error on the page.** `error` and
+`error_description` cut to 200 and 500 characters, as plain text.
+
+**X510. The refusal of tasks.** Reworded where `upstream.oauth` is set,
+since the agents no longer share one credential; the rule is unchanged
+(X484).
+
+**X511. `close()`.** Gives `tokensNotWritten` only where `upstream.oauth`
+is set, so its result is unchanged for other settings.
+
+**X512. The client's secret file.** Read as every credential file, and
+must be printable with no space; `check` reads it too.
+
+**X513. The short-token warning.** A token or secret under 16 characters
+is warned of in the log as a `warning`, at the start and for each new
+one.
+
+**X514. A client by hand is held to its provider.** Where
+`upstream.oauth.client` is named, `upstream.oauth.issuer` is required,
+and without it the start stops, with the reason. Discovery then holds
+the provider to that issuer (X472), a link is made with the issuer that
+discovery found when the page was made, and the callback refuses to send
+a client by hand to any other. Why: the specification says pre-registered
+credentials must be associated with the authorisation server that
+issued them, and not used with another; without it, an upstream that
+named another server would receive the secret.
+
+**X515. Each connection keeps its client.** An agent's connection keeps
+the client it was made with: its id, its secret and its method. A
+renewal signs in with that client (for a client by hand, with the
+settings' secret where the settings still name that client for that
+issuer, so that a new secret in its file is used), never with another's,
+and never with no secret for a client that had one. The registrations
+are kept with their issuer and id, for new connections only; a new one
+for an issuer takes the place of those of that issuer that can no longer
+be used, and `invalid_client` drops the one with that id alone. Why:
+otherwise registering again for one agent broke the agents connected
+under the registration before, and their refusal then dropped the new
+one. The tokens file of the first build is not read by this form; no
+release holds it.
+
+**X516. `upstream --forget <agent>` with a file it cannot open.** It
+does nothing, says why, and ends with code 1; the whole file is removed
+only where no agent is named. Why: one agent named must not take every
+agent's tokens.
+
+**X517. What `upstream --discover` prints.** What the documents say is
+written as JSON writes it, and every control character in a line of its
+steps is written as `\u` and four hex digits, so no text of the
+upstream's or its provider's reaches the terminal as it is.
+
+**X518. More scope, at the owner's choice.** A refusal for scope keeps
+the names it gave that the connection's scope lacks, for that agent
+(`scopeNeeded`), never more than 1,024 characters in all: a refusal
+that would take it past that is not kept, and the log says so (`kept:
+false`). The owner's page then gives that agent two links: one with the
+scope the settings name, one with the names kept as well, which the page
+names. A new connection by either link clears what was kept. Why:
+nothing is asked of the provider beyond the settings without the
+owner's choice, and what an upstream says cannot grow without bound.
+
+**X519. A connection made again, or dropped, ends what is under way with
+the one before.** An upstream session is checked against the agent's
+connection again when the token is put on the request, and a request
+whose session was begun under another connection is answered 404, with
+nothing sent. A call or a stream sent under a connection is ended where
+the agent is connected again or its tokens go (X479), as the front door
+ends a stream whose token no longer stands (X229); unlike there, a call
+under way is ended too, since it carries the account before. A call so
+ended is answered with an error and recorded, as one cut by the timeout
+is. A renewal does not end
+them.
+
+**X520. The callback takes GET alone.** A HEAD would spend a `state`
+with no page to show for it; it is answered 405.
 
 **What would show this is wrong.** A hosted server that a business uses
 and that the executor cannot connect to; the command `upstream

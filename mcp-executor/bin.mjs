@@ -162,7 +162,8 @@ link that sets up the owner's passkey, once, within 15 minutes. Where an owner e
 "upstream" is for settings with "upstream.oauth", on a stopped executor. --discover finds the upstream's
 authorisation server and prints what it found and what the executor would do; it registers nothing and opens
 no browser. --forget takes one agent's tokens, or every agent's, out of the tokens file, keeping the
-registrations; with no key, or one that does not open the file, it takes the file away whole. --new-key
+registrations; with no key, or one that does not open the file, it takes the file away whole where no agent
+is named, and does nothing where one is. --new-key
 writes a new key for the tokens file to a new file.
 
 Exit codes: 0 done, or all is well; 1 not done, or something to look at (status: a book that fails its check,

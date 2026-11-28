@@ -511,10 +511,13 @@ this README).
 - **An approval is not in the book.** The guard's log says when a
   connection was approved and for which client; the agent's book holds
   only the receipts of its calls.
-- **The upstream needs a fixed token.** The guard sends an upstream HTTP
-  server a bearer token read from a file. An upstream that only signs in
-  through OAuth itself is not served yet. A local program is given its
-  credentials in its environment, each read from a file.
+- **The upstream needs a fixed token.** The guard this recipe builds
+  (0.5.3) sends an upstream HTTP server a bearer token read from a file,
+  and does not serve an upstream that only signs in through OAuth itself.
+  The guard's repository has that, to come in 0.6.0 ("OAuth towards the
+  upstream" in the guard's README); this recipe does not build it. A local
+  program is given its credentials in its environment, each read from a
+  file.
 - **A local program serves sessions.** In front of a local program the
   guard starts one program for each session that claude.ai begins, and
   ends it when the session ends, has had nothing from claude.ai for half
