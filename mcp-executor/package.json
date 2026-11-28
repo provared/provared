@@ -45,6 +45,7 @@
     "http.mjs",
     "local.mjs",
     "oauth.mjs",
+    "upstream-oauth.mjs",
     "owner.mjs",
     "owner-steps.mjs",
     "owner-page.mjs",

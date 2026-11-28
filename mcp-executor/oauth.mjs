@@ -34,6 +34,7 @@ import http from 'node:http';
 import https from 'node:https';
 import { untilFree } from './files.mjs';
 import { CONTINUE_LIFE, OWNER_PATH, SETUP_LIFE, isOldOwner, openPasskeyCheck, readOwner } from './owner.mjs';
+import { FIELD_RECOVERY } from './owner-steps.mjs';
 
 /** Where the executor's own OAuth addresses are. */
 export const OAUTH_PATH = '/oauth';
@@ -151,7 +152,7 @@ export function readOAuthSettings(config, root, s, at, warnings, pathFrom) {
 // --- the state file: the connections, and the copies of the client documents ---
 
 /** Write the file whole, through a new temporary file only its owner may read, made sure to be on the disk and then put in place (X210). Each step is tried again for "wait" seconds while another program holds the file. */
-function writeState(path, text, wait = STATE_WAIT) {
+export function writeState(path, text, wait = STATE_WAIT) {
   const temporary = `${path}.tmp`;
   untilFree(() => rmSync(temporary, { force: true }), wait);
   const fd = untilFree(() => openSync(temporary, 'wx', 0o600), wait);
@@ -255,55 +256,83 @@ export function makeOwnerSetup(settings, { reset = false, now = Date.now } = {})
 // --- a client's metadata document ---
 
 /**
- * Fetch the document at "url": no redirection followed, at most
- * DOCUMENT_LIMIT bytes, within DOCUMENT_TIME ms. Gives {document, kept}
- * (how long it may be kept, from Cache-Control) or throws.
+ * One request for a JSON document: no redirection followed, at most "limit"
+ * bytes, within "time" ms (X204; X476 for the upstream's documents). Gives
+ * {status, headers, document}, or fails with an error whose "kind" says
+ * why: "status" (a status not in "statuses", which is not read further;
+ * "status" on the error), "answer" (no whole answer: refused, cut or late),
+ * "size" or "json" (the body is too long, or is not JSON in UTF-8). With
+ * "statuses" null, every status is read. "passing": there was no answer, or
+ * the server said the fault was its own (5xx). With "headersOnly", the
+ * answer's status and headers are all that is wanted: the body is not read.
  */
-export function fetchDocument(url, { limit = DOCUMENT_LIMIT, time = DOCUMENT_TIME } = {}) {
+export function fetchJson(url, { method = 'GET', headers = {}, body, statuses = [200], limit = DOCUMENT_LIMIT, time = DOCUMENT_TIME, headersOnly = false } = {}) {
   return new Promise((done, failed) => {
     const u = new URL(url);
     const lib = u.protocol === 'https:' ? https : http;
     let finished = false;
-    // "passing": there was no answer, or the client's server said the fault was its own (5xx), so a copy kept may stand in (X205).
-    const fail = (why, passing = false) => {
+    const fail = (why, kind, passing = false, more = {}) => {
       if (finished) return;
       finished = true;
       clearTimeout(timer);
       req.destroy();
-      failed(Object.assign(new Error(why), { passing }));
+      failed(Object.assign(new Error(why), { passing, kind, ...more }));
     };
-    const req = lib.get(u, { agent: false, headers: { accept: 'application/json' } });
-    const timer = setTimeout(() => fail(`no whole answer within ${time} ms`, true), time);
-    req.on('error', (e) => fail(e.code ?? e.message, true));
+    const sent = { accept: 'application/json', ...headers, ...(body === undefined ? {} : { 'content-length': Buffer.byteLength(body) }) };
+    const req = method === 'GET' ? lib.get(u, { agent: false, headers: sent }) : lib.request(u, { method, agent: false, headers: sent });
+    const timer = setTimeout(() => fail(`no whole answer within ${time} ms`, 'answer', true), time);
+    req.on('error', (e) => fail(e.code ?? e.message, 'answer', true));
     req.on('response', (res) => {
-      if (res.statusCode !== 200) return fail(`the answer was ${res.statusCode}, not 200`, res.statusCode >= 500);
-      if (Number(res.headers['content-length'] ?? 0) > limit) return fail(`the document is longer than ${limit} bytes`);
+      const status = res.statusCode;
+      if (statuses !== null && !statuses.includes(status)) return fail(`the answer was ${status}, not ${statuses.join(' or ')}`, 'status', status >= 500, { status });
+      if (headersOnly) {
+        finished = true;
+        clearTimeout(timer);
+        req.destroy();
+        return done({ status, headers: res.headers, document: undefined });
+      }
+      if (Number(res.headers['content-length'] ?? 0) > limit) return fail(`the document is longer than ${limit} bytes`, 'size');
       const chunks = [];
       let size = 0;
       res.on('data', (c) => {
         size += c.length;
-        if (size > limit) return fail(`the document is longer than ${limit} bytes`);
+        if (size > limit) return fail(`the document is longer than ${limit} bytes`, 'size');
         chunks.push(c);
       });
-      res.on('error', (e) => fail(e.code ?? e.message, true));
+      res.on('error', (e) => fail(e.code ?? e.message, 'answer', true));
       res.on('end', () => {
         if (finished) return;
         let document;
         try {
           document = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks)));
         } catch {
-          return fail('the document is not JSON');
+          return fail('the document is not JSON', 'json', false, { status });
         }
         finished = true;
         clearTimeout(timer);
-        const cache = String(res.headers['cache-control'] ?? '');
-        const age = /(?:^|,)\s*max-age=(\d{1,10})\s*(?:,|$)/i.exec(cache);
-        // A document that asks not to be kept (no-store, no-cache) is kept for the least time, as one with max-age=0 is.
-        const never = /(?:^|,)\s*no-(?:store|cache)\s*(?:,|$)/i.test(cache);
-        const kept = never ? DOCUMENT_KEPT.least : age ? Math.min(Math.max(Number(age[1]) * 1000, DOCUMENT_KEPT.least), DOCUMENT_KEPT.most) : DOCUMENT_KEPT.usual;
-        done({ document, kept });
+        done({ status, headers: res.headers, document });
       });
     });
+    if (method === 'GET') return;
+    if (body !== undefined) req.end(body);
+    else req.end();
+  });
+}
+
+/**
+ * Fetch a client's document at "url": no redirection followed, at most
+ * DOCUMENT_LIMIT bytes, within DOCUMENT_TIME ms. Gives {document, kept}
+ * (how long it may be kept, from Cache-Control) or throws; "passing" on the
+ * error says whether a copy kept may stand in (X205).
+ */
+export function fetchDocument(url, { limit = DOCUMENT_LIMIT, time = DOCUMENT_TIME } = {}) {
+  return fetchJson(url, { limit, time }).then((res) => {
+    const cache = String(res.headers['cache-control'] ?? '');
+    const age = /(?:^|,)\s*max-age=(\d{1,10})\s*(?:,|$)/i.exec(cache);
+    // A document that asks not to be kept (no-store, no-cache) is kept for the least time, as one with max-age=0 is.
+    const never = /(?:^|,)\s*no-(?:store|cache)\s*(?:,|$)/i.test(cache);
+    const kept = never ? DOCUMENT_KEPT.least : age ? Math.min(Math.max(Number(age[1]) * 1000, DOCUMENT_KEPT.least), DOCUMENT_KEPT.most) : DOCUMENT_KEPT.usual;
+    return { document: res.document, kept };
   });
 }
 
@@ -443,8 +472,9 @@ const repeated = (params) => [...new Set(params.keys())].find((k) => params.getA
  *           (owns(path), take(req, res, path)); null for none; left out, the check by the owner's passkey (owner.mjs).
  *           The executor counts no failed attempts (X211), so what a check asks for must not be guessable.
  * fetch     fetchDocument, or a stand-in
+ * upstream  the connections to the upstream through OAuth (upstream-oauth.mjs), where the settings name upstream.oauth: its page, callback and client document are served here (section 15)
  */
-export function openFrontDoor({ settings, now = Date.now, log = () => {}, ownerCheck: given = undefined, fetch = fetchDocument }) {
+export function openFrontDoor({ settings, now = Date.now, log = () => {}, ownerCheck: given = undefined, fetch = fetchDocument, upstream = null }) {
   const o = settings.oauth;
   const issuer = o.issuer;
   const resource = `${issuer}${settings.path}`;
@@ -579,11 +609,20 @@ export function openFrontDoor({ settings, now = Date.now, log = () => {}, ownerC
     for (const [k, expires] of answered) if (expires <= t) answered.delete(k);
     for (const [k, c] of codes) if (c.expires + REQUEST_LIFE <= t) codes.delete(k);
   };
-  /** The waiting request a form's text stands for, or null: sealed by this executor since its start, not ended, not yet approved. */
-  const waiting = (text) => {
+  /** The waiting request a form's text stands for, or null: sealed by this executor since its start, not ended, not yet approved. A client's request at the page, or (kind "upstream") the page that connects an agent to the upstream (X482); the owner's check notes either. */
+  const waitingAny = (text) => {
     const r = seals.open(text);
     if (!isObject(r) || typeof r.id !== 'string' || !(r.expires > now()) || answered.has(r.id)) return null;
     return r;
+  };
+  /** A client's request waiting at the authorisation page: never the upstream's page's, whose request names no client. */
+  const waiting = (text) => {
+    const r = waitingAny(text);
+    return r && r.kind === undefined ? r : null;
+  };
+  const waitingUpstream = (text) => {
+    const r = waitingAny(text);
+    return r && r.kind === 'upstream' ? r : null;
   };
 
   // The owner's check: the one given, or by the owner's passkey (owner.mjs), which keeps the owner in the state file.
@@ -621,7 +660,7 @@ export function openFrontDoor({ settings, now = Date.now, log = () => {}, ownerC
      * With "ownTime", for the page that says a recovery code is spent, it ends no sooner than CONTINUE_LIFE from now (X283). It is the same request, under the same id, so it is still answered once.
      */
     withNote: (text, note, { ownTime = false } = {}) => {
-      const r = waiting(text);
+      const r = waitingAny(text);
       if (!r) return null;
       return seals.seal({ ...r, note, ...(ownTime === true ? { expires: Math.max(r.expires, now() + CONTINUE_LIFE) } : {}) });
     },
@@ -940,13 +979,92 @@ export function openFrontDoor({ settings, now = Date.now, log = () => {}, ownerC
     return tokenError(res, 400, 'unsupported_grant_type', 'grant_type must be authorization_code or refresh_token');
   }
 
+  // --- the page that connects an agent to the upstream (section 15) ---
+
+  const upstreamPaths = upstream ? Object.values(upstream.paths) : [];
+  const upstreamProblem = (res, status, text) => sendPage(res, status, 'The upstream cannot be connected', `<p>${escape(text)}</p>`);
+
+  /** GET /oauth/upstream: choose the agent; the owner's check, by the passkey alone (X482). */
+  async function upstreamPage(res) {
+    if (!ownerCheck) return upstreamProblem(res, 503, 'No owner\'s check is set up on this executor, so no agent can be connected here.');
+    if (given === undefined && !state.owner) return upstreamProblem(res, 409, 'This executor has no owner yet. Set up the owner first: stop the executor, run "provared-mcp-executor owner" on the server, start it again and open the link it prints. Then come back to this page.');
+    // Where the browser goes once the owner has passed: the provider's authorisation page, whose origin the page's form may be sent on to (X212).
+    const target = await upstream.target();
+    if (target.problem) return upstreamProblem(res, 502, `The upstream's authorisation server was not found, or is not usable: ${target.problem}`);
+    const names = [...settings.agents.keys()];
+    const connected = upstream.connected();
+    const sealed = seals.seal({ id: newToken(), kind: 'upstream', expires: now() + REQUEST_LIFE });
+    const check = typeof ownerCheck.passkeyForm === 'function' ? ownerCheck.passkeyForm() : ownerCheck.form();
+    const body = [
+      `<p>This connects one agent of ${escape(settings.name ?? 'this executor')} to the upstream at ${escape(settings.upstream.url)}. You sign in at the upstream's provider (${escape(target.issuer)}) with the account that agent is to act as, and approve there. The executor then keeps that agent's tokens, encrypted, and sends them on that agent's calls only.</p>`,
+      `<p>Connected now: ${escape(connected.length > 0 ? connected.join(', ') : 'none')}. A new connection for an agent replaces the one it had.</p>`,
+      '<p><strong>Connect only when you began this yourself, just now.</strong></p>',
+      `<form method="post" action="${upstream.paths.page}">`,
+      `<input type="hidden" name="request" value="${escape(sealed)}">`,
+      `<p><label>The agent <select name="agent">${names.map((n) => `<option value="${escape(n)}">${escape(n)}${connected.includes(n) ? ' (connected)' : ''}</option>`).join('')}</select></label></p>`,
+      check,
+      '<p><button type="submit" name="decision" value="approve">Connect</button></p>',
+      '</form>',
+    ].join('\n');
+    sendPage(res, 200, 'Connect an agent to the upstream', body, { formTo: [target.origin], scripts: ownerCheck.scripts === true });
+  }
+
+  /** POST /oauth/upstream: the owner's check, then the browser is sent to the provider (X475, X482). */
+  async function upstreamBegin(req, res) {
+    if (req.headers.origin !== issuer) {
+      req.resume();
+      log({ event: 'oauth-refused', code: 'origin-refused', page: 'upstream' });
+      return upstreamProblem(res, 403, 'The answer must come from the executor\'s own page.');
+    }
+    const form = await readForm(req);
+    if (!form || repeated(form)) return upstreamProblem(res, 400, 'The answer is not a form the page sends.');
+    tidy();
+    const r = waitingUpstream(form.get('request'));
+    if (!r) return upstreamProblem(res, 400, 'This page has ended or is not known. Open the connection page again.');
+    if (form.get('decision') !== 'approve') return upstreamProblem(res, 400, 'The answer is not Connect.');
+    if (!ownerCheck) return upstreamProblem(res, 503, 'No owner\'s check is set up on this executor, so no agent can be connected.');
+    const agent = form.get('agent');
+    if (!settings.agents.has(agent)) return upstreamProblem(res, 400, 'That is not an agent of the settings.');
+    // The passkey alone (X482): the recovery code's box is not read here, so a code typed into a form sent here is not spent.
+    const fields = new URLSearchParams(form);
+    fields.delete(FIELD_RECOVERY);
+    let proved = false;
+    try {
+      proved = await ownerCheck.check(fields, { request: r.id, origin: issuer, note: r.note ?? null });
+    } catch {
+      proved = false;
+    }
+    if (isObject(proved) && typeof proved.problem === 'string') return upstreamProblem(res, 500, proved.problem);
+    if (proved !== 'passkey') {
+      log({ event: 'oauth-refused', code: 'owner-not-proved', page: 'upstream' });
+      return upstreamProblem(res, 403, 'Connecting the upstream takes the owner\'s passkey, and nothing else: not the recovery code, and not the setup link. Go back and try again.');
+    }
+    if (answered.has(r.id)) return upstreamProblem(res, 400, 'This page has ended or is not known. Open the connection page again.');
+    answered.set(r.id, r.expires);
+    const begun = await upstream.begin(agent);
+    if (begun.problem) return upstreamProblem(res, 502, `The upstream cannot be connected: ${begun.problem}`);
+    redirect(res, begun.to);
+  }
+
+  /** The executor's own addresses for the upstream: the page, the callback, the client's document. */
+  async function upstreamTake(req, res, path) {
+    if (path === upstream.paths.page && req.method === 'POST') return upstreamBegin(req, res);
+    req.resume();
+    if (req.method !== 'GET' && req.method !== 'HEAD') return upstreamProblem(res, 405, path === upstream.paths.page ? 'The page takes GET and POST.' : 'This address takes GET.');
+    if (path === upstream.paths.client) return sendJson(res, 200, upstream.clientDocument(), { 'cache-control': 'max-age=3600' });
+    if (path === upstream.paths.page) return upstreamPage(res);
+    const a = await upstream.answer(new URL(req.url, issuer).searchParams);
+    return sendPage(res, a.status, a.title, a.lines.map((l) => `<p>${escape(l)}</p>`).join('\n'));
+  }
+
   return {
     resource,
     resourceMetadataUrl,
     /** Whether a path is one of the front door's. */
-    owns: (path) => path === resourceMetadataPath || path === serverMetadataPath || path === `${OAUTH_PATH}/authorize` || path === `${OAUTH_PATH}/token` || checkOwns(path),
+    owns: (path) => path === resourceMetadataPath || path === serverMetadataPath || path === `${OAUTH_PATH}/authorize` || path === `${OAUTH_PATH}/token` || checkOwns(path) || upstreamPaths.includes(path),
     /** Answer a request to one of the front door's paths. */
     async take(req, res, path) {
+      if (upstreamPaths.includes(path)) return upstreamTake(req, res, path);
       if (checkOwns(path)) return ownerCheck.take(req, res, path);
       if (path === resourceMetadataPath || path === serverMetadataPath) {
         req.resume();

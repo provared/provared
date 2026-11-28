@@ -139,8 +139,8 @@ if (setupButton) {
   });
 }
 
-// The authorisation page: "Approve" first proves the owner, then sends the form.
-const form = document.querySelector('form[action="/oauth/authorize"]');
+// The authorisation page: "Approve" first proves the owner, then sends the form. So does "Connect" on the page that connects the upstream, by the passkey alone (X482).
+const form = document.querySelector('form[action="/oauth/authorize"], form[action="/oauth/upstream"]');
 /**
  * An approval goes to the executor once (X282). A second press sends
  * nothing: the executor would take the first and refuse the second, and the

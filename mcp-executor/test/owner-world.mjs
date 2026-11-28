@@ -184,7 +184,8 @@ export async function runPage(w, script, { html, hash = '', path, credentials, s
   const el = {};
   for (const m of html.matchAll(/<(\w+)[^>]*\sid="([^"]+)"([^>]*)>/g)) el[m[2]] = element({ hidden: /\shidden(\s|$)/.test(` ${m[3]}`) });
   let form = null;
-  if (/<form method="post" action="\/oauth\/authorize">/.test(html)) {
+  const action = /<form method="post" action="(\/oauth\/authorize|\/oauth\/upstream)">/.exec(html)?.[1] ?? null;
+  if (action) {
     // The form's submit buttons, by the "decision" each sends: form.buttons.approve, form.buttons.refuse.
     const buttons = {};
     for (const m of html.matchAll(/<button type="submit" name="decision" value="([^"]+)">/g)) buttons[m[1]] = element({ value: m[1] });
@@ -196,7 +197,8 @@ export async function runPage(w, script, { html, hash = '', path, credentials, s
   const globals = {
     // The window's own events (pageshow): page.window[type] is the listener.
     addEventListener: (type, f) => (page.window[type] = f),
-    document: { getElementById: (name) => el[name] ?? null, querySelector: (q) => (q === 'form[action="/oauth/authorize"]' ? form : null) },
+    // A list of selectors, as the page's script gives: the form, where one of them names its action.
+    document: { getElementById: (name) => el[name] ?? null, querySelector: (q) => (q.split(', ').includes(`form[action="${action}"]`) ? form : null) },
     location: { hash, host: u.host, hostname: u.hostname, origin: w.issuer, pathname: path },
     history: { replaceState: (...a) => (page.replaced = a) },
     navigator: { credentials },
