@@ -273,9 +273,9 @@ What the executor does with each request:
   not wait for each other. `maxWaiting` holds for each agent on its own.
 - The agent's `Authorization` header is removed. The upstream is sent the
   executor's own credential, a bearer token read from the file
-  `upstream.credential.file`; or, where the settings name
-  `upstream.oauth`, that agent's own access token (see "OAuth towards the
-  upstream"). Of the agent's headers only `Accept`,
+  `upstream.credential.file`; or, from 0.6.0 (in this repository, not yet
+  released), where the settings name `upstream.oauth`, that agent's own
+  access token (see "OAuth towards the upstream"). Of the agent's headers only `Accept`,
   `Accept-Language`, `Content-Type`, `Mcp-Session-Id` and `Last-Event-ID`
   go on (`Last-Event-ID`, which asks the upstream to replay a stream, only
   where it names an event the executor gave that agent, among the last
@@ -334,9 +334,9 @@ What the executor does with each request:
 - To the upstream all agents are one caller: each request reaches it with
   the executor's one credential, and only a session, which belongs to the
   agent that opened it, tells one agent's requests from another's there.
-  (Through OAuth towards the upstream each agent's requests carry its own
-  access token, which the upstream may tell apart; the rules below are
-  the same.)
+  (Through OAuth towards the upstream, from 0.6.0, each agent's requests
+  carry its own access token, which the upstream may tell apart; the
+  rules below are the same.)
   So what the upstream keeps for its caller rather than for a session is
   shared by every agent. What it sends on a GET stream opened without a
   session would go to whichever agent opened one, so where the settings
@@ -450,9 +450,9 @@ The settings (`executor-http.example.json` is a start): `name`, `service`,
 - `upstream`: `url` (http or https; plain http off this computer is warned
   about) and `credential`: `{"file": <path>}`, the file that holds the
   bearer token, readable by the executor alone. Without `credential` the
-  upstream is called with none, and the start says so. Or, in place of
-  `credential`, `oauth`: a connection through OAuth for each agent (see
-  "OAuth towards the upstream").
+  upstream is called with none, and the start says so. Or, from 0.6.0, in
+  place of `credential`, `oauth`: a connection through OAuth for each
+  agent (see "OAuth towards the upstream").
 - `allowTasks`, in front of an upstream only: `true` lets the agent use the
   upstream's tasks, and is a settings error unless the settings name
   exactly one agent; default `false`, every task request refused (see "To
@@ -472,8 +472,8 @@ The settings (`executor-http.example.json` is a start): `name`, `service`,
   digits, full stops, hyphens or underscores): `secretHash` (or
   `"oauth": true`, for a connection made through OAuth), `slip`,
   `book`, `keys`, `issuerKeys`, and `copy` and `copyKey` (defaults
-  `copies/<name>.jsonl` and `copies/<name>.jsonl.key`), and, with
-  `upstream.oauth`, `upstreamScope` (the scope of that agent's own
+  `copies/<name>.jsonl` and `copies/<name>.jsonl.key`), and, from 0.6.0,
+  with `upstream.oauth`, `upstreamScope` (the scope of that agent's own
   connection). No two agents may share a secret or a file.
 - `executor`: `keys`, the executor's own key file; and, where its keys
   were changed, `formerKeys`, the key files it held before (see "Where
@@ -949,8 +949,11 @@ one person who may connect the upstream. `upstream.oauth` beside
   of them. Required with `client`.
 - `scope`: the scope to ask for, names separated by spaces, in place of
   the one the executor would find. An agent's `upstreamScope` comes before
-  it. More is asked for only where the owner chooses it on the page, after
-  the upstream has refused a call for want of scope (below).
+  it. What a refusal for scope names is asked for only where the owner
+  chooses it on the page (below). Where neither names a scope, the
+  executor asks for what the upstream names when the owner opens the page,
+  which may be more than it named before; the page shows the scope each
+  link asks for.
 - `client`: a client registered by hand at the provider:
   `{"id": "…", "secret": {"file": "…"}, "auth": "client_secret_basic"}`.
   `auth` may be `client_secret_basic`, `client_secret_post` or `none`;
@@ -1031,26 +1034,37 @@ What it does:
   an agent that makes no call is not renewed. Where the upstream answers
   401, the executor renews once and sends that request once more. Where the
   provider answers `invalid_grant` or `invalid_client`, or, at a 401, there
-  is no refresh token, that agent's tokens are dropped, and its calls are
-  answered 502, naming the page, until the owner connects it again (the log
-  says `upstream-needs-owner`). A call or a stream under way for that agent
-  is then ended, and so it is when the agent is connected again.
-- A 403 with `insufficient_scope` is answered 502 too. The names of the
-  scope it gave that the connection lacks are kept, up to 1,024 characters
-  in all; the owner's page then gives that agent a second link that asks
-  for them too, and names them. Nothing more is asked for unless the owner
-  chooses that link.
-- What is taken out of every text that goes to any agent: every refresh
-  token and client secret the executor has held since it started; every
-  access token it has held since it started, of any agent, until 10
-  minutes after its end; and of the access tokens with no end, each agent's
-  last 32. Older access tokens are no longer looked for. A text that is JSON
-  (a body, or each `data:` line of a stream) is read as JSON, so a token
-  written with JSON's escapes (`\/`, `+`) is found; this holds for the
-  fixed `upstream.credential` too. A text that is not JSON (a header's
-  value, as a rule) is searched as it is written: a token written there in
-  another form (escaped, encoded, split) is not found. No token or secret is written to the log, a
-  page or a book.
+  is no refresh token, that agent's tokens are dropped (the log says
+  `upstream-needs-owner`), and until the owner connects it again its
+  requests are refused with a message naming the page: a tool call with
+  HTTP 200, JSON-RPC error 1002 and its receipt; any other request with
+  502. The request that met the 401 is told that the upstream refused the
+  executor's credential. Any other call or stream under way for that agent
+  is then ended, and so it is when the agent is connected again; a call so
+  ended is said to have an outcome not known.
+- A 403 with `insufficient_scope` is refused the same way, with a message
+  that the owner can connect the agent again and ask for more. The names
+  of the scope it gave that the connection lacks are kept, up to 1,024
+  characters in all; the owner's page then gives that agent a second link
+  that asks for them too, and names them. They are asked for only where
+  the owner chooses that link.
+- What is taken out of every text that goes to any agent: every access
+  token the executor has held since it started, of any agent, until 10
+  minutes after its end, and of the access tokens with no end, each
+  agent's last 32; every refresh token and client secret while it is
+  held, and for 10 minutes after it is replaced or let go. Older ones are
+  no longer looked for. Each text (a body, a header's value, an event of
+  a stream with its `data:` lines joined as a client joins them) is
+  searched as it is written, numbers and all; then each string in it that
+  holds an escape is read as JSON reads it (`\/` as `/`, `+` as `+`)
+  and searched in turn, and so is each string inside that, to four levels
+  of strings inside strings. The text need not be JSON. This holds for the
+  fixed `upstream.credential` too. Not found: a token split across two
+  strings; one encoded another way (Base64, percent-encoding,
+  compressed); one more than four strings deep. Where the search cannot
+  be done, nothing of the text goes, and the agent is given the
+  executor's own error. No token or secret is written to the log, a page
+  or a book.
 - An upstream session (`Mcp-Session-Id`) is held to the agent and to its
   connection at the upstream, checked when the request comes and again when
   its token is put on: another agent's request naming it is refused, and so

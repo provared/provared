@@ -4907,8 +4907,9 @@ The flow:
    The executor starts with no upstream token, or with the ones it kept.
 2. For an agent with none, a call to the upstream is not made; the agent
    is answered as for an upstream that refused the executor's credential
-   (502), with a message that the owner must connect that agent to the
-   upstream, and the log says `upstream-not-connected`. The start prints
+   (a tool call with HTTP 200, JSON-RPC error 1002 and its receipt; any
+   other request with 502), with a message that the owner must connect
+   that agent to the upstream, and the log says `upstream-not-connected`. The start prints
    the address of the page.
 3. The owner opens `<issuer>/oauth/upstream` and passes the owner's
    check (14.1). Only then does the executor find the upstream's
@@ -5066,8 +5067,9 @@ it gives none), is kept and shown to the owner.
 random bytes in base64url. For each link of the owner's page (X485), the
 executor keeps, in memory, under its `state`: the agent, the PKCE
 verifier, the issuer, the resource, the client, the scope and the token
-endpoint, for 10 minutes, used once. A new page ends the links of the
-page before; a link of an agent's that is used ends that agent's other
+endpoint, for 10 minutes, used once. A new page whose discovery and
+registration succeed ends the links of the page before (one that fails
+leaves them); a link of an agent's that is used ends that agent's other
 link. The link goes to
 the `authorization_endpoint`, with `response_type=code`, `client_id`,
 `redirect_uri`, `code_challenge` and `code_challenge_method=S256`,
@@ -5160,9 +5162,10 @@ other failure of a renewal (no answer, 500) keeps the tokens, and the
 next call tries again.
 
 **X480. A refusal for scope.** Where the upstream answers 403 with
-`error="insufficient_scope"`, the agent is answered 502 with a message
-that the owner can connect the agent again and choose there to ask for
-more, the names of the scope it gave that the connection lacks are kept
+`error="insufficient_scope"`, the agent is answered with a message that
+the owner can connect the agent again and choose there to ask for more
+(a tool call with HTTP 200, JSON-RPC error 1002 and its receipt; any
+other request with 502), the names of the scope it gave that the connection lacks are kept
 for the owner's page (X474, X518), and the log says
 `upstream-scope-needed`. The executor does not send the owner's browser
 anywhere by itself, and asks for nothing more unless the owner chooses
@@ -5173,22 +5176,15 @@ needed while one person runs the executor.
 
 **X481. The upstream's tokens are taken out of what goes to an agent.**
 These are taken out of every text that goes to any agent, as the fixed
-token is (`CREDENTIAL_REMOVED`): every refresh token and client secret
-the executor has held since it started; every access token it has held
-since it started, of any agent, until 10 minutes after its end; and of
-the access tokens with no end, each agent's last 32. An access token
-more than 10 minutes past its end, or older than an agent's last 32
-with no end, is no longer looked for. A text the upstream sends that is
-JSON (a body, or the text of each `data:` line of a stream) is read
-first: each of its strings, keys too, is taken as JSON reads it, so that
-a token written with JSON's escapes (`\/`, `+`) is found; a string
-that holds one is written again without it, and the rest of the text is
-left as it came; the fixed `upstream.credential` is taken out the same
-way. A text that is not JSON (a body or a line, or a header's value, as
-a rule) is searched as it is written, so a token written there in another form
-(escaped, encoded, split) is not found. Within a JSON text,
-numbers and the like are not searched. The start and each new token warn
-where a token is shorter than 16 characters. No token or secret is
+token is (`CREDENTIAL_REMOVED`): every access token the executor has
+held since it started, of any agent, until 10 minutes after its end,
+and of the access tokens with no end, each agent's last 32; every
+refresh token and client secret while it is held, and for 10 minutes
+after it was replaced or let go (X522). An access token more than 10
+minutes past its end, or older than an agent's last 32 with no end, is
+no longer looked for. How they are found, and what is not found, is
+X521; the fixed `upstream.credential` is found the same way. The start
+and each new token warn where a token is shorter than 16 characters. No token or secret is
 written to the log, the page, an error message or a book.
 
 **X482. The owner's check at the connection page is the passkey alone.**
@@ -5409,7 +5405,8 @@ agent's tokens.
 **X517. What `upstream --discover` prints.** What the documents say is
 written as JSON writes it, and every control character in a line of its
 steps is written as `\u` and four hex digits, so no text of the
-upstream's or its provider's reaches the terminal as it is.
+upstream's or its provider's reaches the terminal as it is. X523 adds
+format characters.
 
 **X518. More scope, at the owner's choice.** A refusal for scope keeps
 the names it gave that the connection's scope lacks, for that agent
@@ -5417,24 +5414,98 @@ the names it gave that the connection's scope lacks, for that agent
 that would take it past that is not kept, and the log says so (`kept:
 false`). The owner's page then gives that agent two links: one with the
 scope the settings name, one with the names kept as well, which the page
-names. A new connection by either link clears what was kept. Why:
-nothing is asked of the provider beyond the settings without the
-owner's choice, and what an upstream says cannot grow without bound.
+names. A new connection by either link clears what was kept. Where the
+settings name no scope, the first link asks for what the upstream names
+at that moment (X474), which may be more than before; the page shows the
+scope each link asks for. Why: what a refusal for scope named is not
+asked for without the owner's choice, and what an upstream says cannot
+grow without bound.
 
 **X519. A connection made again, or dropped, ends what is under way with
 the one before.** An upstream session is checked against the agent's
 connection again when the token is put on the request, and a request
-whose session was begun under another connection is answered 404, with
-nothing sent. A call or a stream sent under a connection is ended where
+whose session was begun under another connection is refused with
+nothing sent (a tool call with HTTP 200, the executor's error and its
+receipt; any other request with 404). A call or a stream sent under a connection is ended where
 the agent is connected again or its tokens go (X479), as the front door
 ends a stream whose token no longer stands (X229); unlike there, a call
 under way is ended too, since it carries the account before. A call so
-ended is answered with an error and recorded, as one cut by the timeout
-is. A renewal does not end
-them.
+ended is answered with an error that says its outcome is not known, and
+recorded, as one cut by the timeout is. A renewal does not end them, nor
+does the going of the tokens at a 401 end the request that met it
+(X525).
 
 **X520. The callback takes GET alone.** A HEAD would spend a `state`
 with no page to show for it; it is answered 405.
+
+**X521. How the scrub finds a secret.** Each text that goes to an agent
+(a body, an event of a stream, a header's value) is searched for every
+secret of X481 at once, in one pass, by an automaton (Aho and
+Corasick's) built again only when the set of secrets changes. First (a)
+the text as it is written, numbers and all. Then (b) the text is walked
+by hand, as `walkText` walks it: each `"` begins a string that runs to
+the next `"` not escaped; a string with a backslash in it is read as
+JSON reads it (an escape JSON does not know is read as the character
+after the backslash), and what it reads as goes through (a) and (b) in
+turn, to four levels of strings inside strings. A string whose reading
+held a secret is written again as the JSON string of that reading, the
+secret replaced; the rest of the text stays as it came, and a text in
+which nothing is found is handed on unchanged. The walk needs no valid
+JSON and does not call itself more than four levels deep, so a text that
+is not JSON, one that begins with a byte order mark, and one string as
+long as the executor takes are read the same way. Its time grows with
+the text and the levels, not with the number of secrets. Not found: a
+secret split across two strings, or across a string and what is outside
+it; one encoded another way (Base64, percent-encoding, compressed); one
+more than four strings deep; and, in a text that is not JSON, one in a
+string whose quote marks pair otherwise than a reader would pair them.
+Where the scrub throws, nothing of the text goes: the log says
+`scrub-failed`, and the agent is given the executor's own error
+(`UNSCRUBBED`), which, once the message has been sent to the upstream,
+says its outcome is not known. Why: an agent that reads a tool's text as
+the JSON it often is reads a second level of escapes; reading the whole
+text with `JSON.parse` left a text that is not JSON unread, and its
+regular expression overflowed the stack on one long string; and a
+search of one secret after another cost the secrets times the strings.
+The other way: refuse any answer that holds a backslash in a string;
+it would refuse much of what tools send.
+
+**X522. The secrets looked for stay few.** A refresh token or client
+secret no longer held (replaced at a renewal, or let go when the
+agent's connection goes or a registration is dropped) is looked for for
+10 minutes more, then no longer. A client secret is held while its
+registration is kept, in the file or in the settings. Why: kept for
+ever, a refresh token that a provider replaces each hour made 723
+secrets in 30 days. Ten minutes, as for access tokens: an answer under
+way when it was replaced may still carry it.
+
+**X523. Format characters at the terminal.** `printable` writes as `\u`
+and four hex digits, as well as the control characters of X517, each
+format character (U+200B to U+200F, U+202A to U+202E, U+2066 to U+2069,
+U+FEFF and the rest of Unicode's category Cf), the line and paragraph
+separators, and half of a surrogate pair alone; what `--discover` prints
+of a provider's documents passes through it. Why: a right-to-left
+override can make an address read as another.
+
+**X524. An event of a stream, as a client reads it.** An event's `data`
+lines are joined with line breaks, as an SSE client joins them, and the
+joined text is scrubbed (X521); where that took something out, it is
+written again as one `data:` line for each of its lines, in the place of
+the first, and an event in which nothing was found goes on as it came.
+An event the executor writes itself has one `data:` line for each line
+of its data. Why: a JSON text written over several lines holds, joined,
+a token that no one line holds; and a line break inside one `data:` line
+would end it early.
+
+**X525. A 401 is not cut by its own renewal.** A request answered 401
+stops being watched (X519) before its renewal is tried: where there is
+no refresh token, or the renewal is refused, the agent is told that the
+upstream refused the executor's credential, and the log says
+`upstream-refused-credential`, as before X519; the request sent again
+with a new token is watched again. A call cut under X519 is said to have
+been sent to the upstream, so its outcome is not known. Why: that
+exchange was not under way at the upstream, and its own outcome is the
+refusal.
 
 **What would show this is wrong.** A hosted server that a business uses
 and that the executor cannot connect to; the command `upstream
