@@ -1012,7 +1012,7 @@ export function openFrontDoor({ settings, now = Date.now, log = () => {}, ownerC
       return [
         `<h2>Agent ${escape(r.agent)}</h2>`,
         `<p>${r.connected ? `Connected now, to ${escape(r.connectedTo)}. A new connection replaces this one.` : 'Not connected.'}</p>`,
-        ...(r.links.some((l) => l.kind === 'wider') ? ['<p>The upstream refused a call of this agent for want of scope, and named more. The first link asks for the scope the settings name; the second asks for more as well. Nothing more is asked for unless you choose the second.</p>'] : []),
+        ...(r.links.some((l) => l.kind === 'wider') ? ['<p>The upstream refused a call of this agent for want of scope, and named more. The first link asks for the scope the settings name or, where they name none, the scope the upstream names now; the second adds what the refusal named. The scope asked for is shown beside each.</p>'] : []),
         ...(r.problem ? [`<p>${escape(r.problem)}</p>`] : []),
         links.length ? `<ul>\n${links.join('\n')}\n</ul>` : '',
       ].join('\n');

@@ -136,7 +136,7 @@ test('X481: the scrub reads JSON, so a token written with JSON\'s escapes is tak
   assert.equal(scrubbed('{"a":"no secret \\n here"}', ['x/y'], R), '{"a":"no secret \\n here"}');
   assert.equal(scrubbed('not json: x/y and x\\/y', ['x/y'], R), 'not json: [R] and x\\/y', 'searched as written');
   assert.equal(scrubbedEvents('event: message\r\ndata: {"a":"x\\/y"}\n\n', ['x/y'], R), 'event: message\r\ndata: {"a":"[R]"}\n\n');
-  assert.equal(scrubbedEvents('id: x/y\ndata:x/y\n\n', ['x/y'], R), `id: ${R}\ndata:${R}\n\n`);
+  assert.equal(scrubbedEvents('id: x/y\ndata:x/y\n\n', ['x/y'], R), `id: ${R}\ndata: ${R}\n\n`);
   // Through the executor: tokens in plain Base64, an upstream that writes "/" as "\/" and "+" as "+", echoing the Authorization it was sent.
   const w = await upstreamWorld({ cfg: { tokenForm: 'base64', escape: true, echo: 'header' } });
   try {
@@ -182,7 +182,7 @@ test('X481: the scrub reads JSON, so a token written with JSON\'s escapes is tak
   }
 });
 
-test('X481: an access token is taken out until ACCESS_AFTER past its end; of those with no end, each agent\'s last KEPT_ACCESS; a refresh token always; a short one is warned of', async () => {
+test('X481: an access token is taken out until ACCESS_AFTER past its end; of those with no end, each agent\'s last KEPT_ACCESS; a refresh token while held and ACCESS_AFTER after it is replaced (X522); a short one is warned of', async () => {
   const w = await upstreamWorld({ cfg: { echo: 'secrets' } });
   try {
     await connectAgent(w, 'alpha');
@@ -194,7 +194,11 @@ test('X481: an access token is taken out until ACCESS_AFTER past its end; of tho
     w.clock.offset = 3600 * 1000 + ACCESS_AFTER + 1000;
     r = await call(w, 'alpha', 'echo', {});
     assert.ok(r.body.includes(first), 'more than ACCESS_AFTER past its end, it is no longer looked for');
-    for (const t of w.stand.given.filter((x) => x.startsWith('rt-'))) assert.ok(!r.body.includes(t), 'every refresh token, always');
+    // X522: the refresh token held now is taken out; the one it replaced, more than ACCESS_AFTER ago, no longer.
+    const refreshes = w.stand.given.filter((x) => x.startsWith('rt-'));
+    assert.equal(refreshes.length, 2);
+    assert.ok(!r.body.includes(refreshes[1]), 'the refresh token held');
+    assert.ok(r.body.includes(refreshes[0]), 'the one replaced more than ACCESS_AFTER ago is no longer looked for');
   } finally {
     await w.close();
   }

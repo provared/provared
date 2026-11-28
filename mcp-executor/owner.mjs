@@ -348,7 +348,7 @@ export function openPasskeyCheck({ issuer, resource = `${issuer}/mcp`, clients =
         `<input type="hidden" name="${FIELD_AUTHENTICATOR_DATA}" value="">`,
         `<input type="hidden" name="${FIELD_CLIENT_DATA}" value="">`,
         `<input type="hidden" name="${FIELD_SIGNATURE}" value="">`,
-        '<p>Connect asks for the owner\'s passkey, and for nothing else: not the recovery code, and not the setup link.</p>',
+        '<p>Continue asks for the owner\'s passkey, and for nothing else: not the recovery code, and not the setup link.</p>',
         '<p id="owner-status" role="status"></p>',
         `<script type="module" src="${OWNER_PATH}/page.js"></script>`,
       ].join('\n'),

@@ -85,51 +85,206 @@ const beyond = (scope, within) => {
 
 // --- the scrub (X481) ---
 
-/** A string of a JSON text, as it is written there: in a text that JSON.parse takes, every '"' outside a string begins one. */
-const STRING_LITERAL = /"(?:[^"\\]|\\.)*"/g;
+/** How many times a string is read inside a string, at most: a text, a JSON text in one of its strings, and so on (X481, X521). */
+export const SCRUB_LEVELS = 4;
 const LINE_BREAK = /(\r\n|\r|\n)/;
 
-const exactly = (text, secrets, mark) => {
-  let out = text;
-  for (const s of secrets) out = out.split(s).join(mark);
-  return out;
+/**
+ * A search for all of "secrets" at once, in one pass of a text, whatever
+ * their number (the automaton of Aho and Corasick): built once for each set.
+ * Gives the function that writes a text again with each stretch that holds
+ * one or more of them, overlapping, replaced by one "mark".
+ */
+function finder(secrets) {
+  const next = [new Map()];
+  const fail = [0];
+  // The length of the longest secret that ends where this state stands.
+  const longest = [0];
+  for (const s of secrets) {
+    if (typeof s !== 'string' || s.length === 0) continue;
+    let state = 0;
+    for (let i = 0; i < s.length; i++) {
+      let to = next[state].get(s[i]);
+      if (to === undefined) {
+        to = next.length;
+        next.push(new Map());
+        fail.push(0);
+        longest.push(0);
+        next[state].set(s[i], to);
+      }
+      state = to;
+    }
+    longest[state] = Math.max(longest[state], s.length);
+  }
+  const queue = [...next[0].values()];
+  for (let q = 0; q < queue.length; q++) {
+    const state = queue[q];
+    for (const [c, to] of next[state]) {
+      let f = fail[state];
+      while (f !== 0 && !next[f].has(c)) f = fail[f];
+      fail[to] = next[f].get(c) ?? 0;
+      longest[to] = Math.max(longest[to], longest[fail[to]]);
+      queue.push(to);
+    }
+  }
+  return (text, mark) => {
+    // The stretches to replace, [starts[k], ends[k]), in order, none overlapping.
+    const starts = [];
+    const ends = [];
+    let state = 0;
+    for (let i = 0; i < text.length; i++) {
+      const c = text[i];
+      while (state !== 0 && !next[state].has(c)) state = fail[state];
+      state = next[state].get(c) ?? 0;
+      if (longest[state] === 0) continue;
+      let start = i + 1 - longest[state];
+      while (ends.length && ends[ends.length - 1] > start) {
+        ends.pop();
+        start = Math.min(start, starts.pop());
+      }
+      starts.push(start);
+      ends.push(i + 1);
+    }
+    if (starts.length === 0) return text;
+    let out = '';
+    let from = 0;
+    for (let k = 0; k < starts.length; k++) {
+      out += text.slice(from, starts[k]) + mark;
+      from = ends[k];
+    }
+    return out + text.slice(from);
+  };
+}
+
+/** The last set of secrets searched for, and its search: built again only when the set changes. */
+let lastSet = null;
+let lastFinder = null;
+const finderFor = (secrets) => {
+  const key = secrets.map((s) => `${String(s).length}:${s}`).join('');
+  if (key !== lastSet) {
+    lastFinder = finder(secrets);
+    lastSet = key;
+  }
+  return lastFinder;
 };
 
+const HEX = '0123456789abcdefABCDEF';
+const SINGLE = new Map([['b', '\b'], ['f', '\f'], ['n', '\n'], ['r', '\r'], ['t', '\t']]);
+
+/** What JSON reads in the written text of a string, between its quotes: each escape read; one JSON does not know read as the character after the backslash, as a lenient reader would. */
+function decoded(written) {
+  let out = '';
+  let from = 0;
+  let i = written.indexOf('\\');
+  while (i !== -1) {
+    out += written.slice(from, i);
+    const c = written[i + 1];
+    const hex = written.slice(i + 2, i + 6);
+    if (c === 'u' && hex.length === 4 && [...hex].every((h) => HEX.includes(h))) {
+      out += String.fromCharCode(parseInt(hex, 16));
+      i += 6;
+    } else if (c === undefined) {
+      i += 1;
+    } else {
+      out += SINGLE.get(c) ?? c;
+      i += 2;
+    }
+    from = i;
+    i = written.indexOf('\\', i);
+  }
+  return out + written.slice(from);
+}
+
 /**
- * The text with every one of "secrets" (longest first) replaced by "mark".
- * A JSON text is read first: each of its strings, keys too, is taken as
- * JSON reads it, escapes and all, and one that holds a secret is written
- * again without it; the rest of the text stays as it came. A text that is
- * not JSON is searched as it is written.
+ * One level of the scrub (X481, X521): (a) the text searched as written; then
+ * (b) the text walked by hand, as walkText does, each '"' beginning a string
+ * that runs to the next '"' not escaped; a string with a backslash in it is
+ * read, and what it reads as goes through (a) and (b) in turn, to
+ * SCRUB_LEVELS levels. A string whose reading held a secret is written again
+ * as the JSON string of its reading, scrubbed. Nothing here needs the text to
+ * be JSON, and nothing calls itself more than SCRUB_LEVELS deep.
+ */
+function scrubLevel(text, find, mark, level) {
+  const out = find(text, mark);
+  if (level >= SCRUB_LEVELS || !out.includes('\\')) return out;
+  let built = '';
+  let from = 0;
+  for (let i = 0; i < out.length; i++) {
+    if (out[i] !== '"') continue;
+    let j = i + 1;
+    let escaped = false;
+    while (j < out.length && out[j] !== '"') {
+      if (out[j] === '\\') {
+        escaped = true;
+        j += 2;
+      } else j += 1;
+    }
+    const end = Math.min(j, out.length);
+    if (escaped) {
+      const value = decoded(out.slice(i + 1, end));
+      const clean = scrubLevel(value, find, mark, level + 1);
+      if (clean !== value) {
+        built += out.slice(from, i) + JSON.stringify(clean);
+        from = Math.min(end + 1, out.length);
+      }
+    }
+    i = end;
+  }
+  return from === 0 ? out : built + out.slice(from);
+}
+
+/**
+ * The text with every one of "secrets" replaced by "mark" (X481, X521): found
+ * as written, and inside each string read as JSON reads it, to
+ * SCRUB_LEVELS levels of strings inside strings. The time it takes grows
+ * with the text and the levels, not with the number of secrets. It may
+ * throw (memory, say): its callers fail closed, and hand on nothing of the
+ * text.
  */
 export function scrubbed(text, secrets, mark) {
   if (secrets.length === 0) return text;
-  // With no escape in it, a JSON text's strings are as written: a secret in one is in the text as it stands.
-  if (!text.includes('\\') && !secrets.some((s) => text.includes(s))) return text;
-  try {
-    JSON.parse(text);
-  } catch {
-    return exactly(text, secrets, mark);
-  }
-  return text.replace(STRING_LITERAL, (literal) => {
-    const value = JSON.parse(literal);
-    const clean = exactly(value, secrets, mark);
-    return clean === value ? literal : JSON.stringify(clean);
-  });
+  return scrubLevel(text, finderFor(secrets), mark, 0);
 }
 
-/** A text of server-sent events, line by line: the text of a "data:" line as scrubbed() takes a text; any other line as it is written. */
+/**
+ * A text of server-sent events (X481, X521), each event as an SSE client
+ * reads it: its "data" lines joined with line breaks, that text scrubbed as
+ * scrubbed() does, and, where that took something out, written again as one
+ * "data:" line for each of its lines, in the place of the first; any other
+ * line scrubbed as a text. An event in which nothing was found is as it came.
+ */
 export function scrubbedEvents(text, secrets, mark) {
   if (secrets.length === 0) return text;
-  return text
-    .split(LINE_BREAK)
-    .map((part, i) => {
-      if (i % 2 === 1) return part;
-      if (!part.startsWith('data:')) return exactly(part, secrets, mark);
-      const lead = part.startsWith('data: ') ? 6 : 5;
-      return `${part.slice(0, lead)}${scrubbed(part.slice(lead), secrets, mark)}`;
-    })
-    .join('');
+  const parts = text.split(LINE_BREAK);
+  // [line, break] pairs; the last line may have no break.
+  const lines = [];
+  for (let i = 0; i < parts.length; i += 2) if (parts[i] !== '' || parts[i + 1] !== undefined) lines.push([parts[i], parts[i + 1] ?? '']);
+  let out = '';
+  let event = [];
+  const isData = (line) => line === 'data' || line.startsWith('data:');
+  const flush = () => {
+    const data = event.filter(([line]) => isData(line)).map(([line]) => (line.startsWith('data: ') ? line.slice(6) : line.slice(5)));
+    const joined = data.join('\n');
+    const clean = data.length ? scrubbed(joined, secrets, mark) : joined;
+    let wrote = false;
+    for (const [line, brk] of event) {
+      if (!isData(line)) out += scrubbed(line, secrets, mark) + brk;
+      else if (clean === joined) out += line + brk;
+      else if (!wrote) {
+        wrote = true;
+        out += clean.split(LINE_BREAK).filter((_, k) => k % 2 === 0).map((l) => `data: ${l}${brk || '\n'}`).join('');
+      }
+    }
+    event = [];
+  };
+  for (const pair of lines) {
+    if (pair[0] === '') {
+      flush();
+      out += pair[1];
+    } else event.push(pair);
+  }
+  flush();
+  return out;
 }
 
 // --- addresses ---
@@ -546,10 +701,10 @@ export async function discoverUpstream({ url, issuer = null, local = false, fetc
   return out;
 }
 
-/** What discovery found, for "upstream --discover": one line for each thing, each beginning with two spaces. What the documents say is written as JSON writes it, so no character of theirs reaches the terminal as it is (X517). */
+/** What discovery found, for "upstream --discover": one line for each thing, each beginning with two spaces. What the documents say is written as JSON writes it, and then through printable(), so no control or format character of theirs reaches the terminal as it is (X517, X523). */
 export function describeFound(found) {
   const s = found.server;
-  const j = (v) => JSON.stringify(v ?? null);
+  const j = (v) => printable(JSON.stringify(v ?? null));
   const lines = [
     `resource sent: ${j(found.resource)}`,
     `resource metadata: ${found.fallback ? 'none found (the 2025-03-26 way): the resource sent is the upstream\'s address' : j(found.resourceDocument.at)}`,
@@ -564,12 +719,17 @@ export function describeFound(found) {
   return lines.map((l) => `  ${l}\n`).join('');
 }
 
-/** A text for the terminal: each control character (C0, DEL, C1) written as \u and four hex digits, as JSON would (X517). */
+/** A character that changes how a terminal shows the text around it, or shows nothing: a format character (U+200B to U+200F, U+202A to U+202E, U+2066 to U+2069, U+FEFF and the like), a line or paragraph separator, or half of a surrogate pair alone (X523). */
+const UNSEEN = /^[\p{Cf}\p{Zl}\p{Zp}\p{Cs}]$/u;
+
+/** A text for the terminal: each control character (C0, DEL, C1) and each character UNSEEN names written as \u and four hex digits, as JSON would (X517, X523). */
 export function printable(text) {
   let out = '';
   for (const c of String(text)) {
     const n = c.codePointAt(0);
-    out += n < 0x20 || (n >= 0x7f && n < 0xa0) ? `\\u${n.toString(16).padStart(4, '0')}` : c;
+    if (n < 0x20 || (n >= 0x7f && n < 0xa0) || UNSEEN.test(c)) {
+      for (let k = 0; k < c.length; k++) out += `\\u${c.charCodeAt(k).toString(16).padStart(4, '0')}`;
+    } else out += c;
   }
   return out;
 }
@@ -655,9 +815,10 @@ export function openUpstreamOAuth({ settings, now = Date.now, log = () => {}, fe
   const byHandIssuer = o.client ? o.issuer : null;
   const held = readTokensFile(o.tokens, key);
 
-  // Every token and secret held since the start, to be taken out of what goes to any agent (X481): every access token until ACCESS_AFTER ms past its end, and of those with no end each agent's last KEPT_ACCESS; every refresh token and secret.
+  // Every token and secret held since the start, to be taken out of what goes to any agent (X481): every access token until ACCESS_AFTER ms past its end, and of those with no end each agent's last KEPT_ACCESS; every refresh token and client secret while it is held, and for ACCESS_AFTER ms after it was replaced or let go (X522).
   const accessSeen = new Map();
-  const otherSeen = new Set();
+  // Each refresh token and client secret: the time it was first found no longer held, or null while it is.
+  const otherSeen = new Map();
   const shortWarning = (what) => `upstream.oauth: ${what} is shorter than 16 characters, so any text of the upstream's that happens to hold it is replaced on its way to an agent.`;
   const remember = (agent, { access = null, expires = null, refresh = null, secret = null }, say = (w) => log({ event: 'warning', message: w })) => {
     if (access) {
@@ -669,11 +830,28 @@ export function openUpstreamOAuth({ settings, now = Date.now, log = () => {}, fe
     }
     for (const [what, v] of [['a refresh token', refresh], ['a client secret', secret]]) {
       if (!v) continue;
-      otherSeen.add(v);
+      otherSeen.set(v, null);
       if (v.length < 16) say(shortWarning(what));
     }
+    prune();
   };
-  /** The access tokens past their end by more than ACCESS_AFTER go; of those with no end, each agent keeps its last KEPT_ACCESS. */
+  /** The refresh tokens and client secrets held now: each agent's, each registration kept, and the settings' own (X522). */
+  const heldNow = () => {
+    const live = new Set();
+    if (byHand?.secret) live.add(byHand.secret);
+    for (const e of Object.values(held.agents)) {
+      if (e.refresh) live.add(e.refresh);
+      if (e.client?.secret) live.add(e.client.secret);
+    }
+    for (const c of held.clients) if (c.secret) live.add(c.secret);
+    return live;
+  };
+  /**
+   * The access tokens past their end by more than ACCESS_AFTER go; of those
+   * with no end, each agent keeps its last KEPT_ACCESS. A refresh token or
+   * client secret no longer held goes ACCESS_AFTER ms after it was first
+   * found so (X522).
+   */
   const prune = () => {
     const t = now();
     for (const [agent, list] of accessSeen) {
@@ -681,6 +859,12 @@ export function openUpstreamOAuth({ settings, now = Date.now, log = () => {}, fe
       const endless = kept.filter((a) => a.expires === null);
       const dropped = new Set(endless.slice(0, Math.max(0, endless.length - KEPT_ACCESS)));
       accessSeen.set(agent, kept.filter((a) => !dropped.has(a)));
+    }
+    const live = heldNow();
+    for (const [v, gone] of otherSeen) {
+      if (live.has(v)) otherSeen.set(v, null);
+      else if (gone === null) otherSeen.set(v, t);
+      else if (gone + ACCESS_AFTER <= t) otherSeen.delete(v);
     }
   };
   const atStart = (w) => warnings.push(w);
@@ -854,7 +1038,7 @@ export function openUpstreamOAuth({ settings, now = Date.now, log = () => {}, fe
     /** Every token and secret to take out of what goes to an agent, longest first (X481). */
     secrets() {
       prune();
-      const all = new Set(otherSeen);
+      const all = new Set(otherSeen.keys());
       for (const list of accessSeen.values()) for (const a of list) all.add(a.token);
       return [...all].sort((a, b) => b.length - a.length);
     },
