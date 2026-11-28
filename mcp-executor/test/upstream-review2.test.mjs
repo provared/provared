@@ -203,6 +203,7 @@ test('X521: a scrub that throws fails closed: the agent is given the executor\'s
     await reopen(w);
     const token = lastToken(w);
     const a = await call(w, 'alpha', 'echo', {});
+    assert.equal(a.status, 200, 'as the executor\'s other errors to a call');
     assert.ok(!a.body.includes(token));
     assert.ok(a.body.includes(UNSCRUBBED), a.body);
     assert.match(a.body, /outcome is not known/);

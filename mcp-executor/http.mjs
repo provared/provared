@@ -1919,7 +1919,8 @@ export async function openHttpExecutor(config, more = {}) {
             try {
               clean = scrub(text);
             } catch {
-              return json(res, 502, unscrubbed());
+              // 200, as for the executor's other errors to a call, so that the agent's MCP library reads it as the response (X112).
+              return json(res, 200, unscrubbed());
             }
             json(res, ctx.answerStatus ?? 200, clean);
           },
