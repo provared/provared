@@ -121,6 +121,8 @@ test('renewal: before the access token ends, once for each agent however many ca
   const w = await upstreamWorld({ cfg: { expiresIn: 30 } });
   try {
     await connectAgent(w, 'alpha');
+    // Past half the token's life: the next call renews it (X530).
+    w.clock.offset = 20_000;
     const before = held(w).agents.alpha.refresh;
     // The renewal is slow, and gives a token of an hour: a call and two lists at once wait for the one renewal. With a refresh token rotated at each use, a second renewal with the same refresh token would be refused.
     Object.assign(w.stand.cfg, { tokenDelay: 300, expiresIn: 3600 });
@@ -290,13 +292,16 @@ test('a write of the tokens file that fails at a renewal: the new tokens are use
   const w = await upstreamWorld({ cfg: { expiresIn: 30 } });
   try {
     await connectAgent(w, 'alpha');
+    // Past half the token's life: the next call renews it (X530).
+    w.clock.offset = 20_000;
     const unblock = blockTokens(w);
     assert.equal(await account(w, 'alpha'), 'account-one');
     assert.equal(w.stand.refreshed, 1);
     assert.ok(events(w, 'upstream-tokens-not-written').some((e) => e.agent === 'alpha'));
     const inFile = held(w).agents.alpha.refresh;
     assert.ok(!w.stand.refresh.has(inFile), 'the file still holds the spent refresh token');
-    // Used all the same: the next call renews with the new refresh token, which the provider takes.
+    // Used all the same: the next call, past half the new token's life, renews with the new refresh token, which the provider takes.
+    w.clock.offset = 40_000;
     assert.equal(await account(w, 'alpha'), 'account-one');
     assert.equal(w.stand.refreshed, 2);
     unblock();

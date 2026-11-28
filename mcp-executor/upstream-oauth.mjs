@@ -41,7 +41,7 @@ export const CONNECT_LIFE = 10 * 60 * 1000;
 export const RENEW_BEFORE = 60 * 1000;
 /** An access token is taken out of what goes to the agents until this many milliseconds after its end (X481). */
 export const ACCESS_AFTER = 10 * 60 * 1000;
-/** Of each agent's access tokens with no end, how many are taken out of what goes to the agents: the last ones (X481). */
+/** Of each agent's access tokens, with an end or not, how many are taken out of what goes to the agents: the last ones, beside the one held now (X481, X522). */
 export const KEPT_ACCESS = 32;
 /** How often a tokens file that could not be written is tried again, in milliseconds (X478). */
 export const WRITE_RETRY = 1000;
@@ -90,52 +90,106 @@ export const SCRUB_LEVELS = 4;
 const LINE_BREAK = /(\r\n|\r|\n)/;
 
 /**
+ * What no token or secret may be (X526): shorter than 16 characters, or with
+ * a quote mark or a backslash in it. Gives the reason, or null. Why: a short
+ * one is found in text that merely happens to hold it; a quote mark or a
+ * backslash changes how the scrub pairs the quote marks of a text.
+ */
+export function unsafeSecret(value) {
+  if (typeof value !== 'string' || value.length < 16) return 'is shorter than 16 characters';
+  if (value.includes('"') || value.includes('\\')) return 'holds a quote mark or a backslash';
+  return null;
+}
+
+/** Where a stretch replaced in a text must begin so as to take a whole escape with it (X527): at a backslash an odd run of backslashes ends with, just before "at"; or at the backslash of a \u escape "at" falls inside. */
+function escapeStart(text, at) {
+  const oddBefore = (p) => {
+    let n = 0;
+    while (p - 1 - n >= 0 && text[p - 1 - n] === '\\') n += 1;
+    return n % 2 === 1;
+  };
+  if (oddBefore(at)) return at - 1;
+  // "at" on the k-th hex digit of \uHHHH, its "u" at at - k.
+  for (let k = 1; k <= 4; k++) {
+    const u = at - k;
+    if (u < 1) break;
+    if (text[u] !== 'u' || !oddBefore(u)) continue;
+    let hex = true;
+    for (let h = u + 1; h <= u + 4; h++) if (h >= text.length || !HEX.includes(text[h])) hex = false;
+    if (hex) return u - 1;
+  }
+  return at;
+}
+
+/**
  * A search for all of "secrets" at once, in one pass of a text, whatever
  * their number (the automaton of Aho and Corasick): built once for each set.
- * Gives the function that writes a text again with each stretch that holds
- * one or more of them, overlapping, replaced by one "mark".
+ * A state with one way on keeps it in two arrays; only a state with more has
+ * a Map (X529). Gives the function that writes a text again with each
+ * stretch that holds one or more of them, overlapping, replaced by one
+ * "mark"; and, as its "spans", the function that gives those stretches.
  */
 function finder(secrets) {
-  const next = [new Map()];
+  // For each state: its one way on (onChar, onTo), or a Map of its ways (ways); its fail state; the length of the longest secret that ends where it stands.
+  const onChar = [''];
+  const onTo = [0];
+  const ways = [null];
   const fail = [0];
-  // The length of the longest secret that ends where this state stands.
   const longest = [0];
+  const step = (state, c) => {
+    const m = ways[state];
+    if (m !== null) return m.get(c);
+    return onChar[state] === c ? onTo[state] : undefined;
+  };
+  const add = (state, c, to) => {
+    if (ways[state] !== null) ways[state].set(c, to);
+    else if (onChar[state] === '') {
+      onChar[state] = c;
+      onTo[state] = to;
+    } else {
+      ways[state] = new Map([[onChar[state], onTo[state]], [c, to]]);
+      onChar[state] = '';
+    }
+  };
+  const children = (state) => (ways[state] !== null ? [...ways[state]] : onChar[state] === '' ? [] : [[onChar[state], onTo[state]]]);
   for (const s of secrets) {
     if (typeof s !== 'string' || s.length === 0) continue;
     let state = 0;
     for (let i = 0; i < s.length; i++) {
-      let to = next[state].get(s[i]);
+      let to = step(state, s[i]);
       if (to === undefined) {
-        to = next.length;
-        next.push(new Map());
+        to = fail.length;
+        onChar.push('');
+        onTo.push(0);
+        ways.push(null);
         fail.push(0);
         longest.push(0);
-        next[state].set(s[i], to);
+        add(state, s[i], to);
       }
       state = to;
     }
     longest[state] = Math.max(longest[state], s.length);
   }
-  const queue = [...next[0].values()];
+  const queue = children(0).map(([, to]) => to);
   for (let q = 0; q < queue.length; q++) {
     const state = queue[q];
-    for (const [c, to] of next[state]) {
+    for (const [c, to] of children(state)) {
       let f = fail[state];
-      while (f !== 0 && !next[f].has(c)) f = fail[f];
-      fail[to] = next[f].get(c) ?? 0;
+      while (f !== 0 && step(f, c) === undefined) f = fail[f];
+      fail[to] = step(f, c) ?? 0;
       longest[to] = Math.max(longest[to], longest[fail[to]]);
       queue.push(to);
     }
   }
-  return (text, mark) => {
-    // The stretches to replace, [starts[k], ends[k]), in order, none overlapping.
+  /** The stretches that hold a secret, {starts, ends}, in order, none overlapping, [starts[k], ends[k]). */
+  const spans = (text) => {
     const starts = [];
     const ends = [];
     let state = 0;
     for (let i = 0; i < text.length; i++) {
       const c = text[i];
-      while (state !== 0 && !next[state].has(c)) state = fail[state];
-      state = next[state].get(c) ?? 0;
+      while (state !== 0 && step(state, c) === undefined) state = fail[state];
+      state = step(state, c) ?? 0;
       if (longest[state] === 0) continue;
       let start = i + 1 - longest[state];
       while (ends.length && ends[ends.length - 1] > start) {
@@ -145,28 +199,59 @@ function finder(secrets) {
       starts.push(start);
       ends.push(i + 1);
     }
-    if (starts.length === 0) return text;
-    let out = '';
-    let from = 0;
-    for (let k = 0; k < starts.length; k++) {
-      out += text.slice(from, starts[k]) + mark;
-      from = ends[k];
-    }
-    return out + text.slice(from);
+    return { starts, ends };
   };
+  const find = (text, mark) => written(text, spans(text), mark);
+  find.spans = spans;
+  // The stand-ins of X528 that a secret holds, which are then not used.
+  find.held = new Set(STAND_INS.filter((c) => secrets.some((s) => typeof s === 'string' && s.includes(c))));
+  return find;
 }
 
-/** The last set of secrets searched for, and its search: built again only when the set changes. */
+/** The text with each of the stretches replaced by "mark". */
+function written(text, { starts, ends }, mark) {
+  if (starts.length === 0) return text;
+  let out = '';
+  let from = 0;
+  for (let k = 0; k < starts.length; k++) {
+    out += text.slice(from, starts[k]) + mark;
+    from = ends[k];
+  }
+  return out + text.slice(from);
+}
+
+/** The last set of secrets searched for, and its search: built again only when the set changes; the same list given again is known at once (X529). */
+let lastList = null;
 let lastSet = null;
 let lastFinder = null;
 const finderFor = (secrets) => {
+  if (secrets === lastList) return lastFinder;
   const key = secrets.map((s) => `${String(s).length}:${s}`).join('');
   if (key !== lastSet) {
     lastFinder = finder(secrets);
     lastSet = key;
   }
+  lastList = secrets;
   return lastFinder;
 };
+
+/**
+ * What stands in for a secret found, at every level, until the scrub ends
+ * and the mark is written in its place, once (X528): a Unicode noncharacter,
+ * which no token or secret holds, and the first of them that the text holds
+ * neither as it is nor as a \u escape. Null where every one of them is
+ * there, or where a secret holds it.
+ */
+const STAND_INS = ['￿', '￾', ...Array.from({ length: 32 }, (_, i) => String.fromCharCode(0xfdd0 + i))];
+function standInFor(text, find) {
+  const lower = text.includes('\\') ? text.toLowerCase() : null;
+  for (const c of STAND_INS) {
+    if (find.held.has(c) || text.includes(c)) continue;
+    if (lower !== null && lower.includes(`u${c.charCodeAt(0).toString(16)}`)) continue;
+    return c;
+  }
+  return null;
+}
 
 const HEX = '0123456789abcdefABCDEF';
 const SINGLE = new Map([['b', '\b'], ['f', '\f'], ['n', '\n'], ['r', '\r'], ['t', '\t']]);
@@ -205,7 +290,20 @@ function decoded(written) {
  * be JSON, and nothing calls itself more than SCRUB_LEVELS deep.
  */
 function scrubLevel(text, find, mark, level) {
-  const out = find(text, mark);
+  // (a), each stretch begun where it takes a whole escape with it (X527), and joined again where that makes two meet.
+  const found = find.spans(text);
+  const starts = [];
+  const ends = [];
+  for (let k = 0; k < found.starts.length; k++) {
+    let start = escapeStart(text, found.starts[k]);
+    while (ends.length && ends[ends.length - 1] > start) {
+      ends.pop();
+      start = Math.min(start, starts.pop());
+    }
+    starts.push(start);
+    ends.push(found.ends[k]);
+  }
+  const out = written(text, { starts, ends }, mark);
   if (level >= SCRUB_LEVELS || !out.includes('\\')) return out;
   let built = '';
   let from = 0;
@@ -233,28 +331,41 @@ function scrubLevel(text, find, mark, level) {
   return from === 0 ? out : built + out.slice(from);
 }
 
+/** One text through the scrub with the search "find": a stand-in for each secret found, at every level, then the mark in each stand-in's place, once (X528). */
+function scrubWith(text, find, mark) {
+  const stand = standInFor(text, find);
+  if (stand === null) throw new Error('The text holds every character the scrub could stand in for a secret, so it is not scrubbed.');
+  const out = scrubLevel(text, find, stand, 0);
+  return out === text ? text : out.split(stand).join(mark);
+}
+
 /**
  * The text with every one of "secrets" replaced by "mark" (X481, X521): found
  * as written, and inside each string read as JSON reads it, to
  * SCRUB_LEVELS levels of strings inside strings. The time it takes grows
- * with the text and the levels, not with the number of secrets. It may
+ * with the text and the levels; building the search, once for each set of
+ * secrets, grows with their total length (X529). The text it gives is no
+ * longer than the text, with each stretch found counted as the mark. It may
  * throw (memory, say): its callers fail closed, and hand on nothing of the
  * text.
  */
 export function scrubbed(text, secrets, mark) {
   if (secrets.length === 0) return text;
-  return scrubLevel(text, finderFor(secrets), mark, 0);
+  return scrubWith(text, finderFor(secrets), mark);
 }
 
 /**
- * A text of server-sent events (X481, X521), each event as an SSE client
- * reads it: its "data" lines joined with line breaks, that text scrubbed as
- * scrubbed() does, and, where that took something out, written again as one
- * "data:" line for each of its lines, in the place of the first; any other
- * line scrubbed as a text. An event in which nothing was found is as it came.
+ * A text of server-sent events (X481, X521, X524), each event as an SSE
+ * client reads it: its "data" lines joined with line breaks, that text
+ * scrubbed as scrubbed() does, and, where that took something out, written
+ * again as one "data:" line for each of its lines, each ended with a line
+ * feed, in the place of the first; any other line scrubbed as a text. An
+ * event in which nothing was found is as it came. One search for the whole
+ * call (X529).
  */
 export function scrubbedEvents(text, secrets, mark) {
   if (secrets.length === 0) return text;
+  const find = finderFor(secrets);
   const parts = text.split(LINE_BREAK);
   // [line, break] pairs; the last line may have no break.
   const lines = [];
@@ -265,14 +376,16 @@ export function scrubbedEvents(text, secrets, mark) {
   const flush = () => {
     const data = event.filter(([line]) => isData(line)).map(([line]) => (line.startsWith('data: ') ? line.slice(6) : line.slice(5)));
     const joined = data.join('\n');
-    const clean = data.length ? scrubbed(joined, secrets, mark) : joined;
+    const clean = data.length ? scrubWith(joined, find, mark) : joined;
     let wrote = false;
+    // In an event written again, every line ends with a line feed, whatever it ended with: so a lone CR can no longer come before a line feed and join with it into one line break (X524).
+    const rewritten = clean !== joined;
     for (const [line, brk] of event) {
-      if (!isData(line)) out += scrubbed(line, secrets, mark) + brk;
-      else if (clean === joined) out += line + brk;
+      if (!isData(line)) out += scrubWith(line, find, mark) + (rewritten && brk !== '' ? '\n' : brk);
+      else if (!rewritten) out += line + brk;
       else if (!wrote) {
         wrote = true;
-        out += clean.split(LINE_BREAK).filter((_, k) => k % 2 === 0).map((l) => `data: ${l}${brk || '\n'}`).join('');
+        out += clean.split(LINE_BREAK).filter((_, k) => k % 2 === 0).map((l) => `data: ${l}\n`).join('');
       }
     }
     event = [];
@@ -595,7 +708,9 @@ export function forgetUpstream(settings, agent = null) {
 export function describeUpstream(settings) {
   const o = settings.upstream.oauth;
   const held = readTokensFile(o.tokens, readTokensKey(o.key));
-  if (o.client?.secretFile && !TOKEN_TEXT.test(readCredentialFile(o.client.secretFile, 'upstream.oauth.client.secret'))) throw new Error('upstream.oauth.client.secret: the file holds no secret, or one with a space or a line break inside it.');
+  const byHandSecret = o.client?.secretFile ? readCredentialFile(o.client.secretFile, 'upstream.oauth.client.secret') : null;
+  if (byHandSecret !== null && !TOKEN_TEXT.test(byHandSecret)) throw new Error('upstream.oauth.client.secret: the file holds no secret, or one with a space or a line break inside it.');
+  if (byHandSecret !== null && unsafeSecret(byHandSecret)) throw new Error(`upstream.oauth.client.secret: the secret ${unsafeSecret(byHandSecret)}, which the executor does not take, since it could not take it out reliably of what goes to an agent (X526).`);
   const out = {};
   for (const name of settings.agents.keys()) {
     const e = held.agents[name];
@@ -784,6 +899,11 @@ async function tokenRequest(endpoint, params, client, { now, fetch }) {
   if (got.status !== 200) return { error: isObject(v) && typeof v.error === 'string' && ERROR_CODE.test(v.error) ? v.error : `http-${got.status}` };
   if (!isObject(v) || typeof v.token_type !== 'string' || v.token_type.toLowerCase() !== 'bearer' || typeof v.access_token !== 'string' || !TOKEN_TEXT.test(v.access_token) || v.access_token.length > 8192) return { error: 'not-usable' };
   if (v.refresh_token !== undefined && (typeof v.refresh_token !== 'string' || !TOKEN_TEXT.test(v.refresh_token) || v.refresh_token.length > 8192)) return { error: 'not-usable' };
+  // A token the scrub could not take out reliably is not taken (X526).
+  for (const [what, token] of [['the access token', v.access_token], ['the refresh token', v.refresh_token]]) {
+    const why = token === undefined ? null : unsafeSecret(token);
+    if (why) return { error: 'unsafe-token', why: `${what} ${why}` };
+  }
   // An end too far off for a date is taken as no end (X500).
   const end = typeof v.expires_in === 'number' && Number.isFinite(v.expires_in) && v.expires_in > 0 ? now() + Math.floor(v.expires_in * 1000) : null;
   const expires = end !== null && end <= LAST_DATE ? end : null;
@@ -798,9 +918,9 @@ const NOT_CONNECTED = (page) => `The upstream is not connected for this agent: t
  * Open the connections to the upstream, one for each agent (X468): the key,
  * the client's secret where the settings name one, and the tokens file are
  * read now, and any of them that cannot be stops the start. Gives the
- * object http.mjs and oauth.mjs use; "warnings" gets what the start says.
+ * object http.mjs and oauth.mjs use.
  */
-export function openUpstreamOAuth({ settings, now = Date.now, log = () => {}, fetch = fetchJson, warnings = [] }) {
+export function openUpstreamOAuth({ settings, now = Date.now, log = () => {}, fetch = fetchJson }) {
   const o = settings.upstream.oauth;
   const issuer = settings.oauth.issuer;
   const local = issuer.startsWith('http:');
@@ -810,29 +930,29 @@ export function openUpstreamOAuth({ settings, now = Date.now, log = () => {}, fe
   const key = readTokensKey(o.key);
   const byHand = o.client ? { id: o.client.id, auth: o.client.auth, secret: o.client.secretFile ? readCredentialFile(o.client.secretFile, 'upstream.oauth.client.secret') : null } : null;
   if (o.client?.secretFile && !TOKEN_TEXT.test(byHand.secret)) throw new Error('upstream.oauth.client.secret: the file holds no secret, or one with a space or a line break inside it.');
+  if (o.client?.secretFile && unsafeSecret(byHand.secret)) throw new Error(`upstream.oauth.client.secret: the secret ${unsafeSecret(byHand.secret)}, which the executor does not take, since it could not take it out reliably of what goes to an agent (X526).`);
   if (byHand && !signInOk(byHand)) throw new Error('upstream.oauth.client.secret: the secret is longer than 8,192 characters, the most the executor keeps.');
   // Read once "issuer" is checked: a client by hand is the provider's that registered it (X514).
   const byHandIssuer = o.client ? o.issuer : null;
   const held = readTokensFile(o.tokens, key);
 
-  // Every token and secret held since the start, to be taken out of what goes to any agent (X481): every access token until ACCESS_AFTER ms past its end, and of those with no end each agent's last KEPT_ACCESS; every refresh token and client secret while it is held, and for ACCESS_AFTER ms after it was replaced or let go (X522).
+  // Every token and secret to be taken out of what goes to any agent (X481, X522): each agent's access token and refresh token held now; of the access tokens it held before, its last KEPT_ACCESS, each until ACCESS_AFTER ms past its end; every refresh token and client secret while it is held, and for ACCESS_AFTER ms after it was replaced or let go, and while the tokens file, not yet written, may still hold it.
   const accessSeen = new Map();
   // Each refresh token and client secret: the time it was first found no longer held, or null while it is.
   const otherSeen = new Map();
-  const shortWarning = (what) => `upstream.oauth: ${what} is shorter than 16 characters, so any text of the upstream's that happens to hold it is replaced on its way to an agent.`;
-  const remember = (agent, { access = null, expires = null, refresh = null, secret = null }, say = (w) => log({ event: 'warning', message: w })) => {
+  // When each agent's access token held now was given, as far as this run knows: for the renewal's half of its life (X530).
+  const issued = new Map();
+  // The list secrets() gave last.
+  let lastSecrets = null;
+  // The tokens file is behind what is held (X478): set by save().
+  let unwritten = false;
+  const remember = (agent, { access = null, expires = null, refresh = null, secret = null }) => {
     if (access) {
       const list = accessSeen.get(agent) ?? [];
       list.push({ token: access, expires });
       accessSeen.set(agent, list);
-      prune();
-      if (access.length < 16) say(shortWarning(`an access token of agent "${agent}"`));
     }
-    for (const [what, v] of [['a refresh token', refresh], ['a client secret', secret]]) {
-      if (!v) continue;
-      otherSeen.set(v, null);
-      if (v.length < 16) say(shortWarning(what));
-    }
+    for (const v of [refresh, secret]) if (v) otherSeen.set(v, null);
     prune();
   };
   /** The refresh tokens and client secrets held now: each agent's, each registration kept, and the settings' own (X522). */
@@ -847,33 +967,36 @@ export function openUpstreamOAuth({ settings, now = Date.now, log = () => {}, fe
     return live;
   };
   /**
-   * The access tokens past their end by more than ACCESS_AFTER go; of those
-   * with no end, each agent keeps its last KEPT_ACCESS. A refresh token or
-   * client secret no longer held goes ACCESS_AFTER ms after it was first
-   * found so (X522).
+   * The access tokens past their end by more than ACCESS_AFTER go, and of
+   * each agent's, all but its last KEPT_ACCESS, whether they have an end or
+   * not (X522). A refresh token or client secret no longer held goes
+   * ACCESS_AFTER ms after it was first found so, but not while the tokens
+   * file is unwritten, since the file may still hold it (X531).
    */
   const prune = () => {
     const t = now();
     for (const [agent, list] of accessSeen) {
       const kept = list.filter((a) => a.expires === null || a.expires + ACCESS_AFTER > t);
-      const endless = kept.filter((a) => a.expires === null);
-      const dropped = new Set(endless.slice(0, Math.max(0, endless.length - KEPT_ACCESS)));
-      accessSeen.set(agent, kept.filter((a) => !dropped.has(a)));
+      accessSeen.set(agent, kept.slice(Math.max(0, kept.length - KEPT_ACCESS)));
     }
     const live = heldNow();
-    for (const [v, gone] of otherSeen) {
+    const gone = [];
+    for (const [v, at] of otherSeen) {
       if (live.has(v)) otherSeen.set(v, null);
-      else if (gone === null) otherSeen.set(v, t);
-      else if (gone + ACCESS_AFTER <= t) otherSeen.delete(v);
+      else if (at === null) {
+        otherSeen.set(v, t);
+        gone.push(v);
+      } else if (!unwritten && at + ACCESS_AFTER <= t) otherSeen.delete(v);
+      else gone.push(v);
     }
+    // Of those no longer held, the last KEPT_ACCESS for each agent the settings name, as for access tokens (X522).
+    if (!unwritten) for (const v of gone.slice(0, Math.max(0, gone.length - KEPT_ACCESS * Math.max(1, settings.agents.size)))) otherSeen.delete(v);
   };
-  const atStart = (w) => warnings.push(w);
-  if (byHand?.secret) remember(null, { secret: byHand.secret }, atStart);
-  for (const [name, e] of Object.entries(held.agents)) remember(name, { access: e.access, expires: e.expires, refresh: e.refresh, secret: e.client.secret }, atStart);
-  for (const c of held.clients) remember(null, { secret: c.secret }, atStart);
+  if (byHand?.secret) remember(null, { secret: byHand.secret });
+  for (const [name, e] of Object.entries(held.agents)) remember(name, { access: e.access, expires: e.expires, refresh: e.refresh, secret: e.client.secret });
+  for (const c of held.clients) remember(null, { secret: c.secret });
 
-  // --- writing the file: at once, and where that fails, again every WRITE_RETRY ms until it is written (X478) ---
-  let unwritten = false;
+  // --- writing the file: at once, and where that fails, again every WRITE_RETRY ms until it is written (X478); "unwritten" is above ---
   let retry = null;
   const write = () => writeState(o.tokens, sealTokens(key, held));
   const written = (agent) => {
@@ -961,12 +1084,13 @@ export function openUpstreamOAuth({ settings, now = Date.now, log = () => {}, fe
       const next = t ? { ...e, access: t.access, expires: t.expires, refresh: t.refresh ?? e.refresh, scope: t.scope !== undefined && t.scope !== null ? t.scope : e.scope } : null;
       const error = got.error ?? (agentOk(next) ? null : 'not-usable');
       if (error) {
-        log({ event: 'upstream-refresh-failed', agent, code: error });
+        log({ event: 'upstream-refresh-failed', agent, code: error, ...(got.why ? { why: got.why } : {}) });
         if (error === 'invalid_client' && e.registration === 'registered') dropRegistration(e.issuer, e.client.id, agent);
         if (error === 'invalid_grant' || error === 'invalid_client') needsOwner(agent, error);
         return false;
       }
       Object.assign(e, next);
+      issued.set(agent, now());
       remember(agent, t);
       // Used once the file holds them; where it cannot be written, used all the same, since the provider may have spent the old refresh token (X478).
       save(agent);
@@ -1009,6 +1133,10 @@ export function openUpstreamOAuth({ settings, now = Date.now, log = () => {}, fe
     if (!isObject(v) || typeof v.client_id !== 'string' || v.client_id === '' || v.client_id.length > 1024 || !/^[\x20-\x7e]+$/.test(v.client_id)) return { problem: 'the provider\'s answer to the registration names no client_id.' };
     const secret = typeof v.client_secret === 'string' && v.client_secret !== '' ? v.client_secret : null;
     if (secret !== null && !TOKEN_TEXT.test(secret)) return { problem: 'the provider\'s answer to the registration holds a client_secret that cannot be sent.' };
+    if (secret !== null && unsafeSecret(secret)) {
+      log({ event: 'upstream-registration-refused', why: `the client secret ${unsafeSecret(secret)}` });
+      return { problem: `the provider's answer to the registration holds a client_secret that the executor does not take: it ${unsafeSecret(secret)}, so the executor could not take it out reliably of what goes to an agent (X526).` };
+    }
     const method = v.token_endpoint_auth_method ?? (secret === null ? 'none' : 'client_secret_basic');
     if (!AUTH_METHODS.includes(method) || (method === 'none') !== (secret === null)) return { problem: `the provider registered the executor for a way of signing in it does not use (${String(method).slice(0, 40)}).` };
     const client = { issuer: found.issuer, id: v.client_id, secret, auth: method, expires: Number.isInteger(v.client_secret_expires_at) && v.client_secret_expires_at >= 0 ? v.client_secret_expires_at : 0, redirect: callback };
@@ -1035,12 +1163,24 @@ export function openUpstreamOAuth({ settings, now = Date.now, log = () => {}, fe
     callback,
     clientDocumentUrl,
     clientDocument,
-    /** Every token and secret to take out of what goes to an agent, longest first (X481). */
+    /**
+     * Every token and secret to take out of what goes to an agent, longest
+     * first (X481, X522): always each connected agent's access token and
+     * refresh token, whatever their end. The very list of the call before
+     * where nothing changed, so that the search is not built again (X529).
+     */
     secrets() {
       prune();
       const all = new Set(otherSeen.keys());
       for (const list of accessSeen.values()) for (const a of list) all.add(a.token);
-      return [...all].sort((a, b) => b.length - a.length);
+      for (const e of Object.values(held.agents)) {
+        all.add(e.access);
+        if (e.refresh) all.add(e.refresh);
+      }
+      const list = [...all].sort((a, b) => b.length - a.length);
+      if (lastSecrets && lastSecrets.length === list.length && lastSecrets.every((s, i) => s === list[i])) return lastSecrets;
+      lastSecrets = list;
+      return list;
     },
     /** The id of the agent's connection, or null: what an upstream session is held to (X468). */
     connectionOf: (agent) => held.agents[agent]?.id ?? null,
@@ -1054,12 +1194,13 @@ export function openUpstreamOAuth({ settings, now = Date.now, log = () => {}, fe
     },
     /**
      * The access token for one of the agent's calls (X478): renewed first
-     * where it ends within RENEW_BEFORE and a refresh token is held. Gives
-     * {token, connection}, or {refusal} where the agent is not connected.
+     * where a refresh token is held and the time left is under the smaller
+     * of RENEW_BEFORE and half the token's life (X530). Gives {token,
+     * connection}, or {refusal} where the agent is not connected.
      */
     async tokenFor(agent) {
       let e = held.agents[agent];
-      if (e && e.expires !== null && e.expires - now() <= RENEW_BEFORE && e.refresh) {
+      if (e && e.expires !== null && e.refresh && e.expires - now() < Math.min(RENEW_BEFORE, (e.expires - (issued.get(agent) ?? e.connected)) / 2)) {
         await renew(agent);
         e = held.agents[agent];
       }
@@ -1195,11 +1336,13 @@ export function openUpstreamOAuth({ settings, now = Date.now, log = () => {}, fe
       // Taken in by the rule the file is read by (X494).
       const refused = got.error ?? (agentOk(e) ? null : 'not-usable');
       if (refused) {
-        log({ event: 'upstream-connect-failed', agent: w.agent, code: refused });
+        log({ event: 'upstream-connect-failed', agent: w.agent, code: refused, ...(got.why ? { why: got.why } : {}) });
+        if (refused === 'unsafe-token') return { status: 502, title: 'The connection was not made', lines: [`The provider's answer gave a token the executor does not take: ${got.why}, so the executor could not take it out reliably of what goes to an agent. Nothing was kept.`, 'Begin again at the connection page.'] };
         if (refused === 'invalid_client' && w.registration === 'registered') dropRegistration(w.issuer, w.client.id, w.agent);
         return { status: 502, title: 'The connection was not made', lines: [`The provider's token endpoint refused the code (${refused}).${refused === 'invalid_client' && w.registration === 'registered' ? ' The executor registers itself again at the next connection.' : ''}`, 'Begin again at the connection page.'] };
       }
       held.agents[w.agent] = e;
+      issued.set(w.agent, now());
       remember(w.agent, { ...t, secret: e.client.secret });
       const kept = save(w.agent);
       // What was under way with the connection before ends (X519).

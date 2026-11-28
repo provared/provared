@@ -184,7 +184,8 @@ export async function standIns(cfg = {}) {
   /** New tokens for an account: the access token, and a refresh token where the settings give one. */
   // "tokenForm" 'base64': access tokens in plain Base64, with "/", "+" and "="; "expiresIn" null: no end given; "shortRefresh": refresh tokens of 8 characters.
   s.issue = (account, client, resource, scope, { keep = false } = {}) => {
-    const access = s.cfg.tokenForm === 'base64' ? `at-${account}-${randomBytes(12).toString('base64')}/+=` : `at-${account}-${b64(randomBytes(12))}`;
+    // "accessSuffix": added to each access token (a quote mark, say).
+    const access = `${s.cfg.tokenForm === 'base64' ? `at-${account}-${randomBytes(12).toString('base64')}/+=` : `at-${account}-${b64(randomBytes(12))}`}${s.cfg.accessSuffix ?? ''}`;
     s.access.set(access, { account, expires: s.cfg.expiresIn === null ? Infinity : Date.now() + s.cfg.expiresIn * 1000, resource });
     s.given.push(access);
     const out = { access_token: access, token_type: 'bearer', ...(s.cfg.expiresIn === null ? {} : { expires_in: s.cfg.expiresIn }), ...(scope ? { scope } : {}) };

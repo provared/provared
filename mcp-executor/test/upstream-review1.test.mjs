@@ -135,7 +135,8 @@ test('X481: the scrub reads JSON, so a token written with JSON\'s escapes is tak
   assert.equal(scrubbed('{"x\\u002fy":["p x/y q"]}', ['x/y'], R), '{"[R]":["p [R] q"]}');
   assert.equal(scrubbed('{"a":"no secret \\n here"}', ['x/y'], R), '{"a":"no secret \\n here"}');
   assert.equal(scrubbed('not json: x/y and x\\/y', ['x/y'], R), 'not json: [R] and x\\/y', 'searched as written');
-  assert.equal(scrubbedEvents('event: message\r\ndata: {"a":"x\\/y"}\n\n', ['x/y'], R), 'event: message\r\ndata: {"a":"[R]"}\n\n');
+  // An event written again ends each of its lines with a line feed (X524).
+  assert.equal(scrubbedEvents('event: message\r\ndata: {"a":"x\\/y"}\n\n', ['x/y'], R), 'event: message\ndata: {"a":"[R]"}\n\n');
   assert.equal(scrubbedEvents('id: x/y\ndata:x/y\n\n', ['x/y'], R), `id: ${R}\ndata: ${R}\n\n`);
   // Through the executor: tokens in plain Base64, an upstream that writes "/" as "\/" and "+" as "+", echoing the Authorization it was sent.
   const w = await upstreamWorld({ cfg: { tokenForm: 'base64', escape: true, echo: 'header' } });
@@ -182,7 +183,7 @@ test('X481: the scrub reads JSON, so a token written with JSON\'s escapes is tak
   }
 });
 
-test('X481: an access token is taken out until ACCESS_AFTER past its end; of those with no end, each agent\'s last KEPT_ACCESS; a refresh token while held and ACCESS_AFTER after it is replaced (X522); a short one is warned of', async () => {
+test('X481: an access token is taken out until ACCESS_AFTER past its end; of those with no end, each agent\'s last KEPT_ACCESS; a refresh token while held and ACCESS_AFTER after it is replaced (X522)', async () => {
   const w = await upstreamWorld({ cfg: { echo: 'secrets' } });
   try {
     await connectAgent(w, 'alpha');
@@ -202,10 +203,9 @@ test('X481: an access token is taken out until ACCESS_AFTER past its end; of tho
   } finally {
     await w.close();
   }
-  const v = await upstreamWorld({ cfg: { expiresIn: null, shortRefresh: true } });
+  const v = await upstreamWorld({ cfg: { expiresIn: null } });
   try {
     await connectAgent(v, 'alpha');
-    assert.ok(v.logs.some((e) => e.event === 'warning' && /a refresh token is shorter than 16 characters/.test(e.message)));
     // KEPT_ACCESS + 1 renewals, each after a refusal: KEPT_ACCESS + 2 tokens with no end.
     for (let i = 0; i <= KEPT_ACCESS; i += 1) {
       v.stand.revokeAccess('account-one');
@@ -379,7 +379,8 @@ test('X476: https only, a local address only under a local issuer; every fetch o
 });
 
 test('X478: "http" ends with code 1, and says why, where renewed tokens could not be written to the tokens file even at the stop', async () => {
-  const w = await upstreamWorld({ cfg: { expiresIn: 30 } });
+  // A token of 4 seconds: past half its life, the next call renews it (X530).
+  const w = await upstreamWorld({ cfg: { expiresIn: 4 } });
   const tmp = `${w.tokensPath}.tmp`;
   let child = null;
   try {
@@ -396,10 +397,10 @@ test('X478: "http" ends with code 1, and says why, where renewed tokens could no
     const err = [];
     child.stderr.on('data', (c) => err.push(c));
     const exited = new Promise((done) => child.on('exit', (code) => done(code)));
-    // The token ends within the minute: the first call renews it, and the write fails.
+    // Past half the token's life, a call renews it, and the write fails.
     await until(async () => {
       try {
-        return (await request(w, 'alpha', 'ping')).status === 200;
+        return (await request(w, 'alpha', 'ping')).status === 200 && w.stand.refreshed >= 1;
       } catch {
         return false;
       }

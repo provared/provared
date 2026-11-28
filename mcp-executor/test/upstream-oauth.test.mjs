@@ -280,7 +280,8 @@ test('the resource: sent as the metadata writes it, on the request and both toke
     w.stand.cfg.resource = `${w.stand.url}/`;
     const c = await connectAgent(w, 'alpha');
     assert.equal(c.begun.to.searchParams.get('resource'), `${w.stand.url}/`);
-    // The access token ends within the minute: the call renews it first, with the same resource.
+    // Past half the access token's life: the call renews it first, with the same resource (X530).
+    w.clock.offset = 20_000;
     assert.equal((await call(w, 'alpha', 'echo', {})).status, 200);
     const sent = w.stand.tokenRequests.map((t) => [t.form.grant_type, t.form.resource]);
     assert.deepEqual(sent, [['authorization_code', `${w.stand.url}/`], ['refresh_token', `${w.stand.url}/`]]);

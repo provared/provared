@@ -38,7 +38,7 @@ import { CODES, MAX_LINE_BYTES, errorAnswer, foldName, idKey, isId, misspelt, re
 import { openLocalSessions, readSessionSettings } from './local.mjs';
 import { LOCK_WAIT_MS, lockState } from './lock.mjs';
 import { CLIENT_LIMIT, OAUTH_PATH, OAUTH_TIMEOUT, WELL_KNOWN, openFrontDoor, readOAuthSettings } from './oauth.mjs';
-import { bearerChallenge, describeUpstream, isScope, openUpstreamOAuth, readUpstreamOAuthSettings, scrubbed, scrubbedEvents } from './upstream-oauth.mjs';
+import { bearerChallenge, describeUpstream, isScope, openUpstreamOAuth, readUpstreamOAuthSettings, scrubbed, scrubbedEvents, unsafeSecret } from './upstream-oauth.mjs';
 
 /** The most a POST body may be, unless the settings say otherwise: 4 MiB, the MCP TypeScript SDK's own limit. */
 export const BODY_LIMIT = 4 * 1024 * 1024;
@@ -315,7 +315,10 @@ function readUpstreamCredential(settings) {
   if (!settings.upstream?.credential) return null;
   const token = readCredentialFile(settings.upstream.credential.file, 'upstream.credential');
   if (token === '' || /[^\x21-\x7e]/.test(token)) throw new Error('upstream.credential: the file holds no token, or one with a space, a line break or a character that cannot be sent in a header.');
-  return { token, header: `Bearer ${token}` };
+  // Until 0.5.3 a short token was warned of; now one the scrub could not take out reliably stops the start (X526).
+  const why = unsafeSecret(token);
+  if (why) throw new Error(`upstream.credential: the token ${why}, which the executor does not take, since it could not take it out reliably of what goes to an agent. Use a token of 16 characters or more with no quote mark or backslash (X526).`);
+  return { token, header: `Bearer ${token}`, secrets: [token] };
 }
 
 /**
@@ -396,7 +399,11 @@ export function sseReader({ onEvent, onTooLong, limit = ANSWER_LIMIT }) {
   return {
     /** How many characters are held of the event not yet whole. */
     pending: () => raw.length + buffer.length,
-    feed(text) {
+    /** The stream has ended: a lone CR at the very end is a line ending after all, and the event it ends is handed on (X532). */
+    end() {
+      if (!over && buffer.endsWith('\r')) this.feed('', true);
+    },
+    feed(text, last = false) {
       if (over) return;
       buffer += text;
       if (first) {
@@ -406,8 +413,8 @@ export function sseReader({ onEvent, onTooLong, limit = ANSWER_LIMIT }) {
       for (;;) {
         const m = /\r\n|\r|\n/.exec(buffer);
         if (!m) break;
-        // A lone CR at the very end may be the first half of CRLF: wait for more.
-        if (m[0] === '\r' && m.index === buffer.length - 1) break;
+        // A lone CR at the very end may be the first half of CRLF: wait for more, unless the stream has ended.
+        if (!last && m[0] === '\r' && m.index === buffer.length - 1) break;
         const line = buffer.slice(0, m.index);
         buffer = buffer.slice(m.index + m[0].length);
         if (line === '') {
@@ -461,7 +468,6 @@ export async function openHttpExecutor(config, more = {}) {
   // A local program ("server"): found now, and its credentials read now, as a stdio executor's start does, so that a missing one stops the start (X238).
   if (settings.server && !offline) resolveProgram(settings, root, warnings, 'http');
   const program = settings.server && !offline ? readProgramEnvironment(settings) : { env: {}, credentialNames: [] };
-  if (credential && credential.token.length < 16) warnings.push('upstream.credential: the token is shorter than 16 characters, so any text of the upstream\'s that happens to hold it is replaced on its way to an agent.');
   const admin = settings.admin ? Buffer.from(settings.admin.secretHash) : null;
   // The OAuth front door (oauth.mjs), where the settings name "oauth": opened below, once every agent's lock is held. With it, where the settings name upstream.oauth, the connections to the upstream (upstream-oauth.mjs).
   let door = null;
@@ -505,7 +511,7 @@ export async function openHttpExecutor(config, more = {}) {
     }
     // The front door's state file is read only now, with the locks held, its own among them: the command "owner" works on it under the same locks, so what it wrote is what is read, and nothing it writes later is undone. "ownerCheck" is the owner's check at its page: left out (as the command "http" leaves it), the one by the owner's passkey (owner.mjs); null, none.
     // The connections to the upstream through OAuth, one for each agent (upstream-oauth.mjs): the key and the tokens file are read now, under the state file's lock, and a key or a file that cannot be read stops the start (X477).
-    if (settings.upstream?.oauth && !offline) upstreamOAuth = openUpstreamOAuth({ settings, now, log, warnings, ...(more.upstreamFetch ? { fetch: more.upstreamFetch } : {}) });
+    if (settings.upstream?.oauth && !offline) upstreamOAuth = openUpstreamOAuth({ settings, now, log, ...(more.upstreamFetch ? { fetch: more.upstreamFetch } : {}) });
     if (settings.oauth && !offline) door = openFrontDoor({ settings, now, log, ownerCheck: more.ownerCheck, upstream: upstreamOAuth });
   } catch (e) {
     await releaseAll();
@@ -529,18 +535,30 @@ export async function openHttpExecutor(config, more = {}) {
    * the error is logged and thrown again as UNSCRUBBED: each caller then
    * hands on the executor's own error, and nothing of the text (X521).
    */
-  const secretsNow = upstreamOAuth ? () => upstreamOAuth.secrets() : credential ? () => [credential.token] : () => [];
-  const scrubbing = (f) => (text) => {
+  const noSecrets = [];
+  const secretsNow = upstreamOAuth ? () => upstreamOAuth.secrets() : credential ? () => credential.secrets : () => noSecrets;
+  const isJson = (t) => {
     try {
-      return f(text, secretsNow(), CREDENTIAL_REMOVED);
+      JSON.parse(t);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  // "checked": a text that was JSON and is no longer JSON once scrubbed is not handed on (X527).
+  const scrubbing = (f, checked) => (text) => {
+    try {
+      const out = f(text, secretsNow(), CREDENTIAL_REMOVED);
+      if (checked && out !== text && isJson(text) && !isJson(out)) throw new Error('the text was JSON, and was no longer JSON once scrubbed');
+      return out;
     } catch (e) {
       log({ event: 'scrub-failed', error: e?.message ?? String(e) });
       throw Object.assign(new Error(UNSCRUBBED), { unscrubbed: true });
     }
   };
   // "more.scrubbed" and "more.scrubbedEvents", for tests alone: a scrub in place of upstream-oauth.mjs's, to show that one that throws fails closed.
-  const scrub = scrubbing(more.scrubbed ?? scrubbed);
-  const scrubEvents = scrubbing(more.scrubbedEvents ?? scrubbedEvents);
+  const scrub = scrubbing(more.scrubbed ?? scrubbed, true);
+  const scrubEvents = scrubbing(more.scrubbedEvents ?? scrubbedEvents, false);
 
   /** Set by close(): no new request is taken, no waiting call is sent, and a call with the upstream is settled as the executor's stop. */
   let stopping = false;
@@ -1220,6 +1238,11 @@ export async function openHttpExecutor(config, more = {}) {
           up.on('error', () => fail_(502, 'The upstream closed the stream before it was complete.'));
           up.on('aborted', () => fail_(502, 'The upstream closed the stream before its answer came.'));
           up.on('end', () => {
+            // What is left of the text, and a last event ended by a lone CR, are read before the end is taken (X532).
+            if (!finished) {
+              reader.feed(decoder.decode());
+              reader.end();
+            }
             if (finished) return done();
             finish();
             if (kind === 'call') return done(outcome({ kind: 'error', text: 'The upstream ended the stream before it answered this call, so its outcome is not known.', code: CODES.noAnswer }));
