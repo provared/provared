@@ -82,7 +82,7 @@ test('X521: the scrub finds a secret as written and inside strings read as JSON,
   // A number, searched as written: a token of digits echoed as a JSON number.
   assert.equal(scrubbed('{"note":"a\\nb","echo":8371920384756102}', ['8371920384756102'], R), `{"note":"a\\nb","echo":${R}}`);
   // A text that is not JSON: a byte order mark first, a quoted header, a string not closed.
-  assert.equal(scrubbed(`﻿{"a":"${esc}"}`, [T], R), `﻿{"a":"${R}"}`);
+  assert.equal(scrubbed(`\ufeff{"a":"${esc}"}`, [T], R), `\ufeff{"a":"${R}"}`);
   assert.equal(scrubbed(`Authorization: "Bearer ${esc}" (sent)`, [T], R), `Authorization: "Bearer ${R}" (sent)`);
   assert.equal(scrubbed(`{"a":"${esc}`, [T], R), `{"a":"${R}"`);
   // Secrets that overlap: one mark for the stretch.
@@ -120,10 +120,10 @@ test('X521, X524: an event of server-sent events is read as an SSE client reads 
 });
 
 test('X523: --discover\'s printable writes format characters, separators and a lone half of a surrogate pair escaped', () => {
-  assert.equal(printable('a‮b​c⁦d e﻿f\uD800g\u{E0001}hé'), 'a\\u202eb\\u200bc\\u2066d\\u2028e\\ufefff\\ud800g\\udb40\\udc01hé');
+  assert.equal(printable('a\u202Eb\u200Bc\u2066d\u2028e\uFEFFf\uD800g\u{E0001}h\u00E9'), 'a\\u202eb\\u200bc\\u2066d\\u2028e\\ufefff\\ud800g\\udb40\\udc01h\u00E9');
   // What --discover prints of a provider's document.
-  const out = describeFound({ resource: 'https://mcp.example/mcp', fallback: true, issuer: 'https://as.example', serverAt: 'https://as.example/.well-known/oauth-authorization-server', server: { authorization_endpoint: 'https://as.example/authorize?x=‮moc.elpmaxe', token_endpoint: 'https://as.example/token', code_challenge_methods_supported: ['S256'] } });
-  assert.ok(!out.includes('‮'));
+  const out = describeFound({ resource: 'https://mcp.example/mcp', fallback: true, issuer: 'https://as.example', serverAt: 'https://as.example/.well-known/oauth-authorization-server', server: { authorization_endpoint: 'https://as.example/authorize?x=\u202Emoc.elpmaxe', token_endpoint: 'https://as.example/token', code_challenge_methods_supported: ['S256'] } });
+  assert.ok(!out.includes('\u202E'));
   assert.ok(out.includes('authorize?x=\\u202emoc.elpmaxe'), out);
 });
 
@@ -162,7 +162,7 @@ test('X521: through the executor, an upstream that writes "/" as "\\/" at two le
     mode = 'mark';
     for (const r of [await call(w, 'alpha', 'echo', {}), await request(w, 'alpha', 'tools/list'), await request(w, 'alpha', 'resources/read', { uri: 'file:///x' })]) {
       assert.equal(r.status, 200, r.body);
-      assert.ok(!holds(r.body.replace(/^﻿/, ''), token), r.body.slice(0, 200));
+      assert.ok(!holds(r.body.replace(/^\ufeff/, ''), token), r.body.slice(0, 200));
     }
   } finally {
     await w.close();

@@ -27,7 +27,7 @@ const R = '[R]';
 function clientEvents(text) {
   const out = [];
   let data = null;
-  for (const line of text.replace(/^﻿/, '').split(/\r\n|\r|\n/)) {
+  for (const line of text.replace(/^\ufeff/, '').split(/\r\n|\r|\n/)) {
     if (line === '') {
       if (data !== null) out.push(data.join('\n'));
       data = null;

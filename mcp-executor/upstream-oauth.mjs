@@ -242,7 +242,7 @@ const finderFor = (secrets) => {
  * neither as it is nor as a \u escape. Null where every one of them is
  * there, or where a secret holds it.
  */
-const STAND_INS = ['￿', '￾', ...Array.from({ length: 32 }, (_, i) => String.fromCharCode(0xfdd0 + i))];
+const STAND_INS = ['\uffff', '\ufffe', ...Array.from({ length: 32 }, (_, i) => String.fromCharCode(0xfdd0 + i))];
 function standInFor(text, find) {
   const lower = text.includes('\\') ? text.toLowerCase() : null;
   for (const c of STAND_INS) {
