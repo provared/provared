@@ -974,6 +974,8 @@ export function openFrontDoor({ settings, now = Date.now, log = () => {}, ownerC
       } catch (e) {
         return tokenNotWritten(res, e);
       }
+      // A renewal is logged, as a refusal is, so an operator can tell a client that renews from one that never came back (X533). No token in it.
+      log({ event: 'oauth-refreshed', agent: grant.agent, client: grant.client });
       return sendJson(res, 200, out);
     }
     return tokenError(res, 400, 'unsupported_grant_type', 'grant_type must be authorization_code or refresh_token');

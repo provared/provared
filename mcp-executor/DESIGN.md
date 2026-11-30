@@ -5590,6 +5590,13 @@ ending, so that an event it ends is handed on. Why: the reader waits at
 a lone CR for the line feed that may follow it, and at the end of the
 stream none follows.
 
+**X533. A renewal at the front door is logged.** Each refresh token
+exchanged for new tokens writes `oauth-refreshed`, with the agent and
+the client, and no token. Why: only a refusal was logged, so a client
+that renewed could not be told from one that never came back; on
+29 November 2026 that hid why claude.ai asked to reconnect (two copies
+of the front door's state, used in turn).
+
 **What would show this is wrong.** A hosted server that a business uses
 and that the executor cannot connect to; the command `upstream
 --discover` is the first thing to run against it.
