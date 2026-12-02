@@ -1075,7 +1075,7 @@ What it does:
   scrubbed (a token echoed as a bare number, say) does not go; nor does a
   body, a header's value or a whole event of a stream that would be
   longer than 16 MiB once scrubbed (in bytes for a body or a header's
-  value, in characters for an event, as what comes in is counted), or
+  value, in characters for an event, the same way the guard counts what it receives), or
   whose scrub would write a text longer than 16 Mi characters on the way;
   in each case the agent is given the executor's own error. An event rewritten has every
   line end with a line feed. This holds for the fixed
