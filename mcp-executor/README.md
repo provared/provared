@@ -432,7 +432,8 @@ header) with the words "[a credential was removed by the Provared
 executor]". That holds for the token as it is in the file and as JSON
 escapes it (`\/` for `/`, `\u0041` for `A`), to four levels of strings
 inside strings; a token the upstream encodes another way or splits before
-echoing it is not seen. A token shorter than 16 characters, or holding a
+echoing it is not seen, nor in the other cases listed as "Not found" under
+"OAuth towards the upstream" below. A token shorter than 16 characters, or holding a
 quote mark or a backslash, stops the executor at its start with the reason:
 such a token cannot be found reliably, as a short one also matches ordinary
 text and a quote mark or backslash changes how the text around it is read
