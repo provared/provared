@@ -5452,8 +5452,11 @@ a text in which nothing is found is handed on unchanged. The walk needs
 no valid JSON and does not call itself more than four levels deep, so a
 text that is not JSON, one that begins with a byte order mark, and one
 string as long as the executor takes are read the same way. Its time
-grows with the length of the text, by at most five readings of it (the
-text and four levels of strings), each searched as written at most twice; building the search, once for each
+grows with the length of the text and of what the scrub writes again:
+five readings at most (the text and four levels of strings), each
+searched as written once as it came and once more where a string in it
+was written again, which can be longer than it came (X528), up to the
+16 MiB of X535; building the search, once for each
 set of secrets, grows with their total length, which X522 and X526
 bound: each token or secret a provider gives at most 8,192 characters,
 and at most 66 of them for each agent while the tokens file is written.
@@ -5513,7 +5516,10 @@ executor writes itself has one `data:` line for each line of its data.
 Why: a JSON text written over several lines holds, joined, a token that
 no one line holds; a line break inside one `data:` line would end it
 early; and a lone CR kept before a line feed would join with it into one
-line break, so that two events became one.
+line break, so that two events became one. A known limit: the `data: `
+written before a line, with the start of that line, can spell a token
+that holds a space (` 0123456789abcdefgh`, say) as written, though a
+client reading the event does not get it; no bearer token holds a space.
 
 **X525. A 401 is not cut by its own renewal.** A request answered 401
 stops being watched (X519) before its renewal is tried: where there is
@@ -5558,12 +5564,25 @@ know that at step (a).
 replaced by one Unicode noncharacter (U+FFFF, U+FFFE or one of U+FDD0 to
 U+FDEF: the first that no secret holds and that the text holds neither
 as it is nor as a `\u` escape), at every level; the mark is written in
-the place of each stand-in once, at the end. The text given is then no
-longer than the text, counting each stretch found as the mark. Where
+the place of each stand-in once, at the end. Where no string is written
+again, the text given is then no longer than the text, counting each
+stretch found as the mark. A string written again can be longer than it
+came: each raw control character, line break, tab or half of a surrogate
+pair alone in it is written as an escape (U+0001 as `\u0001`, six
+characters), and each level above doubles its backslashes (13 characters
+for one U+0001 four strings deep); X535 bounds the text given. Where
 every one of them is in the text, the scrub throws, and fails closed
 (X521). Why: with the mark written at each level, a secret that is part
 of the mark was found again in it at the next level, and 41 characters
-four levels deep became 234,091.
+four levels deep became 234,091. Known limits: a stand-in is looked for
+in the text as it is and as a `\u` escape, but not as an escape whose
+`u` is itself an escape a level up (`\u0075`), so a U+FFFF written so,
+three strings deep, can be taken as the stand-in, and that character,
+no secret, becomes a mark; and the mark, with the text beside it, can
+spell a secret that holds `[` or `]` (`executor]0123456789`, say). The
+first leaves no token; for the second, an access token written as
+RFC 6750 allows holds no bracket, though a refresh token or a client
+secret could.
 
 **X529. The search kept, and one search for a text of events.**
 `secrets()` gives the very list of the call before where nothing has
@@ -5608,11 +5627,33 @@ alone), and the letters of such an escape join what follows them. A
 reading of U+0015, `0623199988119` and the secret `50623199988119` was
 written again as `"\u00150623199988119` and the mark: the secret as
 written, though a JSON reader of it does not get it. Searched at the
-level that wrote it, the escape goes whole, so a string inside a string
-stays a JSON string. The other way: the walk first and the search as
+level that wrote it, the escape goes whole, so each string stays a JSON
+string; what a string holds may not stay JSON, as where the stretch
+begins on the `n` of a line break written again as `\n` and the mark
+takes the place of the line break and a number after it (X527 does the
+same where the upstream wrote the `\n`). The other way: the walk first and the search as
 written only after it, at every level; that closed the fault too, but
 wrote more strings again, and a check of 300,000 texts found more
 secrets left where quote marks pair otherwise (X521's limit).
+
+**X535. What the scrub hands on is held to 16 MiB.** A text the scrub
+changed (a body, a header's value, the data of an event) is never
+longer than 16 MiB, the most an answer of the upstream may be as it
+comes in (`ANSWER_LIMIT`, `SCRUB_LIMIT`): the text handed on is counted
+in bytes of UTF-8, as an answer is, and each level stops as soon as the
+text it writes again is longer than that in characters, which it then
+is in bytes too. Beyond it the scrub throws, and fails closed (X521):
+the log says `scrub-failed`, and the agent is given the executor's own
+error (`UNSCRUBBED`). This holds for the marks too: an answer of little
+but tokens back to back grows by the mark's length, and fails closed
+where that passes 16 MiB. Why: a string written again writes each raw
+control character as an escape (X528), so 2 MiB of them four strings
+deep became 27 MiB, and 16 MiB could have gone out at about 208 MiB
+after seconds of work; what came in was bounded, what went out was not.
+Now 16 MiB so written fails closed, in 3.4 seconds where it was
+measured. The other way:
+count only the text handed on, once the scrub is done; it bounds what
+goes out, but not the work and the memory spent before it.
 
 **What would show this is wrong.** A hosted server that a business uses
 and that the executor cannot connect to; the command `upstream

@@ -1,7 +1,8 @@
 // The scrub and the set of secrets, after the narrow check of the scrub
-// (DESIGN.md, section 15, X526 to X532, X534): unsafe tokens refused; a stand-in
+// (DESIGN.md, section 15, X526 to X532, X534, X535): unsafe tokens refused; a stand-in
 // for each secret found, the mark written once; a whole escape taken with a
-// stretch, and a string written again searched as written; the tokens held now always looked for; the set capped; one search
+// stretch, and a string written again searched as written; what is handed on
+// held to 16 MiB; the tokens held now always looked for; the set capped; one search
 // for a text of events; a last event ended by a lone CR. Against the
 // stand-ins of upstream-world.mjs, on the local address. Nothing leaves this
 // computer.
@@ -17,7 +18,7 @@ import { test } from 'node:test';
 
 const { call, httpWorld, openHttpWorld, request } = await import('./http-world.mjs');
 const { CREDENTIAL_REMOVED, UNSCRUBBED, sseReader } = await import('../http.mjs');
-const { ACCESS_AFTER, KEPT_ACCESS, openUpstreamOAuth, scrubbed, scrubbedEvents, sealTokens, unsafeSecret } = await import('../upstream-oauth.mjs');
+const { ACCESS_AFTER, KEPT_ACCESS, SCRUB_LEVELS, SCRUB_LIMIT, openUpstreamOAuth, scrubbed, scrubbedEvents, sealTokens, unsafeSecret } = await import('../upstream-oauth.mjs');
 const { send } = await import('./oauth-world.mjs');
 const { atProvider, beginConnect, connectAgent, upstreamWorld } = await import('./upstream-world.mjs');
 
@@ -126,27 +127,96 @@ test('X527: a stretch begun right after an odd run of backslashes, or inside a \
   assert.equal(scrubbed('{"a":"\\\\/x"}', ['/x'], R), `{"a":"\\\\${R}"}`);
 });
 
-test('X534: a string written again is searched as written after it, so the letters of an escape it brings do not join what follows them into a secret', () => {
-  // The case a random check found: the reading is U+0015, "0623199988119" and the secret; written again, "\u0015" ends in the secret's first character.
-  const secret = '50623199988119';
-  const out = scrubbed('"\\u0015062\\31999881195062319998811\\9', [secret], R);
-  assert.ok(!out.includes(secret), out);
+/** Every reading of a text, as the scrub pairs strings, to SCRUB_LEVELS levels: the text, then what each string with a backslash in it reads as, and so on. */
+function readings(text, level = 0, into = []) {
+  into.push(text);
+  if (level >= SCRUB_LEVELS) return into;
+  for (let i = 0; i < text.length; i++) {
+    if (text[i] !== '"') continue;
+    let j = i + 1;
+    while (j < text.length && text[j] !== '"') j += text[j] === '\\' ? 2 : 1;
+    const inner = text.slice(i + 1, Math.min(j, text.length));
+    if (inner.includes('\\')) readings(inner.replace(/\\(u[0-9a-fA-F]{4}|.)/gs, (_, e) => (e.length === 5 ? String.fromCharCode(parseInt(e.slice(1), 16)) : ({ b: '\b', f: '\f', n: '\n', r: '\r', t: '\t' })[e] ?? e)), level + 1, into);
+    i = j;
+  }
+  return into;
+}
+
+test('X534: a string written again is searched as written after it, so the letters of an escape it brings do not join what follows them into a secret, one to four strings deep', () => {
+  // The shape a random check found, with a secret of 16 characters: the reading is U+0015, "062319998811900" and the secret; written again, "\u0015" ends in the secret's first character.
+  const secret = '5062319998811900';
+  const out = scrubbed('"\\u0015062\\319998811900506231999881190\\0', [secret], R);
+  assert.ok(!readings(out).some((r) => r.includes(secret)), out);
   assert.equal(out, `"${R}${R}"`);
-  // The same with the letter of a short escape, and with the hex digits of a lone half of a surrogate pair.
+  // Each escape JSON.stringify writes, and each place in a \u escape a secret may begin: the reading is the escaped character, the tail and the token; the token as written is cut by an escape JSON does not know, so that only its reading holds it.
   const tail = 'Qrstuvwxyzabcdeg';
   const broken = (s) => `${s.slice(0, -1)}\\${s.slice(-1)}`;
-  for (const [escape, letters] of [['\\n', 'n'], ['\\ud800', 'd800']]) {
-    const token = `${letters}${tail}`;
-    const got = scrubbed(`"${escape}\\${tail}${broken(token)}"`, [token], R);
-    assert.ok(!got.includes(token), got);
-    assert.equal(got, `"${R}${R}"`);
+  const starts = [['\\u0015', '5'], ['\\u0015', 'u0015'], ['\\u0015', '015'], ['\\ud800', 'd800'], ['\\b', 'b'], ['\\f', 'f'], ['\\n', 'n'], ['\\r', 'r'], ['\\t', 't']];
+  for (const [escape, start] of starts) {
+    const token = `${start}${tail}`;
+    let text = `"${escape}\\${tail}${broken(token)}"`;
+    for (let depth = 1; depth <= SCRUB_LEVELS; depth += 1) {
+      const got = scrubbed(text, [token], R);
+      assert.ok(!readings(got).some((r) => r.includes(token)), `${escape}, ${depth} deep: ${got}`);
+      // The escape goes whole at the level that wrote it, so each string, to the deepest, stays a JSON string.
+      let read = got;
+      for (let d = 0; d < depth; d += 1) read = JSON.parse(read);
+      assert.equal(read, `${R}${R}`, `${escape}, ${depth} deep`);
+      text = JSON.stringify(text);
+    }
   }
-  // One string down: the escape is taken out at the level that wrote it, so the string inside stays JSON.
-  const nested = scrubbed(JSON.stringify('"\\u0015062\\31999881195062319998811\\9"'), [secret], R);
-  assert.ok(!nested.includes(secret), nested);
-  const inner = JSON.parse(nested);
-  assert.ok(!inner.includes(secret), inner);
-  assert.equal(JSON.parse(inner), `${R}${R}`);
+});
+
+/** The shape of X535's check: a text "depth" strings deep whose deepest string holds "filler" as it is, then the token with its second character written as a \u escape, so that only its reading holds it. */
+function nestedRaw(filler, token, depth) {
+  let t = `"${filler}${token[0]}\\u${token.charCodeAt(1).toString(16).padStart(4, '0')}${token.slice(2)}"`;
+  for (let d = 1; d < depth; d += 1) t = `"${t.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
+  return t;
+}
+
+test('X535: what the scrub hands on is held to the 16 MiB an answer may be; beyond it the scrub throws, and the executor gives its own error', async () => {
+  const token = '/ABCDEFGHIJKLMNOPQRS';
+  // Four strings deep, raw control characters: each one written again is \u0001 at the deepest level, 13 characters at the top.
+  const small = nestedRaw('\u0001'.repeat(1000), token, 4);
+  const out = scrubbed(small, [token], CREDENTIAL_REMOVED);
+  assert.ok(out.length > 12 * small.length, `${small.length} in, ${out.length} out`);
+  assert.ok(!readings(out).some((r) => r.includes(token)));
+  const big = nestedRaw('\u0001'.repeat(2 * 1024 * 1024), token, 4);
+  assert.throws(() => scrubbed(big, [token], CREDENTIAL_REMOVED), new RegExp(`longer than ${SCRUB_LIMIT} bytes`));
+  // Through the executor: a JSON answer whose text holds line breaks four strings deep in all, well under 16 MiB as it comes, is the executor's own error; a small one goes, scrubbed.
+  for (const size of [1000, 3 * 1024 * 1024]) {
+    const v = await httpWorld({ open: false });
+    writeFileSync(join(v.folder, 'secrets', 'upstream'), `${token}\n`);
+    const echo = http.createServer((req, res) => {
+      const chunks = [];
+      req.on('data', (c) => chunks.push(c));
+      req.on('end', () => {
+        const m = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+        const sent = String(req.headers.authorization).slice('Bearer '.length);
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ jsonrpc: '2.0', id: m.id, result: { content: [{ type: 'text', text: nestedRaw('\n'.repeat(size), sent, 3) }] } }));
+      });
+    });
+    await new Promise((d) => echo.listen(0, '127.0.0.1', d));
+    try {
+      v.settings.upstream.url = `http://127.0.0.1:${echo.address().port}/mcp`;
+      await openHttpWorld(v);
+      const r = await request(v, 'alpha', 'resources/read', { uri: 'file:///x' });
+      assert.ok(!readings(r.body).some((t) => t.includes(token)), r.body.slice(0, 200));
+      if (size === 1000) {
+        assert.equal(r.status, 200, r.body.slice(0, 200));
+        assert.ok(r.body.includes(CREDENTIAL_REMOVED));
+      } else {
+        assert.equal(r.status, 502, r.body.slice(0, 200));
+        assert.ok(r.body.includes(UNSCRUBBED));
+        assert.ok(v.logs.some((e) => e.event === 'scrub-failed' && /longer than \d+ bytes/.test(e.error)));
+      }
+    } finally {
+      await v.close();
+      echo.close();
+      echo.closeAllConnections();
+    }
+  }
 });
 
 test('X527: through the executor, a fixed credential echoed after "\\/" leaves JSON; one echoed as a number, which no stretch can be taken out of and leave JSON, makes the answer the executor\'s own error', async () => {

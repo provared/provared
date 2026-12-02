@@ -430,7 +430,7 @@ redirection; and replaces the token's text wherever it occurs in anything
 it sends an agent (a tool result that echoes it, an error text, an event, a
 header) with the words "[a credential was removed by the Provared
 executor]". That holds for the token as it is in the file and as JSON
-escapes it (`\/` for `/`, `A` for `A`), to four levels of strings
+escapes it (`\/` for `/`, `\u0041` for `A`), to four levels of strings
 inside strings; a token the upstream encodes another way or splits before
 echoing it is not seen. A token shorter than 16 characters, or holding a
 quote mark or a backslash, stops the executor at its start with the reason:
@@ -1065,17 +1065,22 @@ What it does:
   text (a body, a header's value, an event of a stream with its `data:`
   lines joined as a client joins them) is searched as it is written,
   numbers and all; then each string in it that holds an escape is read as
-  JSON reads it (`\/` as `/`, `+` as `+`) and searched in turn, and
+  JSON reads it (`\/` as `/`, `\u002b` as `+`) and searched in turn, and
   so is each string inside that, to four levels of strings inside
   strings. A token found right after a backslash that begins an escape,
-  or inside a `\u` escape, is taken out with that escape whole. The text
+  or inside a `\u` escape, is taken out with that escape whole; where a
+  string was written again, the text is searched as written once more. The text
   need not be JSON; but a body that was JSON and would no longer be once
-  scrubbed (a token echoed as a bare number, say) does not go, and the
+  scrubbed (a token echoed as a bare number, say) does not go, nor does a
+  text that would be longer than 16 MiB once scrubbed, and the
   agent is given the executor's own error. An event rewritten has every
   line end with a line feed. This holds for the fixed
   `upstream.credential` too. Not found: a token split across two strings;
   one encoded another way (Base64, percent-encoding, compressed); one more
-  than four strings deep. Where the search cannot be done, nothing of the
+  than four strings deep; and one inside JSON that is quoted in other
+  text, where a stray quote mark earlier in that text (the inch mark in
+  `a 5" disk`, say) makes the guard take the wrong quote marks as the
+  start and end of that JSON's strings. Where the search cannot be done, nothing of the
   text goes, and the agent is given the executor's own error. No token or
   secret is written to the log, a page or a book.
 - A token or secret shorter than 16 characters, or holding a quote mark or

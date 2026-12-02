@@ -26,6 +26,7 @@ import { existsSync, openSync, closeSync, readFileSync, rmSync, writeSync, fsync
 import { dirname, join, relative, isAbsolute } from 'node:path';
 import { readCredentialFile } from './executor.mjs';
 import { untilFree } from './files.mjs';
+import { MAX_LINE_BYTES } from './jsonrpc.mjs';
 import { fetchJson, writeState } from './oauth.mjs';
 
 /** The executor's addresses for the upstream's connection, under its issuer. */
@@ -87,6 +88,9 @@ const beyond = (scope, within) => {
 
 /** How many times a string is read inside a string, at most: a text, a JSON text in one of its strings, and so on (X481, X521). */
 export const SCRUB_LEVELS = 4;
+/** The longest text the scrub hands on (X535): 16 MiB, the most an answer of the upstream may be as it comes in (ANSWER_LIMIT in http.mjs). */
+export const SCRUB_LIMIT = MAX_LINE_BYTES;
+const tooLong = () => new Error(`The text, scrubbed, would be longer than ${SCRUB_LIMIT} bytes, the most an answer may be, so it is not handed on.`);
 const LINE_BREAK = /(\r\n|\r|\n)/;
 
 /**
@@ -330,6 +334,8 @@ function scrubLevel(text, find, mark, level) {
       const clean = scrubLevel(value, find, mark, level + 1);
       if (clean !== value) {
         built += out.slice(from, i) + JSON.stringify(clean);
+        // A character is never less than a byte, so a text longer than SCRUB_LIMIT in characters is longer in bytes too: stop here, before the levels above write it again (X535).
+        if (built.length > SCRUB_LIMIT) throw tooLong();
         from = Math.min(end + 1, out.length);
       }
     }
@@ -338,23 +344,29 @@ function scrubLevel(text, find, mark, level) {
   return from === 0 ? out : foundAsWritten(built + out.slice(from), find, mark);
 }
 
-/** One text through the scrub with the search "find": a stand-in for each secret found, at every level, then the mark in each stand-in's place, once (X528). */
+/** One text through the scrub with the search "find": a stand-in for each secret found, at every level, then the mark in each stand-in's place, once (X528). A text it changed is no longer than SCRUB_LIMIT bytes, or it throws (X535). */
 function scrubWith(text, find, mark) {
   const stand = standInFor(text, find);
   if (stand === null) throw new Error('The text holds every character the scrub could stand in for a secret, so it is not scrubbed.');
   const out = scrubLevel(text, find, stand, 0);
-  return out === text ? text : out.split(stand).join(mark);
+  if (out === text) return text;
+  const clean = out.split(stand).join(mark);
+  if (Buffer.byteLength(clean, 'utf8') > SCRUB_LIMIT) throw tooLong();
+  return clean;
 }
 
 /**
  * The text with every one of "secrets" replaced by "mark" (X481, X521): found
  * as written, and inside each string read as JSON reads it, to
  * SCRUB_LEVELS levels of strings inside strings. The time it takes grows
- * with the text and the levels; building the search, once for each set of
- * secrets, grows with their total length (X529). The text it gives is no
- * longer than the text, with each stretch found counted as the mark. It may
- * throw (memory, say): its callers fail closed, and hand on nothing of the
- * text.
+ * with the text, the levels and what is written again; building the search,
+ * once for each set of secrets, grows with their total length (X529). Where
+ * no string is written again, the text it gives is no longer than the text,
+ * with each stretch found counted as the mark; a string written again may be
+ * longer than it came, since a raw control character in it is written as an
+ * escape (X528). A text it changed is never longer than SCRUB_LIMIT bytes:
+ * beyond that it throws (X535). It may throw (memory, say): its callers fail
+ * closed, and hand on nothing of the text.
  */
 export function scrubbed(text, secrets, mark) {
   if (secrets.length === 0) return text;

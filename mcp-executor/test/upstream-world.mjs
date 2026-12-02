@@ -239,7 +239,7 @@ export async function standIns(cfg = {}) {
     }
     if (m.method === 'tools/call') {
       if (c.insufficient === m.params?.name) return json(res, 403, { error: 'insufficient_scope' }, { 'www-authenticate': `Bearer error="insufficient_scope", scope="${c.insufficientScope ?? 'write'}"` });
-      // "callDelay": the answer waits this many ms. "echo": 'secrets' (every token and secret given), 'header' (the Authorization sent). "escape": the answer's JSON written with "\/" for "/" and "+" for "+", as some JSON writers do. "sse": the answer as one event of a stream.
+      // "callDelay": the answer waits this many ms. "echo": 'secrets' (every token and secret given), 'header' (the Authorization sent). "escape": the answer's JSON written with "\/" for "/" and "\u002b" for "+", as some JSON writers do. "sse": the answer as one event of a stream.
       if (c.callDelay) await new Promise((d) => setTimeout(d, c.callDelay));
       const echoed = c.echo === 'secrets' ? s.given.join(' ') : c.echo === 'header' ? req.headers.authorization : '';
       let text = JSON.stringify({ jsonrpc: '2.0', id: m.id, result: { content: [{ type: 'text', text: JSON.stringify({ account, args: m.params.arguments ?? null, echoed }) }] } });
