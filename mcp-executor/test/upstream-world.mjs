@@ -33,6 +33,13 @@ export const PASSKEY_STANDIN = {
 const b64 = (bytes) => bytes.toString('base64url');
 const sha = (text) => createHash('sha256').update(text).digest('base64url');
 
+/** A text "depth" strings deep whose deepest string holds "filler" as it is, then "token" with its second character written as a \u escape, so that only its reading holds it: every string above it is written again when it is scrubbed (X535). */
+export function nestedRaw(filler, token, depth) {
+  let t = `"${filler}${token[0]}\\u${token.charCodeAt(1).toString(16).padStart(4, '0')}${token.slice(2)}"`;
+  for (let d = 1; d < depth; d += 1) t = `"${t.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
+  return t;
+}
+
 function readBody(req) {
   return new Promise((done) => {
     const chunks = [];
@@ -242,7 +249,9 @@ export async function standIns(cfg = {}) {
       // "callDelay": the answer waits this many ms. "echo": 'secrets' (every token and secret given), 'header' (the Authorization sent). "escape": the answer's JSON written with "\/" for "/" and "\u002b" for "+", as some JSON writers do. "sse": the answer as one event of a stream.
       if (c.callDelay) await new Promise((d) => setTimeout(d, c.callDelay));
       const echoed = c.echo === 'secrets' ? s.given.join(' ') : c.echo === 'header' ? req.headers.authorization : '';
-      let text = JSON.stringify({ jsonrpc: '2.0', id: m.id, result: { content: [{ type: 'text', text: JSON.stringify({ account, args: m.params.arguments ?? null, echoed }) }] } });
+      // "growth": in place of that text, the access token sent, three strings deep after this many raw line breaks (nestedRaw), so that the scrub writes it again at every level (X535).
+      const shown = c.growth ? nestedRaw('\n'.repeat(c.growth), String(req.headers.authorization).slice('Bearer '.length), 3) : JSON.stringify({ account, args: m.params.arguments ?? null, echoed });
+      let text = JSON.stringify({ jsonrpc: '2.0', id: m.id, result: { content: [{ type: 'text', text: shown }] } });
       if (c.escape) text = text.replaceAll('/', '\\/').replaceAll('+', '\\u002b');
       if (c.sse) {
         res.writeHead(200, { 'content-type': 'text/event-stream' });

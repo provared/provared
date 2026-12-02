@@ -5456,7 +5456,7 @@ grows with the length of the text and of what the scrub writes again:
 five readings at most (the text and four levels of strings), each
 searched as written once as it came and once more where a string in it
 was written again, which can be longer than it came (X528), up to the
-16 MiB of X535; building the search, once for each
+16 Mi characters of X535, counted before it is written; building the search, once for each
 set of secrets, grows with their total length, which X522 and X526
 bound: each token or secret a provider gives at most 8,192 characters,
 and at most 66 of them for each agent while the tokens file is written.
@@ -5519,7 +5519,10 @@ early; and a lone CR kept before a line feed would join with it into one
 line break, so that two events became one. A known limit: the `data: `
 written before a line, with the start of that line, can spell a token
 that holds a space (` 0123456789abcdefgh`, say) as written, though a
-client reading the event does not get it; no bearer token holds a space.
+client reading the event does not get it. An access token written as
+RFC 6750 allows holds no space; a refresh token or a client secret, which
+the scrub also looks for, may: RFC 6749 allows in them any character
+from U+0020 to U+007E, the space among them.
 
 **X525. A 401 is not cut by its own renewal.** A request answered 401
 stops being watched (X519) before its renewal is tried: where there is
@@ -5636,24 +5639,40 @@ written only after it, at every level; that closed the fault too, but
 wrote more strings again, and a check of 300,000 texts found more
 secrets left where quote marks pair otherwise (X521's limit).
 
-**X535. What the scrub hands on is held to 16 MiB.** A text the scrub
-changed (a body, a header's value, the data of an event) is never
-longer than 16 MiB, the most an answer of the upstream may be as it
-comes in (`ANSWER_LIMIT`, `SCRUB_LIMIT`): the text handed on is counted
-in bytes of UTF-8, as an answer is, and each level stops as soon as the
-text it writes again is longer than that in characters, which it then
-is in bytes too. Beyond it the scrub throws, and fails closed (X521):
+**X535. What the scrub hands on is held to 16 MiB.** A body, a
+header's value or an event of a stream, taken whole, that the scrub
+changed is never longer than 16 MiB (`SCRUB_LIMIT`, the same as
+`ANSWER_LIMIT`), counted as what comes in is counted: a body or a
+header's value in bytes of UTF-8, an event in characters, as the
+executor's reader counts an event coming in (`sseReader`). An event is
+counted as it will go: every line, the lines that are not data among
+them, the `data: ` and the line feed written before and after each line
+of data, and the blank line that ends it; each piece is counted as it
+is added. And no text the scrub writes on the way, at any level, is
+longer than 16 Mi characters: a string's written length is counted
+before it is written, and the marks are counted before they are
+written in. Beyond either, the scrub throws, and fails closed (X521):
 the log says `scrub-failed`, and the agent is given the executor's own
-error (`UNSCRUBBED`). This holds for the marks too: an answer of little
-but tokens back to back grows by the mark's length, and fails closed
-where that passes 16 MiB. Why: a string written again writes each raw
-control character as an escape (X528), so 2 MiB of them four strings
-deep became 27 MiB, and 16 MiB could have gone out at about 208 MiB
-after seconds of work; what came in was bounded, what went out was not.
-Now 16 MiB so written fails closed, in 3.4 seconds where it was
-measured. The other way:
-count only the text handed on, once the scrub is done; it bounds what
-goes out, but not the work and the memory spent before it.
+error (`UNSCRUBBED`). So a text can be refused where what the scrub
+writes on the way passes 16 Mi characters, though the search after it
+(X534) would have made the text handed on shorter than that. A body, a
+header's value or an event in which nothing was found goes as it came,
+and is not counted again. The marks count too: an answer of little but
+tokens back to back grows by the mark's length, and fails closed where
+that passes 16 MiB. Why: a string written again writes each raw control
+character as an escape (X528), so 2 MiB of them four strings deep went
+out at 27,263,057 bytes (26.0 MiB); 16 MiB could have gone out at about
+208 MiB, and an event whose lines were each scrubbed alone, at about
+208 MiB too; what came in was bounded, what went out was not. Measured
+with Node 24.19.0 on the Windows computer the executor was built on, the
+scrub alone, 16 MiB of raw U+0001 four strings deep now fails closed in
+1.2 to 1.4 seconds, with the process at a peak of 265 MiB, where a
+check of this choice's first form, which wrote each string before
+counting it, measured 649 to 665 MiB. The other way: count only the text
+handed on, once the scrub is done; it bounds what goes out, but not the
+work and the memory spent before it. And for an event, count it in
+bytes, as a body is; that would change what is done with an event in
+which nothing is found, which the reader takes up to 16 Mi characters.
 
 **What would show this is wrong.** A hosted server that a business uses
 and that the executor cannot connect to; the command `upstream

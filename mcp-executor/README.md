@@ -1072,9 +1072,12 @@ What it does:
   or inside a `\u` escape, is taken out with that escape whole; where a
   string was written again, the text is searched as written once more. The text
   need not be JSON; but a body that was JSON and would no longer be once
-  scrubbed (a token echoed as a bare number, say) does not go, nor does a
-  text that would be longer than 16 MiB once scrubbed, and the
-  agent is given the executor's own error. An event rewritten has every
+  scrubbed (a token echoed as a bare number, say) does not go; nor does a
+  body, a header's value or a whole event of a stream that would be
+  longer than 16 MiB once scrubbed (in bytes for a body or a header's
+  value, in characters for an event, as what comes in is counted), or
+  whose scrub would write a text longer than 16 Mi characters on the way;
+  in each case the agent is given the executor's own error. An event rewritten has every
   line end with a line feed. This holds for the fixed
   `upstream.credential` too. Not found: a token split across two strings;
   one encoded another way (Base64, percent-encoding, compressed); one more

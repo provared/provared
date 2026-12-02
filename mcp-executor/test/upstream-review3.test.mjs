@@ -20,7 +20,7 @@ const { call, httpWorld, openHttpWorld, request } = await import('./http-world.m
 const { CREDENTIAL_REMOVED, UNSCRUBBED, sseReader } = await import('../http.mjs');
 const { ACCESS_AFTER, KEPT_ACCESS, SCRUB_LEVELS, SCRUB_LIMIT, openUpstreamOAuth, scrubbed, scrubbedEvents, sealTokens, unsafeSecret } = await import('../upstream-oauth.mjs');
 const { send } = await import('./oauth-world.mjs');
-const { atProvider, beginConnect, connectAgent, upstreamWorld } = await import('./upstream-world.mjs');
+const { atProvider, beginConnect, connectAgent, nestedRaw, upstreamWorld } = await import('./upstream-world.mjs');
 
 const R = '[R]';
 
@@ -167,12 +167,7 @@ test('X534: a string written again is searched as written after it, so the lette
   }
 });
 
-/** The shape of X535's check: a text "depth" strings deep whose deepest string holds "filler" as it is, then the token with its second character written as a \u escape, so that only its reading holds it. */
-function nestedRaw(filler, token, depth) {
-  let t = `"${filler}${token[0]}\\u${token.charCodeAt(1).toString(16).padStart(4, '0')}${token.slice(2)}"`;
-  for (let d = 1; d < depth; d += 1) t = `"${t.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
-  return t;
-}
+const TOO_LONG = /longer than the most an answer may be/;
 
 test('X535: what the scrub hands on is held to the 16 MiB an answer may be; beyond it the scrub throws, and the executor gives its own error', async () => {
   const token = '/ABCDEFGHIJKLMNOPQRS';
@@ -182,7 +177,7 @@ test('X535: what the scrub hands on is held to the 16 MiB an answer may be; beyo
   assert.ok(out.length > 12 * small.length, `${small.length} in, ${out.length} out`);
   assert.ok(!readings(out).some((r) => r.includes(token)));
   const big = nestedRaw('\u0001'.repeat(2 * 1024 * 1024), token, 4);
-  assert.throws(() => scrubbed(big, [token], CREDENTIAL_REMOVED), new RegExp(`longer than ${SCRUB_LIMIT} bytes`));
+  assert.throws(() => scrubbed(big, [token], CREDENTIAL_REMOVED), TOO_LONG);
   // Through the executor: a JSON answer whose text holds line breaks four strings deep in all, well under 16 MiB as it comes, is the executor's own error; a small one goes, scrubbed.
   for (const size of [1000, 3 * 1024 * 1024]) {
     const v = await httpWorld({ open: false });
@@ -209,13 +204,98 @@ test('X535: what the scrub hands on is held to the 16 MiB an answer may be; beyo
       } else {
         assert.equal(r.status, 502, r.body.slice(0, 200));
         assert.ok(r.body.includes(UNSCRUBBED));
-        assert.ok(v.logs.some((e) => e.event === 'scrub-failed' && /longer than \d+ bytes/.test(e.error)));
+        assert.ok(v.logs.some((e) => e.event === 'scrub-failed' && TOO_LONG.test(e.error)));
       }
     } finally {
       await v.close();
       echo.close();
       echo.closeAllConnections();
     }
+  }
+});
+
+test('X535: the count, exactly: 16 MiB goes and one byte more does not; a body is counted in bytes, an event in characters; the marks are counted before they are written', () => {
+  const token = '/ABCDEFGHIJKLMNOPQRS';
+  const M = CREDENTIAL_REMOVED;
+  // The token as written, the mark in its place: exactly SCRUB_LIMIT bytes once scrubbed goes; one byte more does not.
+  const exact = scrubbed(`${'x'.repeat(SCRUB_LIMIT - M.length)}${token}`, [token], M);
+  assert.equal(Buffer.byteLength(exact), SCRUB_LIMIT);
+  assert.ok(!exact.includes(token));
+  assert.throws(() => scrubbed(`${'x'.repeat(SCRUB_LIMIT - M.length + 1)}${token}`, [token], M), TOO_LONG);
+  // Six million euro signs: 6,000,051 characters once scrubbed, 18,000,051 bytes. A body is counted in bytes, so it does not go; an event is counted in characters, as the executor's reader counts one coming in, so it goes, scrubbed.
+  const wide = '\u20ac'.repeat(6000000);
+  assert.throws(() => scrubbed(`${wide}${token}`, [token], M), TOO_LONG);
+  const event = scrubbedEvents(`data: ${wide}${token}\n\n`, [token], M);
+  assert.ok(!event.includes(token));
+  assert.equal(event, `data: ${wide}${M}\n\n`);
+  // An event with nothing in it to take out goes as it came, whatever its length in bytes.
+  const none = `data: ${wide}nothing\n\n`;
+  assert.equal(scrubbedEvents(none, [token], M), none);
+  // Tokens of 16 characters back to back, each 51 characters once scrubbed: the most that fit go, one more does not.
+  const short = 'Z0123456789abcde';
+  const most = Math.floor(SCRUB_LIMIT / M.length);
+  assert.equal(scrubbed(short.repeat(most), [short], M).length, most * M.length);
+  assert.throws(() => scrubbed(short.repeat(most + 1), [short], M), TOO_LONG);
+});
+
+test('X535: a text is refused where a text the scrub writes on the way would pass 16 Mi characters, though the text handed on, searched again, would not', () => {
+  // The shape a check found: a token of 1,000 characters that begins with "e", a hex digit. The reading holds U+000E and the rest of the token 1,300 times, then 2.6 Mi raw U+0001, then the token.
+  // Written again, each U+000E is "\u000e", whose "e" begins the token, and the search after it (X534) would take each out whole: 16,424,135 bytes at the end. Written again it would be 17,664,285 characters, so it is not written.
+  let token = 'eyJ';
+  let x = 12345;
+  const letters = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
+  while (token.length < 1000) {
+    x = (Math.imul(x, 1103515245) + 12345) >>> 0;
+    token += letters[(x >>> 16) % 64];
+  }
+  const text = nestedRaw(`\u000e${token.slice(1)}`.repeat(1300) + '\u0001'.repeat(Math.floor(2.6 * 1024 * 1024)), token, 1);
+  assert.ok(Buffer.byteLength(text) < SCRUB_LIMIT);
+  assert.throws(() => scrubbed(text, [token], CREDENTIAL_REMOVED), TOO_LONG);
+});
+
+test('X535: an event is counted whole, every line as it will go: the lines that are not data, and the "data: " written before each line of data', () => {
+  const token = '/ABCDEFGHIJKLMNOPQRS';
+  const M = CREDENTIAL_REMOVED;
+  // Two comment lines, each just under 16 MiB once scrubbed (a check's shape, four strings deep): each alone would go; the event does not.
+  const one = nestedRaw('\u0001'.repeat(Math.floor((SCRUB_LIMIT - 400) / 13)), token, 4);
+  assert.ok(scrubbed(one, [token], M).length < SCRUB_LIMIT);
+  assert.throws(() => scrubbedEvents(`: ${one}\n: ${one}\ndata: {"ok":true}\n\n`, [token], M), TOO_LONG);
+  // An event written again has "data: " before each line of data: "data" alone, five characters with its line feed, goes as seven. A comment makes the event just under 16 Mi characters as it comes.
+  const lines = 'data\n'.repeat(1000);
+  const tail = `data: ${token}\n\n`;
+  for (const [short, goes] of [[3000, true], [1000, false]]) {
+    const comment = `: ${'c'.repeat(SCRUB_LIMIT - short - lines.length - tail.length - 3)}\n`;
+    const event = `${comment}${lines}${tail}`;
+    assert.equal(event.length, SCRUB_LIMIT - short);
+    if (goes) {
+      const out = scrubbedEvents(event, [token], M);
+      assert.ok(!out.includes(token));
+      assert.equal(out.length, SCRUB_LIMIT - short + 2000 + M.length - token.length);
+    } else assert.throws(() => scrubbedEvents(event, [token], M), TOO_LONG);
+  }
+});
+
+test('X535: through an OAuth connection, a body and an event of a stream that would pass 16 MiB once scrubbed are the executor\'s own error, with nothing of the token', async () => {
+  // The access token sent, three strings deep in the tool's text after 2.2 Mi line breaks: about 4.4 MiB as it comes, about 19 MiB once scrubbed.
+  const w = await upstreamWorld({ cfg: { growth: 2200000 } });
+  try {
+    await connectAgent(w, 'alpha');
+    const token = w.stand.given.find((t) => t.startsWith('at-'));
+    for (const sse of [false, true]) {
+      w.stand.cfg.sse = sse;
+      w.stand.cfg.growth = 2200000;
+      const r = await call(w, 'alpha', 'echo', {});
+      assert.ok(!readings(r.body).some((t) => t.includes(token)), `${sse ? 'an event' : 'a body'}: ${r.body.slice(0, 200)}`);
+      assert.ok(r.body.includes(UNSCRUBBED), `${sse ? 'an event' : 'a body'}: ${r.status} ${r.body.slice(0, 300)}`);
+      // A small one goes, scrubbed.
+      w.stand.cfg.growth = 1000;
+      const small = await call(w, 'alpha', 'echo', {});
+      assert.ok(!readings(small.body).some((t) => t.includes(token)));
+      assert.ok(small.body.includes(CREDENTIAL_REMOVED), `${sse ? 'an event' : 'a body'}: ${small.status} ${small.body.slice(0, 300)}`);
+    }
+    assert.ok(w.logs.some((e) => e.event === 'scrub-failed' && TOO_LONG.test(e.error)));
+  } finally {
+    await w.close();
   }
 });
 
