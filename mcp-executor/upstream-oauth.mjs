@@ -280,17 +280,8 @@ function decoded(written) {
   return out + written.slice(from);
 }
 
-/**
- * One level of the scrub (X481, X521): (a) the text searched as written; then
- * (b) the text walked by hand, as walkText does, each '"' beginning a string
- * that runs to the next '"' not escaped; a string with a backslash in it is
- * read, and what it reads as goes through (a) and (b) in turn, to
- * SCRUB_LEVELS levels. A string whose reading held a secret is written again
- * as the JSON string of its reading, scrubbed. Nothing here needs the text to
- * be JSON, and nothing calls itself more than SCRUB_LEVELS deep.
- */
-function scrubLevel(text, find, mark, level) {
-  // (a), each stretch begun where it takes a whole escape with it (X527), and joined again where that makes two meet.
+/** The text searched as written, each stretch found begun where it takes a whole escape with it (X527), joined again where that makes two meet, and written as "mark". */
+function foundAsWritten(text, find, mark) {
   const found = find.spans(text);
   const starts = [];
   const ends = [];
@@ -303,7 +294,23 @@ function scrubLevel(text, find, mark, level) {
     starts.push(start);
     ends.push(found.ends[k]);
   }
-  const out = written(text, { starts, ends }, mark);
+  return written(text, { starts, ends }, mark);
+}
+
+/**
+ * One level of the scrub (X481, X521): (a) the text searched as written; then
+ * (b) the text walked by hand, as walkText does, each '"' beginning a string
+ * that runs to the next '"' not escaped; a string with a backslash in it is
+ * read, and what it reads as goes through (a) and (b) in turn, to
+ * SCRUB_LEVELS levels. A string whose reading held a secret is written again
+ * as the JSON string of its reading, scrubbed; where one was, the text is
+ * searched as written once more, since the letters of an escape that writing
+ * it again brings may join what follows them into a secret (X534). Nothing
+ * here needs the text to be JSON, and nothing calls itself more than
+ * SCRUB_LEVELS deep.
+ */
+function scrubLevel(text, find, mark, level) {
+  const out = foundAsWritten(text, find, mark);
   if (level >= SCRUB_LEVELS || !out.includes('\\')) return out;
   let built = '';
   let from = 0;
@@ -328,7 +335,7 @@ function scrubLevel(text, find, mark, level) {
     }
     i = end;
   }
-  return from === 0 ? out : built + out.slice(from);
+  return from === 0 ? out : foundAsWritten(built + out.slice(from), find, mark);
 }
 
 /** One text through the scrub with the search "find": a stand-in for each secret found, at every level, then the mark in each stand-in's place, once (X528). */

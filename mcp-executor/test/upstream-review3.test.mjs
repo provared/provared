@@ -1,7 +1,7 @@
 // The scrub and the set of secrets, after the narrow check of the scrub
-// (DESIGN.md, section 15, X526 to X532): unsafe tokens refused; a stand-in
+// (DESIGN.md, section 15, X526 to X532, X534): unsafe tokens refused; a stand-in
 // for each secret found, the mark written once; a whole escape taken with a
-// stretch; the tokens held now always looked for; the set capped; one search
+// stretch, and a string written again searched as written; the tokens held now always looked for; the set capped; one search
 // for a text of events; a last event ended by a lone CR. Against the
 // stand-ins of upstream-world.mjs, on the local address. Nothing leaves this
 // computer.
@@ -124,6 +124,29 @@ test('X527: a stretch begun right after an odd run of backslashes, or inside a \
   assert.equal(out, `{"a":"${R}"}`);
   // An even run is no escape: the backslashes stay.
   assert.equal(scrubbed('{"a":"\\\\/x"}', ['/x'], R), `{"a":"\\\\${R}"}`);
+});
+
+test('X534: a string written again is searched as written after it, so the letters of an escape it brings do not join what follows them into a secret', () => {
+  // The case a random check found: the reading is U+0015, "0623199988119" and the secret; written again, "\u0015" ends in the secret's first character.
+  const secret = '50623199988119';
+  const out = scrubbed('"\\u0015062\\31999881195062319998811\\9', [secret], R);
+  assert.ok(!out.includes(secret), out);
+  assert.equal(out, `"${R}${R}"`);
+  // The same with the letter of a short escape, and with the hex digits of a lone half of a surrogate pair.
+  const tail = 'Qrstuvwxyzabcdeg';
+  const broken = (s) => `${s.slice(0, -1)}\\${s.slice(-1)}`;
+  for (const [escape, letters] of [['\\n', 'n'], ['\\ud800', 'd800']]) {
+    const token = `${letters}${tail}`;
+    const got = scrubbed(`"${escape}\\${tail}${broken(token)}"`, [token], R);
+    assert.ok(!got.includes(token), got);
+    assert.equal(got, `"${R}${R}"`);
+  }
+  // One string down: the escape is taken out at the level that wrote it, so the string inside stays JSON.
+  const nested = scrubbed(JSON.stringify('"\\u0015062\\31999881195062319998811\\9"'), [secret], R);
+  assert.ok(!nested.includes(secret), nested);
+  const inner = JSON.parse(nested);
+  assert.ok(!inner.includes(secret), inner);
+  assert.equal(JSON.parse(inner), `${R}${R}`);
 });
 
 test('X527: through the executor, a fixed credential echoed after "\\/" leaves JSON; one echoed as a number, which no stretch can be taken out of and leave JSON, makes the answer the executor\'s own error', async () => {

@@ -5442,7 +5442,8 @@ by hand, as `walkText` walks it: each `"` begins a string that runs to
 the next `"` not escaped; a string with a backslash in it is read as
 JSON reads it (an escape JSON does not know is read as the character
 after the backslash), and what it reads as goes through (a) and (b) in
-turn, to four levels of strings inside strings. Each secret found, at
+turn, to four levels of strings inside strings. Where (b) wrote a string
+again, the text goes through (a) once more (X534). Each secret found, at
 every level, is replaced by a stand-in character, and the mark is
 written in the place of each stand-in once, at the end (X528). A string
 whose reading held a secret is written again as the JSON string of that
@@ -5452,7 +5453,7 @@ no valid JSON and does not call itself more than four levels deep, so a
 text that is not JSON, one that begins with a byte order mark, and one
 string as long as the executor takes are read the same way. Its time
 grows with the length of the text, by at most five readings of it (the
-text and four levels of strings); building the search, once for each
+text and four levels of strings), each searched as written at most twice; building the search, once for each
 set of secrets, grows with their total length, which X522 and X526
 bound: each token or secret a provider gives at most 8,192 characters,
 and at most 66 of them for each agent while the tokens file is written.
@@ -5596,6 +5597,22 @@ the client, and no token. Why: only a refusal was logged, so a client
 that renewed could not be told from one that never came back; on
 29 November 2026 that hid why claude.ai asked to reconnect (two copies
 of the front door's state, used in turn).
+
+**X534. What the walk writes is searched as written.** At each level of
+the scrub where the walk (X521, b) wrote a string again, the text it
+gives is searched as written (a) once more, each stretch found taking a
+whole escape with it (X527). Why: a string written again as the JSON
+string of its reading brings escapes of its own (`\u0015` for a control
+character, `\n` for a line break, `\ud800` for half of a surrogate pair
+alone), and the letters of such an escape join what follows them. A
+reading of U+0015, `0623199988119` and the secret `50623199988119` was
+written again as `"\u00150623199988119` and the mark: the secret as
+written, though a JSON reader of it does not get it. Searched at the
+level that wrote it, the escape goes whole, so a string inside a string
+stays a JSON string. The other way: the walk first and the search as
+written only after it, at every level; that closed the fault too, but
+wrote more strings again, and a check of 300,000 texts found more
+secrets left where quote marks pair otherwise (X521's limit).
 
 **What would show this is wrong.** A hosted server that a business uses
 and that the executor cannot connect to; the command `upstream
