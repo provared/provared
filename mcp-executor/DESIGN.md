@@ -5717,7 +5717,7 @@ characters of lines that are `:` alone (8,388,598 lines) took the reader
 alone to 1,026 MiB and the scrub alone to 1,296 MiB; through a running
 executor, 4,000,000 such lines took the process to a peak of 1,397 MiB
 and held its one thread 3.2 seconds, enough to stop the guard in a
-small container. The reader's part was so in 0.5.3; the scrub's came
+small container. The reader's part was so in 0.5.3 (through a running executor of 0.5.3, the largest such event, 8,388,500 lines, took the process to 1,071 MiB and held the thread 2.5 seconds); the scrub's came
 with OAuth towards the upstream, before any release. Measured with Node
 24.19.0 on the Windows computer the executor was built on: the reader
 alone now 110 MiB at its peak, in 0.3 seconds; the scrub alone 80 MiB,
