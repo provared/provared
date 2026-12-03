@@ -1,9 +1,10 @@
 // The scrub and the set of secrets, after the narrow check of the scrub
-// (DESIGN.md, section 15, X526 to X532, X534, X535): unsafe tokens refused; a stand-in
+// (DESIGN.md, section 15, X526 to X532, X534 to X537): unsafe tokens refused; a stand-in
 // for each secret found, the mark written once; a whole escape taken with a
 // stretch, and a string written again searched as written; what is handed on
 // held to 16 MiB; the tokens held now always looked for; the set capped; one search
-// for a text of events; a last event ended by a lone CR. Against the
+// for a text of events; a last event ended by a lone CR; an event held as its
+// text; a kept event id a copy of its own. Against the
 // stand-ins of upstream-world.mjs, on the local address. Nothing leaves this
 // computer.
 
@@ -323,6 +324,69 @@ test('X536: an event of millions of short lines costs about what one text of its
   assert.equal(got.refused, true);
   // Measured on Windows: this process at a peak of 184 MiB; the same with the reader and the scrub as they were before X536, 2,585 MiB.
   assert.ok(got.peakMiB < 400, `peak ${got.peakMiB} MiB`);
+});
+
+test('X536: an event cut in two pieces of the stream is one event wherever the cut falls, also where a piece ends just before a line break', () => {
+  const text = 'id: 7\ndata: a\r\ndata: b\n\n';
+  for (let cut = 1; cut < text.length; cut++) {
+    const got = [];
+    const reader = sseReader({ onEvent: (e) => got.push([e.raw, e.data]), onTooLong: () => got.push('too long') });
+    reader.feed(text.slice(0, cut));
+    reader.feed(text.slice(cut));
+    reader.end();
+    assert.deepEqual(got, [[text, 'a\nb']], `cut after ${cut} characters`);
+  }
+});
+
+test('X537: an event\'s id that the executor keeps is a copy of its own, so it does not keep the event\'s text alive', () => {
+  // In a process of its own, with collections forced: 40 tool calls through a running executor, each answered with a notification of 1 Mi characters with an id of its own, then the answer; how much more the process holds after them.
+  const here = (name) => JSON.stringify(new URL(name, import.meta.url).href);
+  const script = `
+    const http = (await import('node:http')).default;
+    const { call, httpWorld, openHttpWorld } = await import(${here('./http-world.mjs')});
+    const fill = 'x'.repeat(1024 * 1024);
+    let sent = 0;
+    const upstream = http.createServer((req, res) => {
+      const chunks = [];
+      req.on('data', (c) => chunks.push(c));
+      req.on('end', () => {
+        const m = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+        sent += 1;
+        res.writeHead(200, { 'content-type': 'text/event-stream' });
+        res.write('id: event-' + String(sent).padStart(8, '0') + '-of-a-stream\\ndata: {"jsonrpc":"2.0","method":"notifications/message","params":{"level":"info","data":"' + fill + '"}}\\n\\n');
+        res.end('data: ' + JSON.stringify({ jsonrpc: '2.0', id: m.id, result: { content: [{ type: 'text', text: 'done' }] } }) + '\\n\\n');
+      });
+    });
+    await new Promise((d) => upstream.listen(0, '127.0.0.1', d));
+    const v = await httpWorld({ open: false });
+    v.settings.upstream.url = 'http://127.0.0.1:' + upstream.address().port + '/mcp';
+    await openHttpWorld(v);
+    let ok = 0;
+    const one = async () => {
+      const r = await call(v, 'alpha', 'echo', {});
+      v.logs.length = 0;
+      if (r.body.includes('"done"') && r.body.includes('of-a-stream')) ok += 1;
+    };
+    const heap = () => {
+      globalThis.gc();
+      globalThis.gc();
+      return process.memoryUsage().heapUsed;
+    };
+    for (let i = 0; i < 2; i++) await one();
+    const before = heap();
+    for (let i = 0; i < 40; i++) await one();
+    const more = heap() - before;
+    await v.close();
+    upstream.close();
+    upstream.closeAllConnections();
+    console.log(JSON.stringify({ ok, moreMiB: Math.round(more / 104857.6) / 10 }));
+  `;
+  const r = spawnSync(process.execPath, ['--expose-gc', '--import', new URL('./local-library.mjs', import.meta.url).href, '--input-type=module', '-e', script], { encoding: 'utf8', windowsHide: true, timeout: 50000 });
+  assert.equal(r.status, 0, r.stderr);
+  const got = JSON.parse(r.stdout);
+  assert.equal(got.ok, 42, 'each call gave the event and the answer');
+  // Measured on Windows: 0.5 MiB more after the 40 calls; with the id kept as it was cut from the event, 40.5 MiB.
+  assert.ok(got.moreMiB < 16, `${got.moreMiB} MiB more`);
 });
 
 test('X535: through an OAuth connection, a body and an event of a stream that would pass 16 MiB once scrubbed are the executor\'s own error, with nothing of the token', async () => {

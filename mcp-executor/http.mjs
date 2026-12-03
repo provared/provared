@@ -511,6 +511,17 @@ function eventIdOf(raw) {
   return id;
 }
 
+/**
+ * A copy of a text that shares no memory with the text it was cut from, for
+ * what is kept after an event is done with (X537). In V8 a part of 13
+ * characters or more cut from a text keeps the whole text alive: an id cut
+ * from an event of 1 MiB, kept, kept the 1 MiB. Written out as UTF-16 and
+ * read back, which changes no character.
+ */
+function ownText(text) {
+  return Buffer.from(text, 'utf16le').toString('utf16le');
+}
+
 /** One event as text: the lines that are not data as they were, then one data line for each line of the data, then the blank line (X524). */
 export function sseEvent(others, data) {
   return eventWith(others.map((l) => `${l}\n`).join(''), data);
@@ -921,7 +932,7 @@ export async function openHttpExecutor(config, more = {}) {
   const gaveEvent = (agent, id) => {
     if (id === undefined || id === '' || id.length > 512) return;
     agent.eventIds.delete(id);
-    agent.eventIds.add(id);
+    agent.eventIds.add(ownText(id));
     if (agent.eventIds.size > MAX_EVENT_IDS) agent.eventIds.delete(agent.eventIds.values().next().value);
   };
   /**
@@ -1278,7 +1289,7 @@ export async function openHttpExecutor(config, more = {}) {
                   if (kind === 'call') {
                     finish();
                     req.destroy();
-                    ctx.finalEvent = headOf(event.raw);
+                    ctx.finalEvent = ownText(headOf(event.raw));
                     if (read.refused) outcome({ kind: 'unreadable', text: event.data, errorText: null });
                     else if (Object.hasOwn(m, 'result')) outcome({ kind: 'answer', text: read.text, result: m.result, unsafe: unsafeInteger(read.text) !== null });
                     else outcome({ kind: 'server-error', text: read.text, errorText: `The tool server answered with an error: ${JSON.stringify(m.error)}` });

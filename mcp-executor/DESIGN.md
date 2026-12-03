@@ -5705,19 +5705,20 @@ lines that are not data, as one text. The scrub reads an event twice by
 position, once for its data and once to write it; an event in which
 nothing changes goes as the stretch of the text that came, and in one
 written again each stretch that goes as it came is taken whole. Nothing
-an event does or gives changes: the same events, texts and refusals, as
-a comparison with the code before showed on 70,000 random streams, cut
-at random places, each also scrubbed with the scrub's bound made small. The reader
+an event does or gives changes: a reviewer's comparison with the code
+before found no difference in the events read from 120,000 random
+streams cut 5,348,764 ways, nor in 3,000,000 texts scrubbed, 1,349,537
+of them with the scrub's bound made small. The reader
 still counts an event after each piece of the stream that arrives: one
 over 16 Mi characters is not read, but one that ends in the piece that
 takes it over still goes, longer by at most that piece. Why: each line
 held as its own string, with its line break and its place in an array,
-cost over a hundred bytes. A check found that an event of 16 Mi
-characters of lines that are `:` alone (8,388,598 lines) took the reader
-alone to 1,026 MiB and the scrub alone to 1,296 MiB; through a running
-executor, 4,000,000 such lines took the process to a peak of 1,397 MiB
-and held its one thread 3.2 seconds, enough to stop the guard in a
-small container. The reader's part was so in 0.5.3 (through a running executor of 0.5.3, the largest such event, 8,388,500 lines, took the process to 1,071 MiB and held the thread 2.5 seconds); the scrub's came
+cost over a hundred bytes. A reviewer's check of the code before this
+change found that an event of 16 Mi characters of lines that are `:`
+alone (8,388,598 lines) took the reader alone to 1,026 MiB and the scrub
+alone to 1,296 MiB; through a running executor, 4,000,000 such lines
+took the process to a peak of 1,283 MiB and held its one thread 3.5
+seconds, enough to stop the guard in a small container. The reader's part was so in 0.5.3 (through a running executor of 0.5.3, the largest such event, 8,388,500 lines, took the process to 1,071 MiB and held the thread 2.5 seconds); the scrub's came
 with OAuth towards the upstream, before any release. Measured with Node
 24.19.0 on the Windows computer the executor was built on: the reader
 alone now 110 MiB at its peak, in 0.3 seconds; the scrub alone 80 MiB,
@@ -5726,6 +5727,29 @@ MiB in 0.5 seconds; and through a running executor, 4,000,000 lines 213
 MiB, in 1.3 seconds, the thread held 0.8 seconds. The other way: refuse
 an event of more than so many lines; plainer to state, but it would
 refuse events that hold no token and go now.
+
+**X537. What the executor keeps of an event is a copy of its own.** Two
+parts of an event are kept after the event is done with: its id, which
+the executor keeps for each agent it gives the event to (up to 1,000 for
+each agent), so that a Last-Event-ID that names it may go on; and the
+lines that are not data of a tool call's last event, kept until the
+answer is written. Each is kept as a copy written out and read back
+(`ownText`), not as a part cut from the event's text. Why: in V8, the
+engine Node runs on, a part of 13 characters or more cut from a text
+keeps the whole text alive, and since X536 an event is one text. So an
+id cut from an event of 1 MiB kept the 1 MiB: through a running
+executor, 150 tool calls each answered with such an event, with an id,
+held 152.9 MiB more after a forced collection (1,044 KiB a call); 1,000
+such ids would hold about 1 GiB for each agent. The same calls now hold
+2.9 MiB more (20 KiB a call). In 0.5.3 an id was cut from the stream's
+text as read so far: an id before a long line kept the piece of the
+stream it came in (83 KiB a call), and an id in the same piece as the
+end of a long line kept that line (1,043 KiB a call, with the id after
+the data). Measured with Node 24.19.0 on the Windows computer the
+executor was built on. What it costs: one copy of at most 512
+characters for each event with an id, and one of the head of a tool
+call's last event. The other way: copy the id in `eventIdOf`, for every
+event; it would also copy ids too long to be kept.
 
 **What would show this is wrong.** A hosted server that a business uses
 and that the executor cannot connect to; the command `upstream
