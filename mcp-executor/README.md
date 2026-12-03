@@ -401,7 +401,10 @@ What the executor does with each request:
   answer is handed on as it came and its receipt says the answer could not
   be read (no fingerprint of the result), another answer is handed on as
   it came, and a `tools/list` that is to be filtered is answered with an
-  error; an answer or an event of the upstream over 16 MiB is cut off; a
+  error; an answer of the upstream over 16 MiB, or an event of its stream
+  over 16 Mi characters, is cut off (an event is counted as each piece of
+  the stream comes in, so one that ends in the piece that takes it over
+  still goes, longer by at most that piece); a
   call the upstream does not answer within `timeout` is cancelled and gets
   a receipt that says its outcome is not known; an agent whose connection
   does not take what the executor has waiting within `timeout` has that
@@ -1075,17 +1078,27 @@ What it does:
   scrubbed (a token echoed as a bare number, say) does not go; nor does a
   body, a header's value or a whole event of a stream that would be
   longer than 16 MiB once scrubbed (in bytes for a body or a header's
-  value, in characters for an event, the same way the guard counts what it receives), or
-  whose scrub would write a text longer than 16 Mi characters on the way;
-  in each case the agent is given the executor's own error. An event rewritten has every
+  value, in characters for an event; the guard counts a body and an event
+  the same way as they come in, and does not count a header's value, which
+  Node holds, by default, to 16 KiB of headers in all), or
+  whose scrub would write a text longer than 16 Mi characters on the way.
+  An event rewritten has every
   line end with a line feed. This holds for the fixed
   `upstream.credential` too. Not found: a token split across two strings;
   one encoded another way (Base64, percent-encoding, compressed); one more
   than four strings deep; and one inside JSON that is quoted in other
   text, where a stray quote mark earlier in that text (the inch mark in
   `a 5" disk`, say) makes the guard take the wrong quote marks as the
-  start and end of that JSON's strings. Where the search cannot be done, nothing of the
-  text goes, and the agent is given the executor's own error. No token or
+  start and end of that JSON's strings. Where a text does not go, or the
+  search cannot be done, nothing of the text goes, and the log says
+  `scrub-failed`. For a body or a header's value, the agent is given the
+  executor's own error in its place; a tool call's says its outcome is
+  not known, and the call gets its receipt. For an event of a stream, the
+  stream ends there: a tool call's stream ends with that same error and
+  the receipt; any other stream (the answer to another request, the GET
+  stream of server messages, a local program's stream) simply ends, after
+  the events that went before it, with no error, so an agent can be given
+  HTTP 200 and an empty stream. No token or
   secret is written to the log, a page or a book.
 - A token or secret shorter than 16 characters, or holding a quote mark or
   a backslash, is not taken, as it cannot be found reliably: a provider's

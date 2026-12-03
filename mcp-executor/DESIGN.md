@@ -5455,8 +5455,10 @@ string as long as the executor takes are read the same way. Its time
 grows with the length of the text and of what the scrub writes again:
 five readings at most (the text and four levels of strings), each
 searched as written once as it came and once more where a string in it
-was written again, which can be longer than it came (X528), up to the
-16 Mi characters of X535, counted before it is written; building the search, once for each
+was written again. What a level writes again can be longer than it came
+(X528), and is held to the 16 Mi characters of X535, counted before it
+is written; the text searched once more is that joined to the rest of
+the level, so about twice 16 Mi characters at most. Building the search, once for each
 set of secrets, grows with their total length, which X522 and X526
 bound: each token or secret a provider gives at most 8,192 characters,
 and at most 66 of them for each agent while the tokens file is written.
@@ -5467,10 +5469,16 @@ secret split across two strings, or across a string and what is outside
 it; one encoded another way (Base64, percent-encoding, compressed); one
 more than four strings deep; and, in a text that is not JSON, one in a
 string whose quote marks pair otherwise than a reader would pair them.
-Where the scrub throws, nothing of the text goes: the log says
-`scrub-failed`, and the agent is given the executor's own error
-(`UNSCRUBBED`), which, once the message has been sent to the upstream,
-says its outcome is not known. Why: an agent that reads a tool's text as
+Where the scrub throws, nothing of the text goes, and the log says
+`scrub-failed`. For a body or a header's value, the agent is given the
+executor's own error (`UNSCRUBBED`), which, once the message has been
+sent to the upstream, says its outcome is not known; a tool call gets
+its receipt. For an event of a stream, the stream ends there: a tool
+call's stream ends with that same error, and the call gets its receipt;
+any other stream (the answer to another request, the GET stream of
+server messages, a local program's stream) simply ends, after the events
+that went before it, with no error, so an agent can be given HTTP 200
+and an empty stream. Why: an agent that reads a tool's text as
 the JSON it often is reads a second level of escapes; reading the whole
 text with `JSON.parse` left a text that is not JSON unread, and its
 regular expression overflowed the stack on one long string; and a
@@ -5642,18 +5650,24 @@ secrets left where quote marks pair otherwise (X521's limit).
 **X535. What the scrub hands on is held to 16 MiB.** A body, a
 header's value or an event of a stream, taken whole, that the scrub
 changed is never longer than 16 MiB (`SCRUB_LIMIT`, the same as
-`ANSWER_LIMIT`), counted as what comes in is counted: a body or a
-header's value in bytes of UTF-8, an event in characters, as the
-executor's reader counts an event coming in (`sseReader`). An event is
-counted as it will go: every line, the lines that are not data among
-them, the `data: ` and the line feed written before and after each line
-of data, and the blank line that ends it; each piece is counted as it
-is added. And no text the scrub writes on the way, at any level, is
-longer than 16 Mi characters: a string's written length is counted
-before it is written, and the marks are counted before they are
-written in. Beyond either, the scrub throws, and fails closed (X521):
-the log says `scrub-failed`, and the agent is given the executor's own
-error (`UNSCRUBBED`). So a text can be refused where what the scrub
+`ANSWER_LIMIT`): a body or a header's value in bytes of UTF-8, an event
+in characters. The executor counts a body and an event the same way as
+they come in (an event in characters, by its reader, `sseReader`,
+X536); it does not count a header's value as it comes in, but Node holds
+the headers of an answer, by default, to 16 KiB in all. An event is counted as it
+will go: every line, the lines that are not data among them, the
+`data: ` and the line feed written before and after each line of data,
+and the blank line that ends it; each piece is counted before it is
+added. What the scrub writes again of a level is counted before it is
+written, and held to 16 Mi characters, and the marks are counted before
+they are written in; the text searched once more after a string was
+written again (X534) is what was written joined to the rest of that
+level, so about twice 16 Mi characters at most. Beyond either bound,
+the scrub throws, and fails closed as X521 says: nothing of the text
+goes, and the log says `scrub-failed`; for a body or a header's value
+the agent is given the executor's own error (`UNSCRUBBED`); for an
+event, the stream ends there, with that error for a tool call, and with
+no error for any other stream. So a text can be refused where what the scrub
 writes on the way passes 16 Mi characters, though the search after it
 (X534) would have made the text handed on shorter than that. A body, a
 header's value or an event in which nothing was found goes as it came,
@@ -5671,8 +5685,47 @@ check of this choice's first form, which wrote each string before
 counting it, measured 649 to 665 MiB. The other way: count only the text
 handed on, once the scrub is done; it bounds what goes out, but not the
 work and the memory spent before it. And for an event, count it in
-bytes, as a body is; that would change what is done with an event in
-which nothing is found, which the reader takes up to 16 Mi characters.
+bytes, as a body is. An event that goes as it came is held only by the
+reader, in characters, and can be three times as long in bytes; counted
+in bytes, an event that held a token would be refused at a length at
+which the same event without the token goes. Counted in characters, an
+event scrubbed is held to the bound an event that goes as it came is
+held to.
+
+**X536. An event is held as its text, not a line at a time.** The
+executor's reader of an upstream's stream (`sseReader`) and the scrub of
+a text of events (`scrubbedEvents`) find each line by where it begins
+and ends, and keep no object for each line. The reader holds the part of
+an event not yet whole as the pieces of the stream that brought it,
+joined 4,096 at a time, and hands on the event as one text, with its
+data lines joined the same way; the lines that are not data (`others`)
+are worked out from that text only when asked for. The executor asks
+only for an event's id and, where it writes an event again, for its
+lines that are not data, as one text. The scrub reads an event twice by
+position, once for its data and once to write it; an event in which
+nothing changes goes as the stretch of the text that came, and in one
+written again each stretch that goes as it came is taken whole. Nothing
+an event does or gives changes: the same events, texts and refusals, as
+a comparison with the code before showed on 70,000 random streams, cut
+at random places, each also scrubbed with the scrub's bound made small. The reader
+still counts an event after each piece of the stream that arrives: one
+over 16 Mi characters is not read, but one that ends in the piece that
+takes it over still goes, longer by at most that piece. Why: each line
+held as its own string, with its line break and its place in an array,
+cost over a hundred bytes. A check found that an event of 16 Mi
+characters of lines that are `:` alone (8,388,598 lines) took the reader
+alone to 1,026 MiB and the scrub alone to 1,296 MiB; through a running
+executor, 4,000,000 such lines took the process to a peak of 1,397 MiB
+and held its one thread 3.2 seconds, enough to stop the guard in a
+small container. The reader's part was so in 0.5.3; the scrub's came
+with OAuth towards the upstream, before any release. Measured with Node
+24.19.0 on the Windows computer the executor was built on: the reader
+alone now 110 MiB at its peak, in 0.3 seconds; the scrub alone 80 MiB,
+in 1.0 second; 3,355,000 lines `data` alone and a token, refused, 104
+MiB in 0.5 seconds; and through a running executor, 4,000,000 lines 213
+MiB, in 1.3 seconds, the thread held 0.8 seconds. The other way: refuse
+an event of more than so many lines; plainer to state, but it would
+refuse events that hold no token and go now.
 
 **What would show this is wrong.** A hosted server that a business uses
 and that the executor cannot connect to; the command `upstream

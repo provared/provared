@@ -91,7 +91,70 @@ export const SCRUB_LEVELS = 4;
 /** The longest text the scrub hands on (X535): 16 MiB, the most an answer of the upstream may be as it comes in (ANSWER_LIMIT in http.mjs). */
 export const SCRUB_LIMIT = MAX_LINE_BYTES;
 const tooLong = () => new Error(`The text, scrubbed, would be longer than the most an answer may be (${SCRUB_LIMIT}: bytes for a body or a header's value, characters for an event or a text on the way), so it is not handed on.`);
-const LINE_BREAK = /(\r\n|\r|\n)/;
+
+// --- the lines of a text, without an object for each (X536) ---
+
+/** Where the line that begins at "from" ends: at its line break (CR, LF or CRLF), or at the end of the text where it has none. */
+export function lineEnd(text, from) {
+  for (let i = from; i < text.length; i++) {
+    const c = text.charCodeAt(i);
+    if (c === 10 || c === 13) return i;
+  }
+  return text.length;
+}
+
+/** Where the line break that begins at "i" ends: CRLF is one break. */
+export function breakEnd(text, i) {
+  if (i >= text.length) return i;
+  return text.charCodeAt(i) === 13 && text.charCodeAt(i + 1) === 10 ? i + 2 : i + 1;
+}
+
+/** Whether the line from "from" to "to" is a data line of an event: "data", or one that begins "data:". */
+export function isDataLine(text, from, to) {
+  return text.startsWith('data:', from) || (to - from === 4 && text.startsWith('data', from));
+}
+
+/** Where a data line's value begins: after "data:", and after one space if one follows it. */
+export const dataFrom = (text, from) => from + (text.startsWith('data: ', from) ? 6 : 5);
+
+/**
+ * Many texts joined into one, with "between" between each two (X536):
+ * every 4,096 are joined as they come, so that what is held while they are
+ * gathered is about the length of the text they make, not an object for
+ * each.
+ */
+export function joiner(between = '') {
+  let some = [];
+  const done = [];
+  return {
+    add(t) {
+      some.push(t);
+      if (some.length === 4096) {
+        done.push(some.join(between));
+        some = [];
+      }
+    },
+    text() {
+      if (some.length) done.push(some.join(between));
+      some = [];
+      return done.join(between);
+    },
+  };
+}
+
+/** The data lines of an event for "data": one "data: " line for each of its lines, each ended with a line feed (X524); and how long that is, counted before it is written. */
+export const dataLines = (data) => `data: ${data.replace(/\r\n|\r|\n/g, '\ndata: ')}\n`;
+function dataLinesLength(data) {
+  let n = data.length + 7;
+  for (let i = 0; i < data.length; i++) {
+    const c = data.charCodeAt(i);
+    if (c === 13 && data.charCodeAt(i + 1) === 10) {
+      n += 5;
+      i += 1;
+    } else if (c === 13 || c === 10) n += 6;
+  }
+  return n;
+}
 
 /**
  * What no token or secret may be (X526): shorter than 16 characters, or with
@@ -360,7 +423,7 @@ function writtenLength(s) {
   return n;
 }
 
-/** How a text is measured against SCRUB_LIMIT, as what comes in is (X535): a body or a header's value in bytes of UTF-8, an event of a stream in characters (sseReader). */
+/** How a text is measured against SCRUB_LIMIT (X535): a body or a header's value in bytes of UTF-8; an event of a stream in characters, as sseReader counts one coming in. */
 const inBytes = (t) => Buffer.byteLength(t, 'utf8');
 const inCharacters = (t) => t.length;
 
@@ -391,9 +454,11 @@ function scrubWith(text, find, mark, size = inBytes, room = SCRUB_LIMIT) {
  * no string is written again, the text it gives is no longer than the text,
  * with each stretch found counted as the mark; a string written again may be
  * longer than it came, since a raw control character in it is written as an
- * escape (X528). A text it changed is never longer than SCRUB_LIMIT bytes,
- * and no text it writes on the way is longer than SCRUB_LIMIT characters:
- * it throws before writing one (X535). It may throw (memory, say): its
+ * escape (X528). A text it changed is never longer than SCRUB_LIMIT bytes.
+ * What it writes again of a level is counted before it is written, and
+ * held to SCRUB_LIMIT characters; the text searched once more after that
+ * (X534) is what was written joined to the rest of the level, so about
+ * twice SCRUB_LIMIT at most (X535). It may throw (memory, say): its
  * callers fail closed, and hand on nothing of the text.
  */
 export function scrubbed(text, secrets, mark) {
@@ -411,54 +476,88 @@ export function scrubbed(text, secrets, mark) {
  * was taken out is counted whole, every line as it will go and the blank line
  * after it, in characters as sseReader counts an event coming in, and the
  * scrub throws as soon as it passes SCRUB_LIMIT (X535). One search for the
- * whole call (X529).
+ * whole call (X529). The text is read by where its lines begin and end, and
+ * an event is gathered a few thousand pieces at a time, so that an event of
+ * many short lines costs about what one text of its length does (X536).
  */
 export function scrubbedEvents(text, secrets, mark) {
   if (secrets.length === 0) return text;
   const find = finderFor(secrets);
-  const parts = text.split(LINE_BREAK);
-  // [line, break] pairs; the last line may have no break.
-  const lines = [];
-  for (let i = 0; i < parts.length; i += 2) if (parts[i] !== '' || parts[i + 1] !== undefined) lines.push([parts[i], parts[i + 1] ?? '']);
   let out = '';
-  let event = [];
-  const isData = (line) => line === 'data' || line.startsWith('data:');
-  const flush = (end) => {
-    const data = event.filter(([line]) => isData(line)).map(([line]) => (line.startsWith('data: ') ? line.slice(6) : line.slice(5)));
-    const joined = data.join('\n');
-    const clean = data.length ? scrubWith(joined, find, mark, inCharacters) : joined;
-    let wrote = false;
-    // In an event written again, every line ends with a line feed, whatever it ended with: so a lone CR can no longer come before a line feed and join with it into one line break (X524).
-    const rewritten = clean !== joined;
-    // The event as it will go, counted whole once anything in it changed (X535).
-    let changed = rewritten;
-    let size = 0;
-    const add = (piece) => {
-      out += piece;
-      size += piece.length;
-      if (changed && size > SCRUB_LIMIT) throw tooLong();
-    };
-    for (const [line, brk] of event) {
-      if (!isData(line)) {
-        const s = scrubWith(line, find, mark, inCharacters, SCRUB_LIMIT - size);
-        if (s !== line) changed = true;
-        add(s + (rewritten && brk !== '' ? '\n' : brk));
-      } else if (!rewritten) add(line + brk);
+  // Where the event being read begins; each blank line ends one.
+  let start = 0;
+  for (let at = 0; at < text.length; ) {
+    const i = lineEnd(text, at);
+    const next = breakEnd(text, i);
+    if (i === at) {
+      out += scrubbedEvent(text, start, at, text.slice(at, next), find, mark);
+      start = next;
+    }
+    at = next;
+  }
+  return out + scrubbedEvent(text, start, text.length, '', find, mark);
+}
+
+/** One event of scrubbedEvents: its lines, from "start" to "stop" of "text", then "end", the line break of the blank line after it, if any. */
+function scrubbedEvent(text, start, stop, end, find, mark) {
+  const data = joiner('\n');
+  let lines = 0;
+  for (let at = start; at < stop; ) {
+    const i = lineEnd(text, at);
+    if (isDataLine(text, at, i)) {
+      lines += 1;
+      data.add(text.slice(dataFrom(text, at), i));
+    }
+    at = breakEnd(text, i);
+  }
+  const joined = data.text();
+  const clean = lines ? scrubWith(joined, find, mark, inCharacters) : joined;
+  // In an event written again, every line ends with a line feed, whatever it ended with: so a lone CR can no longer come before a line feed and join with it into one line break (X524).
+  const rewritten = clean !== joined;
+  // The event as it will go, counted whole once anything in it changed, each piece before it is added (X535).
+  let changed = rewritten;
+  let size = 0;
+  const count = (n) => {
+    size += n;
+    if (changed && size > SCRUB_LIMIT) throw tooLong();
+  };
+  const pieces = joiner();
+  // In an event not written again, where the stretch of it that goes as it came, not yet added, begins.
+  let copied = start;
+  let wrote = false;
+  for (let at = start; at < stop; ) {
+    const i = lineEnd(text, at);
+    const next = breakEnd(text, i);
+    if (isDataLine(text, at, i)) {
+      if (!rewritten) count(next - at);
       else if (!wrote) {
         wrote = true;
-        const each = clean.split(LINE_BREAK);
-        for (let k = 0; k < each.length; k += 2) add(`data: ${each[k]}\n`);
+        count(dataLinesLength(clean));
+        pieces.add(dataLines(clean));
+      }
+    } else {
+      const line = text.slice(at, i);
+      const s = scrubWith(line, find, mark, inCharacters, SCRUB_LIMIT - size);
+      if (rewritten) {
+        const piece = s + (next > i ? '\n' : '');
+        count(piece.length);
+        pieces.add(piece);
+      } else if (s === line) count(next - at);
+      else {
+        changed = true;
+        count(s.length + (next - i));
+        pieces.add(text.slice(copied, at));
+        pieces.add(s);
+        copied = i;
       }
     }
-    add(end);
-    event = [];
-  };
-  for (const pair of lines) {
-    if (pair[0] === '') flush(pair[1]);
-    else event.push(pair);
+    at = next;
   }
-  flush('');
-  return out;
+  count(end.length);
+  if (!changed) return text.slice(start, stop + end.length);
+  if (!rewritten) pieces.add(text.slice(copied, stop));
+  pieces.add(end);
+  return pieces.text();
 }
 
 // --- addresses ---

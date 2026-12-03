@@ -38,7 +38,7 @@ import { CODES, MAX_LINE_BYTES, errorAnswer, foldName, idKey, isId, misspelt, re
 import { openLocalSessions, readSessionSettings } from './local.mjs';
 import { LOCK_WAIT_MS, lockState } from './lock.mjs';
 import { CLIENT_LIMIT, OAUTH_PATH, OAUTH_TIMEOUT, WELL_KNOWN, openFrontDoor, readOAuthSettings } from './oauth.mjs';
-import { bearerChallenge, describeUpstream, isScope, openUpstreamOAuth, readUpstreamOAuthSettings, scrubbed, scrubbedEvents, unsafeSecret } from './upstream-oauth.mjs';
+import { bearerChallenge, breakEnd, dataFrom, dataLines, describeUpstream, isDataLine, isScope, joiner, lineEnd, openUpstreamOAuth, readUpstreamOAuthSettings, scrubbed, scrubbedEvents, unsafeSecret } from './upstream-oauth.mjs';
 
 /** The most a POST body may be, unless the settings say otherwise: 4 MiB, the MCP TypeScript SDK's own limit. */
 export const BODY_LIMIT = 4 * 1024 * 1024;
@@ -387,60 +387,137 @@ export async function httpStatusFromFiles(config, root, { now = Date.now } = {})
  * others}: "raw" the event's lines as they came, with their line endings
  * and the blank line that ended it; "data" the joined data lines, or null
  * where there were none; "others" the lines that are not data (event, id,
- * retry, comments). An event over "limit" characters is not read: "onTooLong"
- * is called once and the stream should be closed.
+ * retry, comments), worked out from "raw" when first asked for. The event
+ * is counted after each piece of the stream given to "feed": one over
+ * "limit" characters is not read, "onTooLong" is called once and the stream
+ * should be closed; so an event that ends in the piece that takes it over
+ * "limit" is still handed on, longer by at most that piece. The event not
+ * yet whole is held as its text, a few thousand pieces at a time, never a
+ * line at a time, so that an event of many short lines costs about what
+ * one text of its length does (X536).
  */
 export function sseReader({ onEvent, onTooLong, limit = ANSWER_LIMIT }) {
-  let buffer = '';
-  let lines = [];
-  let raw = '';
+  // The text of the event not yet whole, and its length; how much of it is the line not yet whole.
+  let held = joiner();
+  let heldLength = 0;
+  let lineHeld = 0;
+  // A CR at the very end of what came, which may be the first half of CRLF: kept back until more comes, or the stream ends.
+  let carry = '';
   let over = false;
   let first = true;
   return {
     /** How many characters are held of the event not yet whole. */
-    pending: () => raw.length + buffer.length,
+    pending: () => heldLength + carry.length,
     /** The stream has ended: a lone CR at the very end is a line ending after all, and the event it ends is handed on (X532). */
     end() {
-      if (!over && buffer.endsWith('\r')) this.feed('', true);
+      if (!over && carry !== '') this.feed('', true);
     },
     feed(text, last = false) {
       if (over) return;
-      buffer += text;
+      let buffer = carry + text;
+      carry = '';
       if (first) {
         first = false;
         if (buffer.startsWith('﻿')) buffer = buffer.slice(1);
       }
+      // Where the part of the event not yet held begins, and where the line being read begins.
+      let from = 0;
+      let at = 0;
       for (;;) {
-        const m = /\r\n|\r|\n/.exec(buffer);
-        if (!m) break;
+        const i = lineEnd(buffer, at);
+        if (i === buffer.length) break;
         // A lone CR at the very end may be the first half of CRLF: wait for more, unless the stream has ended.
-        if (!last && m[0] === '\r' && m.index === buffer.length - 1) break;
-        const line = buffer.slice(0, m.index);
-        buffer = buffer.slice(m.index + m[0].length);
-        if (line === '') {
-          if (lines.length) {
-            const data = lines.filter((l) => l.startsWith('data:') || l === 'data').map((l) => (l.startsWith('data: ') ? l.slice(6) : l.slice(5)));
-            onEvent({ raw: raw + m[0], data: data.length ? data.join('\n') : null, others: lines.filter((l) => !(l.startsWith('data:') || l === 'data')) });
-          }
-          lines = [];
-          raw = '';
-          continue;
+        if (!last && i === buffer.length - 1 && buffer.charCodeAt(i) === 13) {
+          carry = '\r';
+          break;
         }
-        lines.push(line);
-        raw += line + m[0];
+        const next = breakEnd(buffer, i);
+        // A blank line ends the event, if it has a line.
+        if (i === at && lineHeld === 0) {
+          if (heldLength + (at - from) > 0) {
+            const raw = held.text() + buffer.slice(from, next);
+            held = joiner();
+            heldLength = 0;
+            onEvent(sseEventOf(raw));
+          }
+          from = next;
+        }
+        lineHeld = 0;
+        at = next;
       }
-      if (raw.length + buffer.length > limit) {
+      const kept = buffer.length - carry.length;
+      if (kept > from) {
+        held.add(buffer.slice(from, kept));
+        heldLength += kept - from;
+      }
+      lineHeld += kept - at;
+      if (heldLength + carry.length > limit) {
         over = true;
-        onTooLong(raw.length + buffer.length);
+        onTooLong(heldLength + carry.length);
       }
     },
   };
 }
 
+/** An event as sseReader hands it on, from its text: {raw, data, others}, "others" worked out when first asked for. */
+function sseEventOf(raw) {
+  const data = joiner('\n');
+  let lines = 0;
+  for (let at = 0; at < raw.length; ) {
+    const i = lineEnd(raw, at);
+    if (isDataLine(raw, at, i)) {
+      lines += 1;
+      data.add(raw.slice(dataFrom(raw, at), i));
+    }
+    at = breakEnd(raw, i);
+  }
+  let others = null;
+  return {
+    raw,
+    data: lines ? data.text() : null,
+    get others() {
+      if (others === null) {
+        others = [];
+        for (let at = 0; at < raw.length; ) {
+          const i = lineEnd(raw, at);
+          if (i > at && !isDataLine(raw, at, i)) others.push(raw.slice(at, i));
+          at = breakEnd(raw, i);
+        }
+      }
+      return others;
+    },
+  };
+}
+
+/** The lines of an event's text that are not data, each ended with a line feed: what sseEvent writes before the data (X524). */
+function headOf(raw) {
+  const head = joiner();
+  for (let at = 0; at < raw.length; ) {
+    const i = lineEnd(raw, at);
+    if (i > at && !isDataLine(raw, at, i)) head.add(`${raw.slice(at, i)}\n`);
+    at = breakEnd(raw, i);
+  }
+  return head.text();
+}
+
+/** The id an event's text gives, from its last "id" line, if any. */
+function eventIdOf(raw) {
+  let id;
+  for (let at = 0; at < raw.length; ) {
+    const i = lineEnd(raw, at);
+    if (raw.startsWith('id:', at)) id = raw.slice(at + (raw.startsWith('id: ', at) ? 4 : 3), i);
+    at = breakEnd(raw, i);
+  }
+  return id;
+}
+
 /** One event as text: the lines that are not data as they were, then one data line for each line of the data, then the blank line (X524). */
 export function sseEvent(others, data) {
-  return `${others.map((l) => `${l}\n`).join('')}${String(data).split(/\r\n|\r|\n/).map((l) => `data: ${l}\n`).join('')}\n`;
+  return eventWith(others.map((l) => `${l}\n`).join(''), data);
 }
+
+/** One event as text from "head", its lines that are not data each ended with a line feed, and its data (X524). */
+const eventWith = (head, data) => `${head}${dataLines(String(data))}\n`;
 
 // --- the executor ---
 
@@ -840,12 +917,6 @@ export async function openHttpExecutor(config, more = {}) {
     return { text: JSON.stringify({ ...exact, id: clientId, result: { ...exact.result, tasks } }), hidden: exact.result.tasks.length - tasks.length };
   };
 
-  /** The id an event gives (its last "id:" line), or undefined. */
-  const eventIdOf = (others) => {
-    let id;
-    for (const line of others) if (line.startsWith('id:')) id = line.slice(line.startsWith('id: ') ? 4 : 3);
-    return id;
-  };
   /** An event's id given to this agent: a Last-Event-ID that names it may go on. */
   const gaveEvent = (agent, id) => {
     if (id === undefined || id === '' || id.length > 512) return;
@@ -1056,7 +1127,7 @@ export async function openHttpExecutor(config, more = {}) {
       settledOutcome = true;
       onOutcome(o);
     };
-    /** End the agent's side with an error of the executor's own: a JSON-RPC error for a request; for a call the outcome speaks. */
+    /** End the agent's side with an error of the executor's own: a JSON-RPC error for a request; for a call the outcome speaks. Once a stream other than a call's has begun, it simply ends, with no error (X521). */
     const fail = (status, text) => {
       finish();
       if (kind === 'call') return outcome({ kind: 'error', text, code: CODES.noAnswer });
@@ -1169,7 +1240,7 @@ export async function openHttpExecutor(config, more = {}) {
           if (!res.headersSent && !res.destroyed) res.writeHead(status, { ...returned, 'content-type': 'text/event-stream', 'cache-control': 'no-store' });
           res.flushHeaders?.();
           const decoder = new TextDecoder('utf-8');
-          // An event to the agent, scrubbed; where the scrub cannot be done, nothing of it goes, and the exchange ends with the executor's own error (X521).
+          // An event to the agent, scrubbed; where the scrub cannot be done, nothing of it goes, and the stream ends there: with the executor's own error for a tool call, with none for any other request (X521).
           const toAgentScrubbed = (text) => {
             let clean;
             try {
@@ -1185,12 +1256,12 @@ export async function openHttpExecutor(config, more = {}) {
             onTooLong: (length) => {
               agent.log({ event: 'upstream-event-dropped', code: 'too-long', length });
               req.destroy();
-              fail_(502, `The upstream sent an event longer than ${ANSWER_LIMIT} bytes, which the executor does not read.`);
+              fail_(502, `The upstream sent an event longer than ${ANSWER_LIMIT} characters, which the executor does not read.`);
             },
             onEvent: (event) => {
               if (finished) return;
               if (event.data === null) {
-                gaveEvent(agent, eventIdOf(event.others));
+                gaveEvent(agent, eventIdOf(event.raw));
                 return toAgentScrubbed(event.raw);
               }
               const read = readMessage(Buffer.from(event.data), { strictNumbers: false });
@@ -1200,14 +1271,14 @@ export async function openHttpExecutor(config, more = {}) {
                 agent.log({ event: 'event-dropped', code: 'another-agents-task' });
                 return;
               }
-              gaveEvent(agent, eventIdOf(event.others));
+              gaveEvent(agent, eventIdOf(event.raw));
               const foundId = read.refused ? topLevelId(event.data)?.value : m?.id;
               if (serverId !== undefined && (read.kind === 'response' || (read.refused && foundId !== undefined))) {
                 if (foundId === serverId) {
                   if (kind === 'call') {
                     finish();
                     req.destroy();
-                    ctx.finalEvent = event.others;
+                    ctx.finalEvent = headOf(event.raw);
                     if (read.refused) outcome({ kind: 'unreadable', text: event.data, errorText: null });
                     else if (Object.hasOwn(m, 'result')) outcome({ kind: 'answer', text: read.text, result: m.result, unsafe: unsafeInteger(read.text) !== null });
                     else outcome({ kind: 'server-error', text: read.text, errorText: `The tool server answered with an error: ${JSON.stringify(m.error)}` });
@@ -1219,9 +1290,9 @@ export async function openHttpExecutor(config, more = {}) {
                   // A list that is to be filtered and cannot be read is not handed on: the agent is answered with an error under its id (X250). The upstream's own error goes on as it is.
                   if (list && !filtered && !(m && Object.hasOwn(m, 'error')) && !passes(read, m)) {
                     agent.log({ event: list.notRead });
-                    return toAgentScrubbed(sseEvent(event.others, list.answer()));
+                    return toAgentScrubbed(eventWith(headOf(event.raw), list.answer()));
                   }
-                  return toAgentScrubbed(sseEvent(event.others, filtered ? filtered.text : (spliceId(event.data, clientId) ?? event.data)));
+                  return toAgentScrubbed(eventWith(headOf(event.raw), filtered ? filtered.text : (spliceId(event.data, clientId) ?? event.data)));
                 }
                 if (kind === 'call') agent.log({ event: 'upstream-other-id', id: typeof foundId === 'string' ? foundId.slice(0, 80) : foundId });
               }
@@ -1931,7 +2002,7 @@ export async function openHttpExecutor(config, more = {}) {
               if (res.writableEnded || res.destroyed) return;
               let clean;
               try {
-                clean = scrubEvents(sseEvent(ctx.finalEvent ?? [], text));
+                clean = scrubEvents(eventWith(ctx.finalEvent ?? '', text));
               } catch {
                 clean = sseEvent([], unscrubbed());
               }

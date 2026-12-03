@@ -9,6 +9,7 @@
 
 import './local-library.mjs'; // first: "provared" is this repository's own library
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
@@ -273,6 +274,55 @@ test('X535: an event is counted whole, every line as it will go: the lines that 
       assert.equal(out.length, SCRUB_LIMIT - short + 2000 + M.length - token.length);
     } else assert.throws(() => scrubbedEvents(event, [token], M), TOO_LONG);
   }
+});
+
+test('X535: an event\'s count at its edge: exactly 16 Mi characters as it will go goes, one more does not; the blank line and the data lines that go as they came are counted', () => {
+  const token = '/ABCDEFGHIJKLMNOPQRS';
+  const M = CREDENTIAL_REMOVED;
+  // Written again (the token in the data): the comment's CRLF becomes a line feed, the data is one "data: " line, then the blank line.
+  const again = (k) => `: ${'c'.repeat(k)}\r\ndata: ${token}\n\n`;
+  const k1 = SCRUB_LIMIT - M.length - 11;
+  const out1 = scrubbedEvents(again(k1), [token], M);
+  assert.equal(out1, `: ${'c'.repeat(k1)}\ndata: ${M}\n\n`);
+  assert.equal(out1.length, SCRUB_LIMIT);
+  assert.throws(() => scrubbedEvents(again(k1 + 1), [token], M), TOO_LONG);
+  // Not written again (the token in a comment): the data lines, before and after it, go as they came, and count.
+  const kept = (k) => `data: a\n: ${token}\ndata: ${'d'.repeat(k)}\n\n`;
+  const k2 = SCRUB_LIMIT - M.length - 19;
+  const out2 = scrubbedEvents(kept(k2), [token], M);
+  assert.equal(out2, `data: a\n: ${M}\ndata: ${'d'.repeat(k2)}\n\n`);
+  assert.equal(out2.length, SCRUB_LIMIT);
+  assert.throws(() => scrubbedEvents(kept(k2 + 1), [token], M), TOO_LONG);
+});
+
+test('X536: an event of millions of short lines costs about what one text of its length does, in the reader and in the scrub', () => {
+  // In a process of its own, so that its peak is the cases' own: 8,388,598 comment lines of no length and a notification (16 Mi characters less one), read and scrubbed; then 3,355,000 lines "data" alone and the token, which the scrub refuses (each "data" would go as seven characters).
+  const here = (name) => JSON.stringify(new URL(name, import.meta.url).href);
+  const script = `
+    const { sseReader } = await import(${here('../http.mjs')});
+    const { scrubbedEvents } = await import(${here('../upstream-oauth.mjs')});
+    const token = '/ABCDEFGHIJKLMNOPQRS';
+    const text = ':\\n'.repeat(8388598) + 'data: {"ok":true}\\n\\n';
+    const events = [];
+    const reader = sseReader({ onEvent: (e) => events.push(e.raw === text && e.data), onTooLong: () => events.push('too long') });
+    for (let i = 0; i < text.length; i += 65536) reader.feed(text.slice(i, i + 65536));
+    const same = scrubbedEvents(text, [token], '[R]') === text;
+    let refused = false;
+    try {
+      scrubbedEvents('data\\n'.repeat(3355000) + 'data: ' + token + '\\n\\n', [token], '[R]');
+    } catch (e) {
+      refused = /longer than the most an answer may be/.test(e.message);
+    }
+    console.log(JSON.stringify({ events, same, refused, peakMiB: Math.round(process.resourceUsage().maxRSS / 1024) }));
+  `;
+  const r = spawnSync(process.execPath, ['--import', new URL('./local-library.mjs', import.meta.url).href, '--input-type=module', '-e', script], { encoding: 'utf8', windowsHide: true, timeout: 120000 });
+  assert.equal(r.status, 0, r.stderr);
+  const got = JSON.parse(r.stdout);
+  assert.deepEqual(got.events, ['{"ok":true}']);
+  assert.equal(got.same, true, 'an event with nothing to take out goes as it came');
+  assert.equal(got.refused, true);
+  // Measured on Windows: this process at a peak of 184 MiB; the same with the reader and the scrub as they were before X536, 2,585 MiB.
+  assert.ok(got.peakMiB < 400, `peak ${got.peakMiB} MiB`);
 });
 
 test('X535: through an OAuth connection, a body and an event of a stream that would pass 16 MiB once scrubbed are the executor\'s own error, with nothing of the token', async () => {
