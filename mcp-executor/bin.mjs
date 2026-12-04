@@ -55,6 +55,14 @@
 //                                                          passkey, once, within 15 minutes; refused where an
 //                                                          owner exists, unless --reset, which also ends every
 //                                                          connection (DESIGN.md, section 14.1)
+//   provared-mcp-executor upstream --discover (--config <settings> | --url <address> [--issuer <issuer>])
+//                                                          find the upstream's authorisation server and say
+//                                                          what the executor would do; nothing registered
+//   provared-mcp-executor upstream --forget [<agent>] --config <settings>
+//                                                          on a stopped executor: take an agent's tokens of
+//                                                          the upstream, or every agent's, out of the file
+//   provared-mcp-executor upstream --new-key <file>       a new key for the tokens file, in a new file
+//                                                          (DESIGN.md, section 15)
 //
 // Over HTTP, "seal", "acknowledge" and "status" ask the running executor,
 // with the administrator's secret from the environment
@@ -130,6 +138,9 @@ const USAGE = `provared-mcp-executor ${VERSION}: an executor for MCP tool server
   provared-mcp-executor acknowledge --config <settings> [--agent <name>] [--set-aside <call,…>] [--offline | --public-keys <file>]
   provared-mcp-executor status  --config <settings> [--offline | --public-keys <file>]
   provared-mcp-executor owner   --config <settings> [--reset]
+  provared-mcp-executor upstream --discover (--config <settings> | --url <address> [--issuer <issuer>])
+  provared-mcp-executor upstream --forget [<agent>] --config <settings>
+  provared-mcp-executor upstream --new-key <file>
   provared-mcp-executor --version
 
 Over HTTP, "seal", "acknowledge" and "status" ask the running executor, with the administrator's secret in
@@ -147,6 +158,13 @@ first, as a start does.
 "owner" is for settings with "oauth", and works on the files of an executor that is not running: it prints a
 link that sets up the owner's passkey, once, within 15 minutes. Where an owner exists it is refused, unless
 --reset, which removes the owner and ends every connection, with its tokens.
+
+"upstream" is for settings with "upstream.oauth", on a stopped executor. --discover finds the upstream's
+authorisation server and prints what it found and what the executor would do; it registers nothing and opens
+no browser. --forget takes one agent's tokens, or every agent's, out of the tokens file, keeping the
+registrations; with no key, or one that does not open the file, it takes the file away whole where no agent
+is named, and does nothing where one is. --new-key
+writes a new key for the tokens file to a new file.
 
 Exit codes: 0 done, or all is well; 1 not done, or something to look at (status: a book that fails its check,
 a call waiting, an agent stopped; compare: a disagreement; acknowledge: a call still waits; http, at its stop:
@@ -473,7 +491,9 @@ async function main(args) {
     const executor = await openHttpExecutor(config, { root });
     await executor.listen();
     const stop = async () => {
-      const { endsNotWritten } = await executor.close();
+      const { endsNotWritten, tokensNotWritten } = await executor.close();
+      // Tokens renewed while the executor ran that the tokens file does not hold: the provider may have spent the refresh token the file still holds, so the next start may find that agent not connected (DESIGN.md, X478).
+      if (tokensNotWritten === true) await new Promise((done) => process.stderr.write('provared-mcp-executor: tokens of the upstream renewed while the executor ran could not be written to the tokens file (upstream.oauth.tokens), even at this stop. The file holds the ones before, which the provider may no longer take: an agent may need to be connected again.\n', done));
       // A connection ended while the executor ran, and the state file could not be written since, even now: the file still holds it, so the next start would bring it back. That must not pass unseen (DESIGN.md, X210).
       if (endsNotWritten.length > 0) {
         const one = endsNotWritten.length === 1;
@@ -486,7 +506,7 @@ async function main(args) {
         );
         return;
       }
-      process.exit(0);
+      process.exit(tokensNotWritten === true ? 1 : 0);
     };
     process.on('SIGINT', stop);
     process.on('SIGTERM', stop);
@@ -730,7 +750,99 @@ async function main(args) {
     process.stdout.write(`Start the executor, then open this link in the browser you will approve connections in. It works once, until ${new Date(made.expires).toISOString()}, and is not shown again:\n  ${made.link}\nThen add the executor in your client, in the same browser: its page makes the owner's passkey and approves that connection in one prompt. Or make the passkey on the link's own page.\n`);
     return 0;
   }
+  if (command === 'upstream') return upstreamCommand(args);
   throw new Error(`Unknown command "${command}".\n\n${USAGE}`);
+}
+
+/** "upstream": OAuth towards the upstream, on a stopped executor (DESIGN.md, X477, X483). */
+async function upstreamCommand(args) {
+  const { describeFound, discoverUpstream, forgetUpstream, printable, readTokensFile, readTokensKey, registrationWay, scopeToAsk, writeNewKey, CALLBACK_PATH, CLIENT_PATH } = await import('./upstream-oauth.mjs');
+  const ways = ['--discover', '--forget', '--new-key'].filter((a) => args.includes(a));
+  if (ways.length !== 1) throw new Error('upstream takes one of --discover, --forget [<agent>] and --new-key <file>. Nothing was done.');
+  if (ways[0] === '--new-key') {
+    onlyOptions('upstream', args, [], ['--new-key']);
+    const path = resolve(option(args, '--new-key'));
+    writeNewKey(path);
+    process.stdout.write(`Wrote a new key to ${path}, readable by its owner alone. Name it in the settings as upstream.oauth.key: {"file": "${path.replace(/\\/g, '\\\\')}"}. Keep it apart from the data folder, so that a copy of that folder carries no usable token.\n`);
+    return 0;
+  }
+  if (ways[0] === '--discover') {
+    onlyOptions('upstream', args, ['--discover'], ['--config', '--url', '--issuer']);
+    let url = option(args, '--url');
+    let issuer = option(args, '--issuer') ?? null;
+    let settings = null;
+    if (url === undefined) {
+      const { config, root } = readConfig(args);
+      if (!isHttp(config) || config.upstream?.oauth === undefined) throw new Error('upstream --discover --config is for an HTTP executor whose settings name "upstream.oauth"; or give --url <the upstream\'s address> in place of --config. Nothing was done.');
+      const read = readHttpSettings(config, root);
+      if (read.problems.length) throw new Error(`The settings have problems:\n- ${read.problems.join('\n- ')}`);
+      settings = read.settings;
+      url = settings.upstream.url;
+      if (issuer === null) issuer = settings.upstream.oauth.issuer;
+    } else if (option(args, '--config') !== undefined) throw new Error('upstream --discover takes --config or --url, not both. Nothing was done.');
+    let parsed;
+    try {
+      parsed = new URL(url);
+    } catch {
+      throw new Error('--url must be the address of the upstream MCP endpoint. Nothing was done.');
+    }
+    // A local address is fetched over plain HTTP only where the executor's own issuer is one (X476); with --url, where the upstream's address is one.
+    const local = settings ? settings.oauth.issuer.startsWith('http:') : parsed.protocol === 'http:' && ['127.0.0.1', 'localhost'].includes(parsed.hostname);
+    const found = await discoverUpstream({ url, issuer, local });
+    // What the upstream and its provider sent reaches the terminal with no control character of theirs (X517).
+    process.stdout.write(`What the executor finds for ${printable(url)} (requests with no credential; nothing is registered and no browser is opened):\n${found.steps.map((s, i) => `  ${i + 1}. ${printable(s)}\n`).join('')}`);
+    if (found.problem) {
+      process.stdout.write(`Refused: ${printable(found.problem)}\n`);
+      return 1;
+    }
+    const s = found.server;
+    const base = settings ? settings.oauth.issuer : '<the executor\'s issuer>';
+    let kept = null;
+    if (settings) {
+      try {
+        kept = readTokensFile(settings.upstream.oauth.tokens, readTokensKey(settings.upstream.oauth.key)).clients.findLast((c) => c.issuer === found.issuer) ?? null;
+      } catch {
+        kept = null;
+      }
+    }
+    const way = registrationWay(settings?.upstream.oauth.client ?? null, s);
+    const registration = {
+      settings: `by hand: the client upstream.oauth.client names (${settings?.upstream.oauth.client?.id ?? ''}, ${settings?.upstream.oauth.client?.auth ?? ''})`,
+      document: `a Client ID Metadata Document, served at ${base}${CLIENT_PATH}`,
+      registered: kept ? `dynamic registration, kept from before (client ${kept.id})` : `dynamic registration (RFC 7591) at ${s.registration_endpoint}, at the first connection`,
+    }[way] ?? `none offered: register the client by hand at the provider, with the redirect address ${base}${CALLBACK_PATH}, and name it in upstream.oauth.client`;
+    const scopes = settings
+      ? [...settings.agents].map(([name, paths]) => `  scope asked for, agent ${name}: ${scopeToAsk({ agentScope: paths.upstreamScope ?? null, settingsScope: settings.upstream.oauth.scope, found }) ?? 'none'}\n`).join('')
+      : `  scope asked for: ${scopeToAsk({ found }) ?? 'none'}\n`;
+    process.stdout.write(`${describeFound(found)}  registration: ${printable(registration)}\n${scopes}`);
+    return way === null ? 1 : 0;
+  }
+  const at = args.indexOf('--forget');
+  const agent = args[at + 1] !== undefined && !args[at + 1].startsWith('--') ? args[at + 1] : null;
+  const rest = agent === null ? args : args.filter((a, i) => i !== at + 1);
+  onlyOptions('upstream', rest, ['--forget'], ['--config']);
+  const { config, root } = readConfig(rest);
+  if (!isHttp(config) || config.upstream?.oauth === undefined) throw new Error('upstream --forget is for an HTTP executor whose settings name "upstream.oauth". Nothing was done.');
+  const { settings, problems } = readHttpSettings(config, root);
+  if (problems.length) throw new Error(`The settings have problems:\n- ${problems.join('\n- ')}`);
+  if (agent !== null && !settings.agents.has(agent)) throw new Error(`The settings name no agent "${agent}" (they name ${[...settings.agents.keys()].join(', ')}). Nothing was done.`);
+  process.stderr.write(`provared-mcp-executor: ${OFFLINE_NOTICE}\n`);
+  // The state file's lock is the executor's: so the tokens file has one writer (lock.mjs, X285).
+  const lock = await lockState(settings.oauth.state);
+  let done;
+  try {
+    done = forgetUpstream(settings, agent);
+  } catch (e) {
+    // With an agent named, a file that cannot be opened is left as it is (X516).
+    process.stderr.write(`provared-mcp-executor: ${e.message}\n`);
+    return 1;
+  } finally {
+    await lock.release();
+  }
+  if (done.whole) process.stdout.write('The tokens file could not be opened with the key, or there is no key, so it was taken away whole: every agent\'s tokens and every registration. Each agent is to be connected again.\n');
+  else if (done.agents.length === 0) process.stdout.write(`${agent === null ? 'No agent' : `Agent ${agent}`} had tokens in the file; nothing was changed.\n`);
+  else process.stdout.write(`The tokens of ${done.agents.map((n) => `"${n}"`).join(', ')} were taken out of the file; the registrations were kept. Withdraw the connection at the provider too: the executor does not tell the provider.\n`);
+  return 0;
 }
 
 if (libraryProblem !== null) {

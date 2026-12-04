@@ -38,6 +38,7 @@ import { CODES, MAX_LINE_BYTES, errorAnswer, foldName, idKey, isId, misspelt, re
 import { openLocalSessions, readSessionSettings } from './local.mjs';
 import { LOCK_WAIT_MS, lockState } from './lock.mjs';
 import { CLIENT_LIMIT, OAUTH_PATH, OAUTH_TIMEOUT, WELL_KNOWN, openFrontDoor, readOAuthSettings } from './oauth.mjs';
+import { bearerChallenge, breakEnd, dataFrom, dataLines, describeUpstream, isDataLine, isScope, joiner, lineEnd, openUpstreamOAuth, readUpstreamOAuthSettings, scrubbed, scrubbedEvents, unsafeSecret } from './upstream-oauth.mjs';
 
 /** The most a POST body may be, unless the settings say otherwise: 4 MiB, the MCP TypeScript SDK's own limit. */
 export const BODY_LIMIT = 4 * 1024 * 1024;
@@ -67,6 +68,10 @@ export const HEADER_MISMATCH = -32020;
 export const MAX_ANNOTATED_TOOLS = 1000;
 /** What stands in place of the upstream's credential wherever it would have reached an agent. */
 export const CREDENTIAL_REMOVED = '[a credential was removed by the Provared executor]';
+/** The executor's own error where the scrub could not be done: nothing of the text it was given is handed on (X521). */
+export const UNSCRUBBED = 'The executor could not search what the upstream sent for the upstream\'s credential, so none of it is handed on.';
+/** Said after UNSCRUBBED, or after any error of the executor's own, once the message has been sent to the upstream. */
+const SENT_NOT_KNOWN = 'The message had been sent to the upstream, so its outcome is not known.';
 /** The executor's own addresses, for the administrator, are this path and those under it: GET /provared/status, POST /provared/seal and POST /provared/acknowledge (the gateway's). */
 export const ADMIN_PATH = '/provared';
 /** The most a body sent to one of the executor's own addresses may be: 64 KiB. */
@@ -211,10 +216,12 @@ export function readHttpSettings(config, root, { keysOnly = false } = {}) {
     }
     if (up.credential === undefined) {
       s.upstream.credential = null;
-      warnings.push('upstream.credential: none is named, so the upstream is called with no credential of the executor\'s. The agents\' own are still removed.');
+      if (up.oauth === undefined) warnings.push('upstream.credential: none is named, so the upstream is called with no credential of the executor\'s. The agents\' own are still removed.');
     } else if (!isObject(up.credential) || typeof up.credential.file !== 'string' || up.credential.file === '' || Object.keys(up.credential).some((k) => k !== 'file')) at('upstream.credential', 'must be {"file": <path>}: the file that holds the upstream\'s bearer token, readable by the executor alone.');
     else s.upstream.credential = { file: pathFrom(root, up.credential.file) };
-    for (const k of Object.keys(up)) if (!['url', 'credential'].includes(k)) warnings.push(`upstream.${k}: not a setting; set aside.`);
+    // OAuth towards the upstream, a connection for each agent (upstream-oauth.mjs; DESIGN.md, section 15).
+    readUpstreamOAuthSettings(up, s, root, at, warnings, pathFrom);
+    for (const k of Object.keys(up)) if (!['url', 'credential', 'oauth'].includes(k)) warnings.push(`upstream.${k}: not a setting; set aside.`);
     // Tasks: every agent reaches the upstream as one caller, so they are refused unless the settings allow them, and then each is kept to the agent whose call made it.
     s.allowTasks = config.allowTasks ?? false;
     if (typeof s.allowTasks !== 'boolean') at('allowTasks', 'must be true or false: whether agents may use tasks of the upstream (a call that asks for a task; tasks/get, tasks/result, tasks/cancel and tasks/list), each task kept to the agent whose call made it. Default false: refused.');
@@ -258,7 +265,13 @@ export function readHttpSettings(config, root, { keysOnly = false } = {}) {
         if (seen.has(key)) at(`${prefix}.${k}`, `is also agents.${seen.get(key)}.${k}: each agent has its own.`);
         else seen.set(key, name);
       }
-      for (const k of Object.keys(a)) if (!['secretHash', 'oauth', 'slip', 'book', 'keys', 'issuerKeys', 'copy', 'copyKey'].includes(k)) warnings.push(`${prefix}.${k}: not a setting; set aside.`);
+      // The scope of this agent's own connection to the upstream, in place of upstream.oauth.scope (X469, X474).
+      if (a.upstreamScope !== undefined) {
+        if (!s.upstream?.oauth) warnings.push(`${prefix}.upstreamScope: a setting only with upstream.oauth; set aside.`);
+        else if (!isScope(a.upstreamScope)) at(`${prefix}.upstreamScope`, 'must be the scope to ask for this agent\'s connection to the upstream: names separated by single spaces.');
+        else paths.upstreamScope = a.upstreamScope;
+      }
+      for (const k of Object.keys(a)) if (!['secretHash', 'oauth', 'slip', 'book', 'keys', 'issuerKeys', 'copy', 'copyKey', 'upstreamScope'].includes(k)) warnings.push(`${prefix}.${k}: not a setting; set aside.`);
       s.agents.set(name, paths);
     }
     // Tasks only for one agent: the ownership kept by the executor is not relied on to keep several agents apart.
@@ -302,7 +315,10 @@ function readUpstreamCredential(settings) {
   if (!settings.upstream?.credential) return null;
   const token = readCredentialFile(settings.upstream.credential.file, 'upstream.credential');
   if (token === '' || /[^\x21-\x7e]/.test(token)) throw new Error('upstream.credential: the file holds no token, or one with a space, a line break or a character that cannot be sent in a header.');
-  return { token, header: `Bearer ${token}` };
+  // Until 0.5.3 a short token was warned of; now one the scrub could not take out reliably stops the start (X526).
+  const why = unsafeSecret(token);
+  if (why) throw new Error(`upstream.credential: the token ${why}, which the executor does not take, since it could not take it out reliably of what goes to an agent. Use a token of 16 characters or more with no quote mark or backslash (X526).`);
+  return { token, header: `Bearer ${token}`, secrets: [token] };
 }
 
 /**
@@ -337,6 +353,8 @@ export async function checkHttpConfig(config, root) {
     const shared = await prepareShared(settings);
     warnings.push(...shared.warnings);
     readUpstreamCredential(settings);
+    // OAuth towards the upstream: the key and the tokens file are opened, and each agent's connection is described (X483). Nothing is sent anywhere.
+    const upstreamOAuth = settings.upstream?.oauth ? describeUpstream(settings) : null;
     const agents = {};
     for (const [name, paths] of settings.agents) {
       const p = await prepareAgent(paths, settings, shared, { readOnly: true });
@@ -345,7 +363,7 @@ export async function checkHttpConfig(config, root) {
     }
     if (!shared.sealer) warnings.push(NO_RECORDER_WARNING);
     if (!settings.admin) warnings.push('admin: no administrator\'s secret is named, so GET /provared/status, POST /provared/seal and POST /provared/acknowledge answer nothing; "seal", "acknowledge" and "status" then work only with --offline, on a stopped executor.');
-    return { problems: [], warnings, tools, ...(program ?? { upstream: settings.upstream.url, credential: settings.upstream.credential !== null }), listen: settings.listen, path: settings.path, agents, recorder: describeRecorder(settings, shared.sealer), admin: settings.admin !== null };
+    return { problems: [], warnings, tools, ...(program ?? { upstream: settings.upstream.url, credential: settings.upstream.credential !== null }), ...(upstreamOAuth ? { upstreamOAuth } : {}), listen: settings.listen, path: settings.path, agents, recorder: describeRecorder(settings, shared.sealer), admin: settings.admin !== null };
   } catch (e) {
     return { problems: [e.message], warnings, tools };
   }
@@ -369,56 +387,148 @@ export async function httpStatusFromFiles(config, root, { now = Date.now } = {})
  * others}: "raw" the event's lines as they came, with their line endings
  * and the blank line that ended it; "data" the joined data lines, or null
  * where there were none; "others" the lines that are not data (event, id,
- * retry, comments). An event over "limit" characters is not read: "onTooLong"
- * is called once and the stream should be closed.
+ * retry, comments), worked out from "raw" when first asked for. The event
+ * is counted after each piece of the stream given to "feed": one over
+ * "limit" characters is not read, "onTooLong" is called once and the stream
+ * should be closed; so an event that ends in the piece that takes it over
+ * "limit" is still handed on, longer by at most that piece. The event not
+ * yet whole is held as its text, a few thousand pieces at a time, never a
+ * line at a time, so that an event of many short lines costs about what
+ * one text of its length does (X536).
  */
 export function sseReader({ onEvent, onTooLong, limit = ANSWER_LIMIT }) {
-  let buffer = '';
-  let lines = [];
-  let raw = '';
+  // The text of the event not yet whole, and its length; how much of it is the line not yet whole.
+  let held = joiner();
+  let heldLength = 0;
+  let lineHeld = 0;
+  // A CR at the very end of what came, which may be the first half of CRLF: kept back until more comes, or the stream ends.
+  let carry = '';
   let over = false;
   let first = true;
   return {
     /** How many characters are held of the event not yet whole. */
-    pending: () => raw.length + buffer.length,
-    feed(text) {
+    pending: () => heldLength + carry.length,
+    /** The stream has ended: a lone CR at the very end is a line ending after all, and the event it ends is handed on (X532). */
+    end() {
+      if (!over && carry !== '') this.feed('', true);
+    },
+    feed(text, last = false) {
       if (over) return;
-      buffer += text;
+      let buffer = carry + text;
+      carry = '';
       if (first) {
         first = false;
         if (buffer.startsWith('﻿')) buffer = buffer.slice(1);
       }
+      // Where the part of the event not yet held begins, and where the line being read begins.
+      let from = 0;
+      let at = 0;
       for (;;) {
-        const m = /\r\n|\r|\n/.exec(buffer);
-        if (!m) break;
-        // A lone CR at the very end may be the first half of CRLF: wait for more.
-        if (m[0] === '\r' && m.index === buffer.length - 1) break;
-        const line = buffer.slice(0, m.index);
-        buffer = buffer.slice(m.index + m[0].length);
-        if (line === '') {
-          if (lines.length) {
-            const data = lines.filter((l) => l.startsWith('data:') || l === 'data').map((l) => (l.startsWith('data: ') ? l.slice(6) : l.slice(5)));
-            onEvent({ raw: raw + m[0], data: data.length ? data.join('\n') : null, others: lines.filter((l) => !(l.startsWith('data:') || l === 'data')) });
-          }
-          lines = [];
-          raw = '';
-          continue;
+        const i = lineEnd(buffer, at);
+        if (i === buffer.length) break;
+        // A lone CR at the very end may be the first half of CRLF: wait for more, unless the stream has ended.
+        if (!last && i === buffer.length - 1 && buffer.charCodeAt(i) === 13) {
+          carry = '\r';
+          break;
         }
-        lines.push(line);
-        raw += line + m[0];
+        const next = breakEnd(buffer, i);
+        // A blank line ends the event, if it has a line.
+        if (i === at && lineHeld === 0) {
+          if (heldLength + (at - from) > 0) {
+            const raw = held.text() + buffer.slice(from, next);
+            held = joiner();
+            heldLength = 0;
+            onEvent(sseEventOf(raw));
+          }
+          from = next;
+        }
+        lineHeld = 0;
+        at = next;
       }
-      if (raw.length + buffer.length > limit) {
+      const kept = buffer.length - carry.length;
+      if (kept > from) {
+        held.add(buffer.slice(from, kept));
+        heldLength += kept - from;
+      }
+      lineHeld += kept - at;
+      if (heldLength + carry.length > limit) {
         over = true;
-        onTooLong(raw.length + buffer.length);
+        onTooLong(heldLength + carry.length);
       }
     },
   };
 }
 
-/** One event as text: the lines that are not data as they were, then one data line, then the blank line. */
-export function sseEvent(others, data) {
-  return `${others.map((l) => `${l}\n`).join('')}data: ${data}\n\n`;
+/** An event as sseReader hands it on, from its text: {raw, data, others}, "others" worked out when first asked for. */
+function sseEventOf(raw) {
+  const data = joiner('\n');
+  let lines = 0;
+  for (let at = 0; at < raw.length; ) {
+    const i = lineEnd(raw, at);
+    if (isDataLine(raw, at, i)) {
+      lines += 1;
+      data.add(raw.slice(dataFrom(raw, at), i));
+    }
+    at = breakEnd(raw, i);
+  }
+  let others = null;
+  return {
+    raw,
+    data: lines ? data.text() : null,
+    get others() {
+      if (others === null) {
+        others = [];
+        for (let at = 0; at < raw.length; ) {
+          const i = lineEnd(raw, at);
+          if (i > at && !isDataLine(raw, at, i)) others.push(raw.slice(at, i));
+          at = breakEnd(raw, i);
+        }
+      }
+      return others;
+    },
+  };
 }
+
+/** The lines of an event's text that are not data, each ended with a line feed: what sseEvent writes before the data (X524). */
+function headOf(raw) {
+  const head = joiner();
+  for (let at = 0; at < raw.length; ) {
+    const i = lineEnd(raw, at);
+    if (i > at && !isDataLine(raw, at, i)) head.add(`${raw.slice(at, i)}\n`);
+    at = breakEnd(raw, i);
+  }
+  return head.text();
+}
+
+/** The id an event's text gives, from its last "id" line, if any. */
+function eventIdOf(raw) {
+  let id;
+  for (let at = 0; at < raw.length; ) {
+    const i = lineEnd(raw, at);
+    if (raw.startsWith('id:', at)) id = raw.slice(at + (raw.startsWith('id: ', at) ? 4 : 3), i);
+    at = breakEnd(raw, i);
+  }
+  return id;
+}
+
+/**
+ * A copy of a text that shares no memory with the text it was cut from, for
+ * what is kept after an event is done with (X537). In V8 a part of 13
+ * characters or more cut from a text keeps the whole text alive: an id cut
+ * from an event of 1 MiB, kept, kept the 1 MiB. Written out as UTF-16 and
+ * read back, which changes no character.
+ */
+function ownText(text) {
+  return Buffer.from(text, 'utf16le').toString('utf16le');
+}
+
+/** One event as text: the lines that are not data as they were, then one data line for each line of the data, then the blank line (X524). */
+export function sseEvent(others, data) {
+  return eventWith(others.map((l) => `${l}\n`).join(''), data);
+}
+
+/** One event as text from "head", its lines that are not data each ended with a line feed, and its data (X524). */
+const eventWith = (head, data) => `${head}${dataLines(String(data))}\n`;
 
 // --- the executor ---
 
@@ -446,10 +556,10 @@ export async function openHttpExecutor(config, more = {}) {
   // A local program ("server"): found now, and its credentials read now, as a stdio executor's start does, so that a missing one stops the start (X238).
   if (settings.server && !offline) resolveProgram(settings, root, warnings, 'http');
   const program = settings.server && !offline ? readProgramEnvironment(settings) : { env: {}, credentialNames: [] };
-  if (credential && credential.token.length < 16) warnings.push('upstream.credential: the token is shorter than 16 characters, so any text of the upstream\'s that happens to hold it is replaced on its way to an agent.');
   const admin = settings.admin ? Buffer.from(settings.admin.secretHash) : null;
-  // The OAuth front door (oauth.mjs), where the settings name "oauth": opened below, once every agent's lock is held.
+  // The OAuth front door (oauth.mjs), where the settings name "oauth": opened below, once every agent's lock is held. With it, where the settings name upstream.oauth, the connections to the upstream (upstream-oauth.mjs).
   let door = null;
+  let upstreamOAuth = null;
   const agents = new Map();
   /** Give up every lock taken so far: at close, and where the opening fails part-way. */
   const releases = [];
@@ -488,7 +598,9 @@ export async function openHttpExecutor(config, more = {}) {
       agents.set(name, agent);
     }
     // The front door's state file is read only now, with the locks held, its own among them: the command "owner" works on it under the same locks, so what it wrote is what is read, and nothing it writes later is undone. "ownerCheck" is the owner's check at its page: left out (as the command "http" leaves it), the one by the owner's passkey (owner.mjs); null, none.
-    if (settings.oauth && !offline) door = openFrontDoor({ settings, now, log, ownerCheck: more.ownerCheck });
+    // The connections to the upstream through OAuth, one for each agent (upstream-oauth.mjs): the key and the tokens file are read now, under the state file's lock, and a key or a file that cannot be read stops the start (X477).
+    if (settings.upstream?.oauth && !offline) upstreamOAuth = openUpstreamOAuth({ settings, now, log, ...(more.upstreamFetch ? { fetch: more.upstreamFetch } : {}) });
+    if (settings.oauth && !offline) door = openFrontDoor({ settings, now, log, ownerCheck: more.ownerCheck, upstream: upstreamOAuth });
   } catch (e) {
     await releaseAll();
     throw e;
@@ -501,11 +613,45 @@ export async function openHttpExecutor(config, more = {}) {
   // The sessions of a local program, each with a program of its own, where the settings name "server" in place of "upstream" (local.mjs; DESIGN.md, section 10.1).
   const local = settings.server ? openLocalSessions({ settings, env: program.env, credentialNames: program.credentialNames, log, backlog: BACKLOG_LIMIT, ...(more.serverStderr === undefined ? {} : { serverStderr: more.serverStderr }) }) : null;
 
-  /** The text with the upstream's credential taken out, wherever it stands. Everything that goes to an agent passes through here. */
-  const scrub = credential ? (text) => text.split(credential.token).join(CREDENTIAL_REMOVED) : (text) => text;
+  /**
+   * The text with the upstream's credential taken out; through OAuth, every
+   * token and secret X481 names, of any agent. The text is searched as it is
+   * written, and inside each string read as JSON reads it, to four levels of
+   * strings inside strings (X481, X521). Everything that goes to an agent
+   * passes through here: scrubEvents for a text of server-sent events, each
+   * event's data joined as an SSE client joins it. Where the scrub throws,
+   * the error is logged and thrown again as UNSCRUBBED: each caller then
+   * hands on the executor's own error, and nothing of the text (X521).
+   */
+  const noSecrets = [];
+  const secretsNow = upstreamOAuth ? () => upstreamOAuth.secrets() : credential ? () => credential.secrets : () => noSecrets;
+  const isJson = (t) => {
+    try {
+      JSON.parse(t);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  // "checked": a text that was JSON and is no longer JSON once scrubbed is not handed on (X527).
+  const scrubbing = (f, checked) => (text) => {
+    try {
+      const out = f(text, secretsNow(), CREDENTIAL_REMOVED);
+      if (checked && out !== text && isJson(text) && !isJson(out)) throw new Error('the text was JSON, and was no longer JSON once scrubbed');
+      return out;
+    } catch (e) {
+      log({ event: 'scrub-failed', error: e?.message ?? String(e) });
+      throw Object.assign(new Error(UNSCRUBBED), { unscrubbed: true });
+    }
+  };
+  // "more.scrubbed" and "more.scrubbedEvents", for tests alone: a scrub in place of upstream-oauth.mjs's, to show that one that throws fails closed.
+  const scrub = scrubbing(more.scrubbed ?? scrubbed, true);
+  const scrubEvents = scrubbing(more.scrubbedEvents ?? scrubbedEvents, false);
 
   /** Set by close(): no new request is taken, no waiting call is sent, and a call with the upstream is settled as the executor's stop. */
   let stopping = false;
+  /** The agents' responses whose message has been sent on, to the upstream or a session's program: an error of the executor's own after that says its outcome is not known (X521). */
+  const sentOn = new WeakSet();
 
   // What the upstream's tools/list said of each tool's arguments: for each tool, the Mcp-Param-<name> (lower case) each x-mcp-header annotation names, and the path of the annotated property in the call's arguments. Learnt from every tools/list answer that passes, before any filtering.
   const annotations = new Map();
@@ -565,10 +711,11 @@ export async function openHttpExecutor(config, more = {}) {
   };
 
   // Sessions the upstream opened (Mcp-Session-Id), each owned by the agent that opened it and held to the connection made through OAuth it was begun under (null for an agent's own secret), as a local program's session is (X234). An agent past its cap loses its own oldest, never another's.
+  // Through OAuth towards the upstream, a session is also held to the agent's connection there that it was begun with ("upstream"; null for none): a new connection for the agent, maybe to another account, uses none begun before it (X468).
   const sessions = new Map();
-  const ownSession = (id, agent, connection) => {
+  const ownSession = (id, agent, connection, upstreamConnection = null) => {
     if (sessions.has(id)) return;
-    sessions.set(id, { agent: agent.name, connection });
+    sessions.set(id, { agent: agent.name, connection, upstream: upstreamConnection });
     agent.sessions.add(id);
     if (agent.sessions.size > MAX_SESSIONS) {
       const oldest = agent.sessions.values().next().value;
@@ -584,7 +731,7 @@ export async function openHttpExecutor(config, more = {}) {
   const upstreamSession = (id, agent, connection) => {
     const s = sessions.get(id);
     if (!s || s.agent !== agent.name) return false;
-    if (s.connection === connection) return true;
+    if (s.connection === connection && s.upstream === (upstreamOAuth?.connectionOf(agent.name) ?? null)) return true;
     agent.log({ event: 'session-ended', why: 'another-connection' });
     forgetSession(id, agent);
     return false;
@@ -702,7 +849,10 @@ export async function openHttpExecutor(config, more = {}) {
     const params = isObject(m.params) ? m.params : {};
     const tasksMethod = foldName(m.method).startsWith('tasks/');
     const asks = Object.keys(params).some((k) => foldName(k) === 'task');
-    const why = 'In front of an upstream every agent reaches it with the executor\'s one credential, as one caller, so one agent\'s task could be read or cancelled by another; the settings do not allow tasks (allowTasks).';
+    // Through OAuth each agent has its own credential at the upstream, and tasks stay refused all the same, as before (X484).
+    const why = upstreamOAuth
+      ? 'In front of an upstream the executor does not take tasks unless the settings allow them (allowTasks), even where each agent reaches it with a credential of its own.'
+      : 'In front of an upstream every agent reaches it with the executor\'s one credential, as one caller, so one agent\'s task could be read or cancelled by another; the settings do not allow tasks (allowTasks).';
     // A subscription (2026-07-28) that names tasks, in params.notifications.taskIds: without allowTasks, refused; with it, only where every task it names is this agent's (X455).
     if (foldName(m.method) === foldName('subscriptions/listen')) {
       if (misspelt(params, ['notifications']) !== null) return { rpc: CODES.invalidParams, message: 'The params name "notifications" in other capitals, which two readers may read differently.' };
@@ -778,17 +928,11 @@ export async function openHttpExecutor(config, more = {}) {
     return { text: JSON.stringify({ ...exact, id: clientId, result: { ...exact.result, tasks } }), hidden: exact.result.tasks.length - tasks.length };
   };
 
-  /** The id an event gives (its last "id:" line), or undefined. */
-  const eventIdOf = (others) => {
-    let id;
-    for (const line of others) if (line.startsWith('id:')) id = line.slice(line.startsWith('id: ') ? 4 : 3);
-    return id;
-  };
   /** An event's id given to this agent: a Last-Event-ID that names it may go on. */
   const gaveEvent = (agent, id) => {
     if (id === undefined || id === '' || id.length > 512) return;
     agent.eventIds.delete(id);
-    agent.eventIds.add(id);
+    agent.eventIds.add(ownText(id));
     if (agent.eventIds.size > MAX_EVENT_IDS) agent.eventIds.delete(agent.eventIds.values().next().value);
   };
   /**
@@ -994,7 +1138,7 @@ export async function openHttpExecutor(config, more = {}) {
       settledOutcome = true;
       onOutcome(o);
     };
-    /** End the agent's side with an error of the executor's own: a JSON-RPC error for a request; for a call the outcome speaks. */
+    /** End the agent's side with an error of the executor's own: a JSON-RPC error for a request; for a call the outcome speaks. Once a stream other than a call's has begun, it simply ends, with no error (X521). */
     const fail = (status, text) => {
       finish();
       if (kind === 'call') return outcome({ kind: 'error', text, code: CODES.noAnswer });
@@ -1002,16 +1146,51 @@ export async function openHttpExecutor(config, more = {}) {
       refuse(res, status, kind === 'request' ? clientId : null, CODES.noAnswer, text);
     };
     const fail_ = finishAnd(fail);
-    (() => {
+    /** Through OAuth towards the upstream, the agent's token this exchange was sent with, and its connection there (X478, X479). */
+    let sentWith = null;
+    /** Through OAuth towards the upstream, the end of the watch on the agent's connection (X519). */
+    let unwatch = null;
+    /** Send the request; "again", through OAuth, the renewed token it is sent with once more after a 401 (X479). */
+    const send = async (again = null) => {
+      let sending = headers;
+      if (upstreamOAuth) {
+        // The agent's own token, renewed first where it ends soon; an agent with none reaches nothing (X468, X478).
+        const t = again ?? (await upstreamOAuth.tokenFor(agent.name));
+        if (finished) return done();
+        if (t.refusal) return fail_(502, t.refusal);
+        // The session is held to the connection when the token is put on, not only when the request came: a connection made again meanwhile uses no session begun before it (X468, X519).
+        const sid = headers['mcp-session-id'];
+        if (typeof sid === 'string' && sessions.get(sid)?.upstream !== t.connection) {
+          agent.log({ event: 'session-ended', why: 'another-connection' });
+          forgetSession(sid, agent);
+          return fail_(404, 'The session was begun under this agent\'s connection to the upstream before the one it has now, so nothing was sent. Begin a new session.');
+        }
+        sentWith = t;
+        sending = { ...headers, authorization: `Bearer ${t.token}` };
+        // What is under way with this connection ends where the agent is connected again or its tokens go, as the front door's own connections do (X519).
+        if (!unwatch) {
+          unwatch = upstreamOAuth.watch(agent.name, t.connection, () => {
+            unwatch = null;
+            if (finished) return;
+            agent.log({ event: 'upstream-connection-ended', kind });
+            req?.destroy();
+            fail_(502, `The agent's connection to the upstream was made again, or its tokens were taken away, while this was under way, so it was cut.${kind === 'call' ? ' The call had been sent to the upstream, so its outcome is not known.' : ''}`);
+          });
+          end.then(() => unwatch?.());
+        }
+      }
+      let mine;
       try {
         // The length is of the body as sent (the executor's id spliced in), never of the agent's text.
-        req = lib.request(upstream, { method, headers: body === undefined ? headers : { ...headers, 'content-length': Buffer.byteLength(body) }, agent: false });
+        mine = lib.request(upstream, { method, headers: body === undefined ? sending : { ...sending, 'content-length': Buffer.byteLength(body) }, agent: false });
+        sentOn.add(res);
       } catch (e) {
         fail_(502, `The executor could not send the message to the upstream (${e.code ?? 'error'}).`);
         return;
       }
+      req = mine;
       ctx.upstream = req;
-      if (kind !== 'stream') {
+      if (kind !== 'stream' && !timer) {
         timer = setTimeout(() => {
           fail_(504, `The upstream gave no whole answer within ${settings.timeout} ms.`);
           req.destroy();
@@ -1019,18 +1198,26 @@ export async function openHttpExecutor(config, more = {}) {
         timer.unref();
       }
       req.on('error', (e) => {
+        // A request given up for the one sent again after a 401 says nothing more.
+        if (mine !== req) return;
         if (finished) return done();
         fail_(502, `The message to the upstream failed before a whole answer came (${e.code ?? 'error'}).`);
       });
-      req.on('response', (up) => {
+      req.on('response', async (up) => {
+        if (mine !== req) return up.resume();
         up_ = up;
         const status = up.statusCode ?? 0;
         const type = String(up.headers['content-type'] ?? '').toLowerCase();
         const returned = {};
         // The few headers that come back are scrubbed as a body is: a header is a way to carry a token too.
-        for (const name of RETURNED_HEADERS) if (up.headers[name] !== undefined && typeof up.headers[name] === 'string') returned[name] = scrub(up.headers[name]);
+        try {
+          for (const name of RETURNED_HEADERS) if (up.headers[name] !== undefined && typeof up.headers[name] === 'string') returned[name] = scrub(up.headers[name]);
+        } catch {
+          req.destroy();
+          return fail_(502, `${UNSCRUBBED} ${SENT_NOT_KNOWN}`);
+        }
         const sessionId = up.headers['mcp-session-id'];
-        if (typeof sessionId === 'string' && SESSION_ID.test(sessionId) && status < 300) ownSession(sessionId, agent, ctx.token?.connection ?? null);
+        if (typeof sessionId === 'string' && SESSION_ID.test(sessionId) && status < 300) ownSession(sessionId, agent, ctx.token?.connection ?? null, sentWith?.connection ?? null);
         // Never followed: a redirection would carry the credential elsewhere. And the upstream's refusal of the executor's credential is the executor's problem, not the agent's: nothing of it is relayed.
         if (status >= 300 && status < 400) {
           req.destroy();
@@ -1039,6 +1226,20 @@ export async function openHttpExecutor(config, more = {}) {
         }
         if (status === 401 || status === 403) {
           req.destroy();
+          if (upstreamOAuth && sentWith) {
+            // Through OAuth: a 401 is renewed once and the request sent once more, since the upstream did not take it in (X479); a 403 for scope keeps the scope named for the owner's next connection (X480).
+            const challenge = bearerChallenge(up.headers['www-authenticate']);
+            if (status === 401 && again === null) {
+              // The exchange that asks is not under way while it waits: the upstream did not take it in. Its watch ends first, so that the tokens going here do not cut it, and it is answered below as a refusal (X525); the request sent once more is watched again.
+              unwatch?.();
+              unwatch = null;
+              const next = await upstreamOAuth.refused(agent.name, sentWith.token, sentWith.connection);
+              if (finished) return done();
+              if (next) return send(next);
+            } else if (status === 403 && challenge?.error === 'insufficient_scope') {
+              return fail_(502, upstreamOAuth.scopeNeeded(agent.name, challenge.scope ?? null));
+            }
+          }
           agent.log({ event: 'upstream-refused-credential', status });
           return fail_(502, `The upstream refused the executor's credential (HTTP ${status}).`);
         }
@@ -1050,18 +1251,29 @@ export async function openHttpExecutor(config, more = {}) {
           if (!res.headersSent && !res.destroyed) res.writeHead(status, { ...returned, 'content-type': 'text/event-stream', 'cache-control': 'no-store' });
           res.flushHeaders?.();
           const decoder = new TextDecoder('utf-8');
+          // An event to the agent, scrubbed; where the scrub cannot be done, nothing of it goes, and the stream ends there: with the executor's own error for a tool call, with none for any other request (X521).
+          const toAgentScrubbed = (text) => {
+            let clean;
+            try {
+              clean = scrubEvents(text);
+            } catch {
+              req.destroy();
+              return fail_(502, `${UNSCRUBBED} ${SENT_NOT_KNOWN}`);
+            }
+            return toAgent(clean);
+          };
           const reader = sseReader({
             limit: ANSWER_LIMIT,
             onTooLong: (length) => {
               agent.log({ event: 'upstream-event-dropped', code: 'too-long', length });
               req.destroy();
-              fail_(502, `The upstream sent an event longer than ${ANSWER_LIMIT} bytes, which the executor does not read.`);
+              fail_(502, `The upstream sent an event longer than ${ANSWER_LIMIT} characters, which the executor does not read.`);
             },
             onEvent: (event) => {
               if (finished) return;
               if (event.data === null) {
-                gaveEvent(agent, eventIdOf(event.others));
-                return toAgent(scrub(event.raw));
+                gaveEvent(agent, eventIdOf(event.raw));
+                return toAgentScrubbed(event.raw);
               }
               const read = readMessage(Buffer.from(event.data), { strictNumbers: false });
               const m = read.refused ? null : read.message;
@@ -1070,14 +1282,14 @@ export async function openHttpExecutor(config, more = {}) {
                 agent.log({ event: 'event-dropped', code: 'another-agents-task' });
                 return;
               }
-              gaveEvent(agent, eventIdOf(event.others));
+              gaveEvent(agent, eventIdOf(event.raw));
               const foundId = read.refused ? topLevelId(event.data)?.value : m?.id;
               if (serverId !== undefined && (read.kind === 'response' || (read.refused && foundId !== undefined))) {
                 if (foundId === serverId) {
                   if (kind === 'call') {
                     finish();
                     req.destroy();
-                    ctx.finalEvent = event.others;
+                    ctx.finalEvent = ownText(headOf(event.raw));
                     if (read.refused) outcome({ kind: 'unreadable', text: event.data, errorText: null });
                     else if (Object.hasOwn(m, 'result')) outcome({ kind: 'answer', text: read.text, result: m.result, unsafe: unsafeInteger(read.text) !== null });
                     else outcome({ kind: 'server-error', text: read.text, errorText: `The tool server answered with an error: ${JSON.stringify(m.error)}` });
@@ -1089,14 +1301,14 @@ export async function openHttpExecutor(config, more = {}) {
                   // A list that is to be filtered and cannot be read is not handed on: the agent is answered with an error under its id (X250). The upstream's own error goes on as it is.
                   if (list && !filtered && !(m && Object.hasOwn(m, 'error')) && !passes(read, m)) {
                     agent.log({ event: list.notRead });
-                    return toAgent(sseEvent(event.others, list.answer()));
+                    return toAgentScrubbed(eventWith(headOf(event.raw), list.answer()));
                   }
-                  return toAgent(scrub(sseEvent(event.others, filtered ? filtered.text : (spliceId(event.data, clientId) ?? event.data))));
+                  return toAgentScrubbed(eventWith(headOf(event.raw), filtered ? filtered.text : (spliceId(event.data, clientId) ?? event.data)));
                 }
                 if (kind === 'call') agent.log({ event: 'upstream-other-id', id: typeof foundId === 'string' ? foundId.slice(0, 80) : foundId });
               }
               if (m && read.kind === 'request') askedOf(ctx, m);
-              toAgent(scrub(event.raw));
+              toAgentScrubbed(event.raw);
             },
           });
           up.on('data', (chunk) => {
@@ -1108,6 +1320,11 @@ export async function openHttpExecutor(config, more = {}) {
           up.on('error', () => fail_(502, 'The upstream closed the stream before it was complete.'));
           up.on('aborted', () => fail_(502, 'The upstream closed the stream before its answer came.'));
           up.on('end', () => {
+            // What is left of the text, and a last event ended by a lone CR, are read before the end is taken (X532).
+            if (!finished) {
+              reader.feed(decoder.decode());
+              reader.end();
+            }
             if (finished) return done();
             finish();
             if (kind === 'call') return done(outcome({ kind: 'error', text: 'The upstream ended the stream before it answered this call, so its outcome is not known.', code: CODES.noAnswer }));
@@ -1143,7 +1360,12 @@ export async function openHttpExecutor(config, more = {}) {
               res.writeHead(status, returned);
               return done(res.end());
             }
-            const body_ = Buffer.from(scrub(bytes.toString('utf8')));
+            let body_;
+            try {
+              body_ = Buffer.from(scrub(bytes.toString('utf8')));
+            } catch {
+              return fail_(502, `${UNSCRUBBED} ${SENT_NOT_KNOWN}`);
+            }
             res.writeHead(status, { ...returned, 'content-length': body_.length });
             return done(res.end(body_));
           }
@@ -1196,7 +1418,12 @@ export async function openHttpExecutor(config, more = {}) {
             own = true;
           }
           if (!own && m && read.kind === 'request') askedOf(ctx, m);
-          const body_ = Buffer.from(scrub(out));
+          let body_;
+          try {
+            body_ = Buffer.from(scrub(out));
+          } catch {
+            return fail_(502, `${UNSCRUBBED} ${SENT_NOT_KNOWN}`);
+          }
           // The executor's own error is JSON whatever the upstream sent, and is not to be stored: the upstream's content type and its word on caching were about the body that is not handed on (X260).
           res.writeHead(status, own ? { ...returned, 'content-type': JSON_TYPE, 'cache-control': 'no-store', 'content-length': body_.length } : { ...returned, 'content-type': type || JSON_TYPE, 'content-length': body_.length });
           done(res.end(body_));
@@ -1204,7 +1431,8 @@ export async function openHttpExecutor(config, more = {}) {
       });
       if (body !== undefined) req.end(body);
       else req.end();
-    })();
+    };
+    send();
     return {
       end,
       /** Close the stream to the upstream: the transport's cancellation. */
@@ -1283,7 +1511,8 @@ export async function openHttpExecutor(config, more = {}) {
       await take(req, res);
     } catch (e) {
       log({ event: 'executor-error', error: e.message });
-      if (!res.headersSent) refuse(res, 500, null, CODES.notRecorded, 'The executor met something it did not expect. The message did not reach the upstream.');
+      // Once something has been sent to the upstream, the executor does not say it was not (X521).
+      if (!res.headersSent) refuse(res, 500, null, CODES.notRecorded, `${e?.unscrubbed ? UNSCRUBBED : 'The executor met something it did not expect.'} ${sentOn.has(res) ? SENT_NOT_KNOWN : 'The message did not reach the upstream.'}`);
       else res.destroy();
     }
   }
@@ -1492,7 +1721,13 @@ export async function openHttpExecutor(config, more = {}) {
       agent.log({ event: 'tools-list-not-read' });
       return json(res, 200, listNotRead(clientId), extra);
     }
-    json(res, 200, scrub(filtered ? filtered.text : (spliceId(got.text, clientId) ?? got.text)), extra);
+    let clean;
+    try {
+      clean = scrub(filtered ? filtered.text : (spliceId(got.text, clientId) ?? got.text));
+    } catch {
+      return refuse(res, 502, clientId, CODES.noAnswer, `${UNSCRUBBED} ${SENT_NOT_KNOWN}`);
+    }
+    json(res, 200, clean, extra);
   }
 
   /** The link the shared call handling uses for a session's program: one line each way, as on stdio. */
@@ -1503,12 +1738,14 @@ export async function openHttpExecutor(config, more = {}) {
     unavailable: () => (stopping ? 'The executor is stopping, so this call was not sent.' : session.gone || session.ended ? 'The tool server has ended.' : null),
     send: (call, forwarded) => {
       ctx.exchange = true;
+      sentOn.add(ctx.res);
       return local.write(session, JSON.stringify(forwarded));
     },
     // On the executor's timeout the program is told, as on stdio; an answer that comes later names nothing in flight, and is dropped.
     cancel: (call, reason) => local.write(session, JSON.stringify({ jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId: call.serverId, reason } })),
     forward: (id, serverId, text) => {
       ctx.exchange = true;
+      sentOn.add(ctx.res);
       ctx.forwarded = local.ask(session, spliceId(text, serverId) ?? text, serverId, id).then((got) => answerLocal(ctx, id, got));
     },
     track: (call) => local.track(session, call),
@@ -1530,7 +1767,15 @@ export async function openHttpExecutor(config, more = {}) {
         res.destroy();
         return false;
       }
-      res.write(scrub(sseEvent([], text)));
+      // Where the scrub cannot be done, the stream ends, and nothing of the message goes (X521).
+      let clean;
+      try {
+        clean = scrubEvents(sseEvent([], text));
+      } catch {
+        res.end();
+        return false;
+      }
+      res.write(clean);
       return true;
     };
     const close = () => {
@@ -1762,11 +2007,27 @@ export async function openHttpExecutor(config, more = {}) {
           newServerId,
           key: (id) => callKey(sessionId, id),
           answer: (text) => {
+            // Where the scrub cannot be done, the agent is given the executor's own error under its id, and nothing of the answer (X521).
+            const unscrubbed = () => responseText(m.id, { error: { code: CODES.noAnswer, message: `${UNSCRUBBED} The call had been sent to the upstream, so its outcome is not known.` } });
             if (ctx.streaming) {
-              if (!res.writableEnded && !res.destroyed) res.end(scrub(sseEvent(ctx.finalEvent ?? [], text)));
+              if (res.writableEnded || res.destroyed) return;
+              let clean;
+              try {
+                clean = scrubEvents(eventWith(ctx.finalEvent ?? '', text));
+              } catch {
+                clean = sseEvent([], unscrubbed());
+              }
+              res.end(clean);
               return;
             }
-            json(res, ctx.answerStatus ?? 200, scrub(text));
+            let clean;
+            try {
+              clean = scrub(text);
+            } catch {
+              // 200, as for the executor's other errors to a call, so that the agent's MCP library reads it as the response (X112).
+              return json(res, 200, unscrubbed());
+            }
+            json(res, ctx.answerStatus ?? 200, clean);
           },
           unavailable: () => (stopping ? 'The executor is stopping, so this call was not sent.' : null),
           send: (call, forwarded) => {
@@ -1914,6 +2175,11 @@ export async function openHttpExecutor(config, more = {}) {
         server.listen(port, host, () => {
           const at = server.address();
           log({ event: 'listening', address: at.address, port: at.port, path: settings.path, ...(local ? { server: settings.server.resolved, credentials: program.credentialNames } : { upstream: settings.upstream.url, credential: credential !== null }), agents: [...agents.keys()] });
+          // Through OAuth towards the upstream: the page where the owner connects each agent, and the agents not connected yet (step 2 of section 15).
+          if (upstreamOAuth) {
+            const connected = upstreamOAuth.connected();
+            log({ event: 'upstream-oauth', page: upstreamOAuth.page, connected, notConnected: [...agents.keys()].filter((n) => !connected.includes(n)) });
+          }
           // The timer starts only once the executor is listening: a start that cannot listen seals nothing.
           timer?.start();
           done({ address: at.address, port: at.port });
@@ -1932,7 +2198,9 @@ export async function openHttpExecutor(config, more = {}) {
      * the state file, even now ({agent, client, why} each; none in the usual
      * case). The file still holds them, so a start from it would bring them
      * back: whoever stops the executor must be told (the command "http" says
-     * so and ends with code 1; DESIGN.md, X210).
+     * so and ends with code 1; DESIGN.md, X210). And, only where the
+     * settings name upstream.oauth, {tokensNotWritten}: whether tokens renewed while it ran
+     * are still not in the tokens file (X478); the command then ends with 1.
      */
     async close() {
       stopping = true;
@@ -1962,9 +2230,11 @@ export async function openHttpExecutor(config, more = {}) {
       for (const a of agents.values()) await a.inTurn(() => {});
       // The front door's last write, while the locks are still held: the end of a connection that the state file does not hold yet.
       const endsNotWritten = door ? door.close() : [];
+      // And the tokens file's, where renewed tokens are in memory only: the command "http" then ends with 1 (X478).
+      const tokensNotWritten = upstreamOAuth ? upstreamOAuth.close() : false;
       // Nothing more is written: another program may now open the files.
       await releaseAll();
-      return { endsNotWritten };
+      return upstreamOAuth ? { endsNotWritten, tokensNotWritten } : { endsNotWritten };
     },
   };
 }

@@ -164,6 +164,10 @@ test('a refresh token is used once: used again, the whole family is revoked', as
     const c = await connect(w);
     const r1 = json(await token(w, { grant_type: 'refresh_token', refresh_token: c.refresh, client_id: w.docs.client }));
     assert.ok(r1.access_token);
+    const renewed = w.logs.filter((e) => e.event === 'oauth-refreshed');
+    assert.equal(renewed.length, 1, 'a renewal is logged once');
+    assert.ok(renewed[0].agent && renewed[0].client, 'naming the agent and the client');
+    assert.ok(!JSON.stringify(renewed[0]).includes(r1.refresh_token) && !JSON.stringify(renewed[0]).includes(r1.access_token), 'and no token');
     const reused = await token(w, { grant_type: 'refresh_token', refresh_token: c.refresh, client_id: w.docs.client });
     assert.equal(reused.status, 400);
     assert.equal(json(reused).error, 'invalid_grant');

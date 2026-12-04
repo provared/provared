@@ -22,7 +22,7 @@ import { ecdsaRawToDer, makePasskey } from '../../test/helpers/passkey.mjs';
 import { readHttpSettings } from '../http.mjs';
 import { makeOwnerSetup } from '../oauth.mjs';
 import { setUp, signIn } from '../owner-steps.mjs';
-import { oauthWorld, reopen, send, json, pkce, authorizeUrl, discover, ask } from './oauth-world.mjs';
+import { oauthWorld, openOrClose, reopen, send, json, pkce, authorizeUrl, discover, ask } from './oauth-world.mjs';
 
 export const state = (w) => JSON.parse(readFileSync(w.statePath, 'utf8'));
 
@@ -44,13 +44,14 @@ export const refusal = async (p) => {
 };
 
 /** A world whose executor has the check by passkey, as the command "http" opens it, and a setup link made by "owner" before the start. */
-export async function ownerWorld() {
-  const w = await oauthWorld({ open: false });
+export async function ownerWorld(tries = 3) {
+  const w = await oauthWorld({ open: false }, tries);
   delete w.more.ownerCheck;
   w.parsed = readHttpSettings(w.settings, w.folder).settings;
   w.made = makeOwnerSetup(w.parsed, { now: w.more.now });
   w.code = new URL(w.made.link).hash.slice(1);
-  await reopen(w);
+  // Where its port was taken in the meantime, a new world on another port; where the opening fails, nothing left open.
+  if (await openOrClose(w, () => reopen(w))) return ownerWorld(tries - 1);
   return w;
 }
 
@@ -184,7 +185,8 @@ export async function runPage(w, script, { html, hash = '', path, credentials, s
   const el = {};
   for (const m of html.matchAll(/<(\w+)[^>]*\sid="([^"]+)"([^>]*)>/g)) el[m[2]] = element({ hidden: /\shidden(\s|$)/.test(` ${m[3]}`) });
   let form = null;
-  if (/<form method="post" action="\/oauth\/authorize">/.test(html)) {
+  const action = /<form method="post" action="(\/oauth\/authorize|\/oauth\/upstream)">/.exec(html)?.[1] ?? null;
+  if (action) {
     // The form's submit buttons, by the "decision" each sends: form.buttons.approve, form.buttons.refuse.
     const buttons = {};
     for (const m of html.matchAll(/<button type="submit" name="decision" value="([^"]+)">/g)) buttons[m[1]] = element({ value: m[1] });
@@ -196,7 +198,8 @@ export async function runPage(w, script, { html, hash = '', path, credentials, s
   const globals = {
     // The window's own events (pageshow): page.window[type] is the listener.
     addEventListener: (type, f) => (page.window[type] = f),
-    document: { getElementById: (name) => el[name] ?? null, querySelector: (q) => (q === 'form[action="/oauth/authorize"]' ? form : null) },
+    // A list of selectors, as the page's script gives: the form, where one of them names its action.
+    document: { getElementById: (name) => el[name] ?? null, querySelector: (q) => (q.split(', ').includes(`form[action="${action}"]`) ? form : null) },
     location: { hash, host: u.host, hostname: u.hostname, origin: w.issuer, pathname: path },
     history: { replaceState: (...a) => (page.replaced = a) },
     navigator: { credentials },

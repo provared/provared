@@ -124,7 +124,7 @@ npm install -g provared-mcp-executor
 ```
 
 Or from a copy of the repository: in `mcp-executor`, `npm pack`, then
-`npm install -g ./provared-mcp-executor-0.5.3.tgz`.
+`npm install -g ./provared-mcp-executor-0.6.0.tgz`.
 
 Use version 0.4.2 or later. Every version from 0.1.0 to 0.4.1 has two
 weaknesses: in front of a tool server whose JSON reader ignores capitals
@@ -273,7 +273,9 @@ What the executor does with each request:
   not wait for each other. `maxWaiting` holds for each agent on its own.
 - The agent's `Authorization` header is removed. The upstream is sent the
   executor's own credential, a bearer token read from the file
-  `upstream.credential.file`. Of the agent's headers only `Accept`,
+  `upstream.credential.file`; or, from 0.6.0 (in this repository, not yet
+  released), where the settings name `upstream.oauth`, that agent's own
+  access token (see "OAuth towards the upstream"). Of the agent's headers only `Accept`,
   `Accept-Language`, `Content-Type`, `Mcp-Session-Id` and `Last-Event-ID`
   go on (`Last-Event-ID`, which asks the upstream to replay a stream, only
   where it names an event the executor gave that agent, among the last
@@ -332,6 +334,9 @@ What the executor does with each request:
 - To the upstream all agents are one caller: each request reaches it with
   the executor's one credential, and only a session, which belongs to the
   agent that opened it, tells one agent's requests from another's there.
+  (Through OAuth towards the upstream, from 0.6.0, each agent's requests
+  carry its own access token, which the upstream may tell apart; the
+  rules below are the same.)
   So what the upstream keeps for its caller rather than for a session is
   shared by every agent. What it sends on a GET stream opened without a
   session would go to whichever agent opened one, so where the settings
@@ -396,7 +401,10 @@ What the executor does with each request:
   answer is handed on as it came and its receipt says the answer could not
   be read (no fingerprint of the result), another answer is handed on as
   it came, and a `tools/list` that is to be filtered is answered with an
-  error; an answer or an event of the upstream over 16 MiB is cut off; a
+  error; an answer of the upstream over 16 MiB, or an event of its stream
+  over 16 Mi characters, is cut off (an event is counted as each piece of
+  the stream comes in, so one that ends in the piece that takes it over
+  still goes, longer by at most that piece); a
   call the upstream does not answer within `timeout` is cancelled and gets
   a receipt that says its outcome is not known; an agent whose connection
   does not take what the executor has waiting within `timeout` has that
@@ -424,9 +432,15 @@ executor's credential was refused, and no more); never follows a
 redirection; and replaces the token's text wherever it occurs in anything
 it sends an agent (a tool result that echoes it, an error text, an event, a
 header) with the words "[a credential was removed by the Provared
-executor]". That holds for the token as it is in the file; a token the
-upstream encodes or splits before echoing it is not seen, and JSON's own
-escaping of a `/`, `"` or `\` in the token counts as encoding. It holds only
+executor]". That holds for the token as it is in the file and as JSON
+escapes it (`\/` for `/`, `\u0041` for `A`), to four levels of strings
+inside strings; a token the upstream encodes another way or splits before
+echoing it is not seen, nor in the other cases listed as "Not found" under
+"OAuth towards the upstream" below. A token shorter than 16 characters, or holding a
+quote mark or a backslash, stops the executor at its start with the reason:
+such a token cannot be found reliably, as a short one also matches ordinary
+text and a quote mark or backslash changes how the text around it is read
+(until 0.5.3 a short token was only warned of). It holds only
 for what passes through the executor: an agent that can reach the upstream
 by another way, or read the executor's files, has the token. And the
 agents' secrets are only as safe as the connection they travel on: the
@@ -445,7 +459,9 @@ The settings (`executor-http.example.json` is a start): `name`, `service`,
 - `upstream`: `url` (http or https; plain http off this computer is warned
   about) and `credential`: `{"file": <path>}`, the file that holds the
   bearer token, readable by the executor alone. Without `credential` the
-  upstream is called with none, and the start says so.
+  upstream is called with none, and the start says so. Or, from 0.6.0, in
+  place of `credential`, `oauth`: a connection through OAuth for each
+  agent (see "OAuth towards the upstream").
 - `allowTasks`, in front of an upstream only: `true` lets the agent use the
   upstream's tasks, and is a settings error unless the settings name
   exactly one agent; default `false`, every task request refused (see "To
@@ -465,8 +481,9 @@ The settings (`executor-http.example.json` is a start): `name`, `service`,
   digits, full stops, hyphens or underscores): `secretHash` (or
   `"oauth": true`, for a connection made through OAuth), `slip`,
   `book`, `keys`, `issuerKeys`, and `copy` and `copyKey` (defaults
-  `copies/<name>.jsonl` and `copies/<name>.jsonl.key`). No two agents may
-  share a secret or a file.
+  `copies/<name>.jsonl` and `copies/<name>.jsonl.key`), and, from 0.6.0,
+  with `upstream.oauth`, `upstreamScope` (the scope of that agent's own
+  connection). No two agents may share a secret or a file.
 - `executor`: `keys`, the executor's own key file; and, where its keys
   were changed, `formerKeys`, the key files it held before (see "Where
   the executor's keys were changed").
@@ -883,10 +900,255 @@ form. A virtual authenticator is not a device: the
 pages have not been tried here with a computer's own authenticator, a
 phone or a security key.
 There is no
-revocation endpoint, no dynamic
-client registration, and no OAuth towards the upstream: the upstream still
-gets the executor's fixed token. The folder `recipes/` in the repository
-holds the settings for particular clients.
+revocation endpoint and no dynamic
+client registration at the executor's own front door. Towards the upstream
+the executor can be an OAuth client too: see the next section. The folder
+`recipes/` in the repository holds the settings for particular clients.
+
+### OAuth towards the upstream
+
+From 0.6.0.
+
+Many hosted MCP servers ask for an OAuth sign-in, and some take no
+fixed token. They take only an access
+token from their own OAuth authorisation server (the provider), given to
+a client that a person has signed in and approved. With `upstream.oauth`
+in place of `upstream.credential`, the executor is that client, with one
+connection for each agent. The owner signs in at the provider once for
+each agent, in a browser, from a page of the executor's, with the account
+that agent is to act as. The executor then keeps that agent's access token
+and refresh token, sends the access token on that agent's calls only, and
+renews it itself. To the agents little changes: their own `Authorization`
+is still removed, the upstream's tokens are taken out of what goes to them
+(with the limits below), and each call is still checked against the
+agent's permission and written to its book.
+
+Two addresses must not be confused here. The executor's public address is
+its own `oauth.issuer` (above): the browser comes back to it, and the
+executor's pages are under it. The provider's issuer is the address of the
+upstream's authorisation server, which the executor finds, or which
+`upstream.oauth.issuer` names. The data folder is the folder of the tokens
+file (by default the folder of the state file).
+
+It needs the executor's own `oauth` settings (above): their owner is the
+one person who may connect the upstream. `upstream.oauth` beside
+`upstream.credential`, or without `oauth`, stops the start.
+
+```json
+"upstream": {
+  "url": "https://mcp.example.com/mcp",
+  "oauth": {
+    "key": { "file": "/run/secrets/upstream-tokens.key" }
+  }
+},
+"agents": {
+  "reports": { "secretHash": "…", "slip": "slips/reports.json", "upstreamScope": "read" }
+}
+```
+
+- `key`, required: where the key of the tokens file is read from,
+  `{"file": <path>}` or `{"env": <the name of a variable>}`. Never the key
+  itself. Keep it outside the data folder, so that a copy of that folder
+  (a backup, a volume) carries no usable token. A key file in the tokens
+  file's folder gives a warning.
+- `tokens`: the tokens file; by default `upstream-tokens.json` beside the
+  state file.
+- `issuer`: the provider's issuer, where the upstream's metadata names none,
+  several, or a wrong one. Where the metadata names servers, it must be one
+  of them. Required with `client`.
+- `scope`: the scope to ask for, names separated by spaces, in place of
+  the one the executor would find. An agent's `upstreamScope` comes before
+  it. What a refusal for scope names is asked for only where the owner
+  chooses it on the page (below). Where neither names a scope, the
+  executor asks for what the upstream names when the owner opens the page,
+  which may be more than it named before; the page shows the scope each
+  link asks for.
+- `client`: a client registered by hand at the provider:
+  `{"id": "…", "secret": {"file": "…"}, "auth": "client_secret_basic"}`.
+  `auth` may be `client_secret_basic`, `client_secret_post` or `none`;
+  `secret` and `auth` may be left out together, for a public client. With
+  `client`, `issuer` must be named, the provider's issuer that registered
+  it, or the start stops: the client and its secret are used with that
+  provider alone, and a provider the upstream names in its place is
+  refused.
+
+To set it up:
+
+1. `provared-mcp-executor upstream --new-key /run/secrets/upstream-tokens.key`
+   writes a new key, 32 random bytes as 43 characters of base64url, to a new
+   file with mode 0600, so that only its owner may read it (on Windows the
+   mode does nothing: set who may read it there). It refuses a file that
+   exists.
+2. `provared-mcp-executor upstream --discover --config executor-http.json`
+   finds the upstream's authorisation server and prints each request it made,
+   what it found, and how the executor would register and what scope it
+   would ask for. It registers nothing and opens no browser. Without
+   settings: `upstream --discover --url <address> [--issuer <issuer>]`.
+3. Where it says the provider offers no way to register, register a client
+   there by hand, with the redirect address
+   `<oauth.issuer>/oauth/upstream/callback` (the executor's public address),
+   and name it in `upstream.oauth.client`, with the provider's issuer in
+   `upstream.oauth.issuer`.
+4. Start the executor. The log's `upstream-oauth` line names the page and
+   the agents not connected. Open `<oauth.issuer>/oauth/upstream`, press
+   Continue and use the owner's passkey (nothing else passes: not the
+   recovery code, not the setup link). Only then does the executor find the
+   provider and register itself where it must. It answers with a page that
+   lists every agent: whether it is connected, the provider's issuer, the
+   scope it would ask for, and a link to the provider. Follow the link of
+   the agent to connect, sign in at the provider with that agent's account
+   and approve. The page the browser comes back to says what was granted,
+   when the access token ends, and whether a refresh token is held. Each
+   link can be used once, within 10 minutes; opening the page again ends
+   the links of the page before.
+
+The page before the owner's check shows a title and the check, and nothing
+else: no name of the executor, the upstream, the provider or any agent. It
+asks nothing of the upstream or its provider. Its form goes to the executor
+alone. The flow has been tried with plain HTTP requests and in headless Chrome
+and Edge against stand-ins, and in a browser, through claude.ai, against
+the hosted servers of GitHub (with a client made by hand), Linear and
+Cloudflare (`bindings.mcp.cloudflare.com`). A renewal of the provider's
+token has been tried at GitHub.
+
+What it does:
+
+- Discovery, once each time the owner passes the check at the page, and
+  never at a call or for anyone who has not passed it: one JSON-RPC `ping`
+  with no `Authorization`; the resource's metadata from the 401's
+  `resource_metadata`, or else at the two addresses of RFC 9728; then the
+  server's metadata at the addresses the MCP specification lists, in its
+  order. A document is used only where its `resource` is the upstream's
+  address (the scheme and host in lower case, a default port and one
+  closing slash dropped) and, for the server's metadata, where its `issuer`
+  is the issuer, character for character; otherwise the connection is
+  refused with the reason, and the next address is not tried in its place.
+  Where no resource metadata is found at all, the server's metadata is read
+  at the upstream's own origin, and `check` says so.
+- Registration: the settings' `client` first; then a Client ID Metadata
+  Document, which the executor serves at `<oauth.issuer>/oauth/upstream/client`,
+  where the server says it takes one; then dynamic registration, kept in
+  the tokens file with the provider's issuer and used again for that
+  issuer while its secret lasts. Each agent's connection keeps the client
+  it was made with, and renews with that client alone. Where the provider
+  answers `invalid_client`, that registration alone is dropped and the next
+  connection registers again; at a renewal, that agent waits for the owner.
+  A client that has a secret never signs in without it.
+- The request: PKCE with S256 only (a server that does not offer it is
+  refused), a random `state` used once within 10 minutes, `resource` on
+  every request and token request, and the `iss` of RFC 9207 checked where
+  it is given, and required where the server says it gives it, on an error
+  answer too.
+- Renewal: at the first call of an agent's that comes when its access
+  token has less time left than the smaller of 60 seconds and half the
+  token's life, where a refresh token is held, the executor
+  renews it first, one renewal at a time for each agent. There is no timer:
+  an agent that makes no call is not renewed. Where the upstream answers
+  401, the executor renews once and sends that request once more. Where the
+  provider answers `invalid_grant` or `invalid_client`, or, at a 401, there
+  is no refresh token, that agent's tokens are dropped (the log says
+  `upstream-needs-owner`), and until the owner connects it again its
+  requests are refused with a message naming the page: a tool call with
+  HTTP 200, JSON-RPC error 1002 and its receipt; any other request with
+  502. The request that met the 401 is told that the upstream refused the
+  executor's credential. Any other call or stream under way for that agent
+  is then ended, and so it is when the agent is connected again; a call so
+  ended is said to have an outcome not known.
+- A 403 with `insufficient_scope` is refused the same way, with a message
+  that the owner can connect the agent again and ask for more. The names
+  of the scope it gave that the connection lacks are kept, up to 1,024
+  characters in all; the owner's page then gives that agent a second link
+  that asks for them too, and names them. They are asked for only where
+  the owner chooses that link.
+- What is taken out of every text that goes to any agent: each agent's
+  access token and refresh token held now, always; of the access tokens
+  it held before, its last 32, each until 10 minutes after its end (one
+  with no end stays among the 32 until pushed out); every refresh token
+  and client secret while it is held, and for 10 minutes after it is
+  replaced or let go, but no more than the last 32 for each agent the
+  settings name, and none is dropped while the tokens file, not yet
+  written, may still hold it. Older ones are no longer looked for. Each
+  text (a body, a header's value, an event of a stream with its `data:`
+  lines joined as a client joins them) is searched as it is written,
+  numbers and all; then each string in it that holds an escape is read as
+  JSON reads it (`\/` as `/`, `\u002b` as `+`) and searched in turn, and
+  so is each string inside that, to four levels of strings inside
+  strings. A token found right after a backslash that begins an escape,
+  or inside a `\u` escape, is taken out with that escape whole; where a
+  string was written again, the text is searched as written once more. The text
+  need not be JSON; but a body that was JSON and would no longer be once
+  scrubbed (a token echoed as a bare number, say) does not go; nor does a
+  body, a header's value or a whole event of a stream that would be
+  longer than 16 MiB once scrubbed (in bytes for a body or a header's
+  value, in characters for an event; the guard counts a body and an event
+  the same way as they come in, and does not count a header's value, which
+  Node holds, by default, to 16 KiB of headers in all), or
+  whose scrub would write a text longer than 16 Mi characters on the way.
+  An event rewritten has every
+  line end with a line feed. This holds for the fixed
+  `upstream.credential` too. Not found: a token split across two strings;
+  one encoded another way (Base64, percent-encoding, compressed); one more
+  than four strings deep; and one inside JSON that is quoted in other
+  text, where a stray quote mark earlier in that text (the inch mark in
+  `a 5" disk`, say) makes the guard take the wrong quote marks as the
+  start and end of that JSON's strings. Where a text does not go, or the
+  search cannot be done, nothing of the text goes, and the log says
+  `scrub-failed`. For a body or a header's value, the agent is given the
+  executor's own error in its place; a tool call's says its outcome is
+  not known, and the call gets its receipt. For an event of a stream, the
+  stream ends there: a tool call's stream ends with that same error and
+  the receipt; any other stream (the answer to another request, the GET
+  stream of server messages, a local program's stream) simply ends, after
+  the events that went before it, with no error, so an agent can be given
+  HTTP 200 and an empty stream. No token or
+  secret is written to the log, a page or a book.
+- A token or secret shorter than 16 characters, or holding a quote mark or
+  a backslash, is not taken, as it cannot be found reliably: a provider's
+  token answer giving one is treated as not valid, with the reason in the
+  log and on the owner's page; a registration giving such a client secret
+  is refused the same way; a client secret set by hand that is one stops
+  the executor at its start.
+- An upstream session (`Mcp-Session-Id`) is held to the agent and to its
+  connection at the upstream, checked when the request comes and again when
+  its token is put on: another agent's request naming it is refused, and so
+  is the same agent's once it is connected again, perhaps with another
+  account.
+- The tokens file is always encrypted: AES-256-GCM from Node.js's own
+  `node:crypto`, a new 12-byte nonce at each write, the additional data
+  `provared-mcp-executor upstream-tokens 1`, written whole through a
+  temporary file with mode 0600 (on Windows the mode does nothing), as the
+  state file is. A wrong key, a changed file, a file of another form or a
+  missing key stops the start, and the file is left as it is. Where a write
+  fails, the new tokens are used all the same, the write is tried again
+  every second, and `http` ends with code 1 if they are still not written
+  when it stops.
+
+`upstream --forget [<agent>] --config <settings>`, on a stopped executor
+(it is refused while one runs), takes one agent's tokens, or every agent's,
+out of the file, and keeps the registrations. With no key, or a key that
+does not open the file: with no agent named, it takes the file away whole;
+with one named, it does nothing, says why and ends with code 1. To change
+the key: `--forget`, a new key, and each agent connected again.
+
+What it does not do: no one but the owner signs in; no OAuth towards a
+local program; no `private_key_jwt`; no revocation at the provider when a
+connection is replaced or forgotten (withdraw it at the provider); no
+step-up of its own (the owner connects again); no page on the owner's own
+computer for an executor without a public address. The books do not say
+which account at the upstream was used. Tasks stay refused in front of an
+upstream unless `allowTasks` allows them, as before. The key protects the
+tokens from a copy of the data folder, not from whoever can read both the
+file and the key, as the executor's own user can.
+
+How it is tested: against a stand-in MCP server and a stand-in authorisation
+server on this computer, which serve the shapes of metadata that hosted
+servers publish; the page and its links also in headless Chrome and Edge,
+against stand-ins. `upstream --discover` has been run against the public
+documents of ten hosted MCP servers, with no registration and no sign-in.
+Tried by hand at guard.prova.red, through claude.ai: sign-in at GitHub (a
+client made by hand), Linear (the client document) and Cloudflare (dynamic
+registration); a call answered at GitHub and at Linear; a renewal at
+GitHub. The rest is tested against the stand-ins only.
 
 ## The settings
 

@@ -12,7 +12,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, s
 import net from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { test } from 'node:test';
+import { afterEach, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 const RECIPE = fileURLToPath(new URL('../recipes/claude-ai/compose/', import.meta.url));
@@ -29,19 +29,54 @@ function folder() {
   return dir;
 }
 
-/** start.mjs as the container runs it, with this repository's executor and a data folder of the test's. */
-function startProgram(data, env = {}, args = []) {
+/** How long a start has to end once it is sent SIGTERM; past that, the test fails and the start and its guard are ended by force. */
+const STOP_LIMIT = 20_000;
+/** Every start a test began: whatever is left of one when its test ends is ended by force, so that a test that fails cannot leave a guard that keeps this file from ending. */
+const started = new Set();
+
+/** End by force a start and everything it began (its guard): on POSIX its process group, on Windows its tree. */
+function endByForce(child) {
+  if (process.platform === 'win32') spawnSync('taskkill', ['/pid', String(child.pid), '/T', '/F']);
+  else {
+    try {
+      process.kill(-child.pid, 'SIGKILL');
+    } catch {
+      // Nothing of it is left.
+    }
+  }
+}
+
+afterEach(() => {
+  for (const run of started) endByForce(run.child);
+  started.clear();
+});
+
+/**
+ * start.mjs as the container runs it, with this repository's executor and a data folder of the test's.
+ * "stopAt": a text of its output at which it is sent SIGTERM at once, as its output comes, not at the next look.
+ */
+function startProgram(data, env = {}, args = [], { stopAt } = {}) {
   const child = spawn(process.execPath, [START, ...args], {
     cwd: data,
     // No Caddy here: PROVARED_PEER empty, so the start does not look for one (watchPeer is tried on its own, below).
     env: { ...process.env, PROVARED_DATA: data, PROVARED_BIN: BIN, PROVARED_WAIT_MS: '200', PROVARED_PEER: '', ...env },
     stdio: ['ignore', 'pipe', 'pipe'],
+    // On POSIX a process group of its own, which its guard is in too, so that both can be ended by force.
+    detached: process.platform !== 'win32',
   });
   let out = '';
-  child.stdout.on('data', (d) => (out += d));
-  child.stderr.on('data', (d) => (out += d));
+  let stopped = false;
+  const take = (d) => {
+    out += d;
+    if (stopAt && !stopped && out.includes(stopAt)) {
+      stopped = true;
+      child.kill('SIGTERM');
+    }
+  };
+  child.stdout.on('data', take);
+  child.stderr.on('data', take);
   const ended = new Promise((done) => child.on('exit', (code) => done(code)));
-  return {
+  const run = {
     child,
     ended,
     out: () => out,
@@ -52,13 +87,30 @@ function startProgram(data, env = {}, args = []) {
         await new Promise((r) => setTimeout(r, 50));
       }
     },
+    /** Its end, or, where it has not ended within STOP_LIMIT, a failure (and it is ended by force). */
+    async endsWithin(ms = STOP_LIMIT) {
+      let timer;
+      const late = new Promise((done) => (timer = setTimeout(() => done('late'), ms)));
+      const code = await Promise.race([ended, late]);
+      clearTimeout(timer);
+      if (code === 'late') {
+        endByForce(child);
+        throw new Error(`The start had not ended ${ms} ms after SIGTERM. Output:\n${out}`);
+      }
+      return code;
+    },
     stop() {
       // The guard is the start's child: on Windows, the whole tree goes.
-      if (process.platform === 'win32') spawnSync('taskkill', ['/pid', String(child.pid), '/T', '/F']);
-      else child.kill('SIGTERM');
-      return ended;
+      if (process.platform === 'win32') {
+        spawnSync('taskkill', ['/pid', String(child.pid), '/T', '/F']);
+        return ended;
+      }
+      child.kill('SIGTERM');
+      return run.endsWithin();
     },
   };
+  started.add(run);
+  return run;
 }
 
 function freePort() {
@@ -250,6 +302,28 @@ test('the start, from an empty folder to the guard answering: init, the issuer, 
     assert.match(moved.out(), /names https:\/\/guard\.example\.test as "oauth\.issuer"/);
   } finally {
     if (run && run.child.exitCode === null) await run.stop();
+    rmSync(data, { recursive: true, force: true });
+  }
+});
+
+test('a stop that comes as the guard is being started ends the start and the guard: the signal is not lost (fix round 4)', { skip: process.platform === 'win32' && 'POSIX signals', timeout: 120_000 }, async () => {
+  const data = folder();
+  try {
+    const first = startProgram(data, { PROVARED_DOMAIN: 'guard.example.test' });
+    await first.until('waits for the permission');
+    const settings = JSON.parse(readFileSync(join(data, 'executor-http.json'), 'utf8'));
+    writeFileSync(join(data, 'executor-http.json'), `${JSON.stringify({ ...settings, listen: { host: '127.0.0.1', port: await freePort() } }, null, 2)}\n`);
+    const signed = spawnSync(process.execPath, [SIGN], { env: { ...process.env, PROVARED_DATA: data }, encoding: 'utf8' });
+    assert.equal(signed.status, 0, signed.stderr);
+    await first.until('Starting the guard', 60_000);
+    await first.stop();
+    // SIGTERM the moment the start says it starts the guard, while it is still starting it: each time, the start ends.
+    for (let i = 0; i < 10; i++) {
+      const run = startProgram(data, { PROVARED_DOMAIN: 'guard.example.test' }, [], { stopAt: 'Starting the guard' });
+      await run.endsWithin();
+      assert.ok(run.out().includes('Starting the guard'), run.out());
+    }
+  } finally {
     rmSync(data, { recursive: true, force: true });
   }
 });
