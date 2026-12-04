@@ -5936,6 +5936,101 @@ person's own signature without changing the format, at the cost of a new
 signature every time an upstream changes a description. Offered to the
 founder as a later step, not built.
 
+Choices made in building it (4 December 2026), for the founder's review:
+
+**X550. The denial's action is `executor.tool-changed`, and the check
+comes straight after the one for an unruled tool.** "A denial named"
+reads as X15's does: the unruled tool's denial is named
+`executor.unlisted`, and that is its action. So the denial carries the
+action `executor.tool-changed` and no amount, its source is `rule`, and
+it names what was asked for (the arguments, the tool's name, the content
+rules and, where there is one, `executor.tool`). The agent is told with
+`red.prova/refused` set to `tool-changed`. The check comes before the
+amount, the content rules and the check before acting: a definition the
+administrator did not approve may have moved the amount, and nothing of
+the call is read under it. The other way: the rule's own action, with a
+code; it would read as a refusal by the permission.
+
+**X551. A listed definition that cannot be fingerprinted counts as
+changed.** One that holds a whole number beyond 2^53 - 1, or text that
+is not well-formed Unicode, is left out of the list and its call refused;
+the log's `seen` is `null`. The command refuses to approve it, since the
+pins file could not hold it (X539). Why: two readers would hold such a
+number differently, so its fingerprint would not say which definition
+was shown.
+
+**X552. The executor compares the parsed definitions, not their
+digests.** A listed definition is the approved one where the two are the
+same JSON value (`sameJson` of `rules.mjs`, whose meaning is the same
+text in the one form of RFC 8785): that is exactly where their
+fingerprints agree, given X551. The fingerprint seen is worked out after
+the list has gone on, for the log only. Why: the library's digest is
+asynchronous, and the filter of a list runs as each line or event is
+read, where waiting would let later messages overtake the list. The
+fingerprints in receipts, denials, the log and the command are the
+library's `argumentsFingerprint`, as X57.
+
+**X553. A ruled tool listed twice is logged once as
+`"event":"tool-changed"` with `"seen": null` and `"twice": true`, and
+counted page by page.** As X542 says "in one answer". The command flags
+such a tool under its line and refuses to approve it, since the executor
+leaves it out whatever is approved.
+
+**X554. The command's exit codes, and what it writes.** Without
+`--approve`, 0 where every ruled tool is `same` and 1 otherwise; with it,
+0 where the pins file was written and 1 where nothing was (every name
+refused, or each already approved as listed: such a name is not written
+again); 2 where it could not run. A name is refused and the others are
+still written. `--approve` and `--approve-all` together are refused. The
+file is written with two spaces of indent, every number as the tool
+server wrote it (as X51), and is read back strictly before it is written:
+one that would be over 4 MiB is not written.
+
+**X555. How the command reaches the tool server.** It sends `initialize`
+asking for the revision 2025-11-25 (the newest of those the local
+sessions name), with `clientInfo` `provared-mcp-executor tools`, then
+`notifications/initialized`, then `tools/list` page by page, at most
+1,000 pages; over HTTP it ends the session it was given with `DELETE`.
+Each request is given the settings' `timeout`. A program, stdio's or a
+local one, is started by the local sessions' code (`local.mjs`) with the
+program's environment; an HTTP upstream is asked as the executor asks
+it: no redirection followed, a 401 through OAuth renewed once and sent
+again. `--agent` is refused with stdio settings, required with
+`upstream.oauth`, and otherwise optional (it names the session's agent
+only). Where the tokens could not be written after a renewal, the command
+says so on its standard error.
+
+**X556. An entry of the pins file is a definition whose `name` is the
+entry's name.** Anything else stops the start, as a misspelt rule does
+(X66): such an entry could never match a listed tool.
+
+**X557. `keys` and a pins file not made yet.** Where the settings name
+`pins` and the file is missing or empty, `keys` says so and gives the
+command that makes it, and goes on; a pins file with problems stops
+`keys` before anything is written, as the rules file does. The
+fingerprint is printed on the standard error, since it goes into no
+permission (X549).
+
+**X558. `check` names the pins as
+`{"path", "approved", "notApproved", "notRuled"}`**, and `null` where
+the settings name none. Over HTTP it is one member for all agents, as the
+pins are.
+
+**X559. A rebuilt list drops a tool with a second name in other capitals
+whatever `hideUnlisted` says.** With `pins` and `hideUnlisted: false`,
+the list is rebuilt where before it was handed on as it came. A tool
+that carries `name` and `Name` is then dropped, as in a filtered list
+(X241): a client that ignores capitals could take it for a ruled tool
+shown under its approved name. Every other unruled tool is shown. The
+error the agent is given where such a list cannot be read
+(`LIST_NOT_READ`) now says that pinned tools are left out too.
+
+**X560. The command does not scrub.** It shows and writes the
+definitions as the upstream lists them, since the fingerprint is of that
+(X538). An upstream that puts the executor's credential or an agent's
+token into a definition puts it on the administrator's terminal and into
+the pins file. Stated in the README.
+
 ### 16.4 What it does not do
 
 - It checks what the agent is shown, not what the upstream does: an

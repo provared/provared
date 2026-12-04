@@ -1266,6 +1266,10 @@ GitHub. The rest is tested against the stand-ins only.
   a change, tested before a call is let through (see "Rules on the content
   of a change" below). Its fingerprint is named in every receipt and
   denial.
+- `pins`: optional; the path of the file of approved tool definitions
+  (see "Pinned tools" below). With it, a tool that has a rule in `tools`
+  is shown and called only while the tool server lists it as approved.
+  Without it, nothing changes.
 - `unlisted`: `refuse` (default) refuses a call to a tool no rule names and
   writes a denial named `executor.unlisted`; `forward` sends it on with no
   receipt and no denial, and the record then leaves those calls out. With
@@ -1490,6 +1494,115 @@ sent on with no content rule tested.
 The rule writer has to know the tool: which argument carries the whole new
 content, under which name the path is given, and which other tools reach
 the same file.
+
+## Pinned tools
+
+The executor lets a call through by the tool's name. What the agent's
+model is told about a tool, its description and the form of its
+arguments, comes from the tool server's answer to `tools/list`. The
+server can change that at any time: after an update, or on purpose, to
+steer the model. A changed tool keeps its name, so it keeps its rule, and
+the permission still lets it through.
+
+With pinned tools, the administrator approves each ruled tool's
+definition once. From then on, a tool whose definition is not the
+approved one is hidden and refused until someone approves it again.
+
+What it does:
+
+- The approved definitions are kept in a file of their own, named by
+  `pins` in the settings: `{"version": 1, "tools": {"<name>":
+  <definition>}}`, each definition exactly as the tool server listed it.
+- A tool's fingerprint is the SHA-256 of its whole definition, every
+  member included (`title`, `description`, `inputSchema`, `outputSchema`,
+  `annotations`, `icons`, `execution`, `_meta` and any other), written in
+  the one form of the JSON Canonicalization Scheme (RFC 8785). It is the
+  same form and digest as the fingerprint of the rules on content. The
+  file holds the definitions, not their fingerprints.
+- In every `tools/list` answer, page by page, a ruled tool whose
+  definition is not the approved one is left out. So is one with no
+  approved definition, and one listed twice in one page, under one name
+  or under two names that differ only in capitals. This holds whatever
+  `hideUnlisted` says: with `hideUnlisted: false`, tools that have no rule
+  are still shown. An answer the executor cannot read is not handed on;
+  the agent is answered with the error -32603.
+- The log says `"event":"tool-changed"` with the tool, the approved
+  fingerprint and the fingerprint seen (`approved` is `null` for a tool
+  with no approved definition; `seen` is `null` for one listed twice, or
+  holding a whole number beyond 9,007,199,254,740,991). It says so once,
+  and again only when another fingerprint is seen. Over HTTP the line
+  names the agent. Nothing is written to the book for a list.
+- The executor remembers, for each agent, whether each ruled tool was
+  last listed to it with its approved definition. A call to a tool last
+  listed otherwise, or to a ruled tool with no approved definition, is
+  refused before it reaches the tool server. The denial is named
+  `executor.tool-changed` (its action, as `executor.unlisted` is for a
+  tool no rule names), with the source `rule`. The model is told, as for
+  other refusals, with `red.prova/refused` set to `tool-changed`. The
+  memory is lost at a restart.
+- Every receipt and every denial of a call to a ruled tool names
+  `executor.tool`: the fingerprint of the tool's approved definition. A
+  denial for a tool with no approved definition names none.
+- At start, a ruled tool with no approved definition is warned about, with
+  the command that approves it. An entry for a tool that `tools` does not
+  name is warned about and ignored. A pins file that is missing, not
+  UTF-8 or not JSON, names a member twice, holds a whole number beyond
+  9,007,199,254,740,991, is not `version` 1, has another member at its top
+  level, or is over 4 MiB, stops the start.
+- `check` reports `pins`: the path, how many definitions are approved
+  (`approved`), the ruled tools with none (`notApproved`) and the entries
+  for tools that `tools` does not name (`notRuled`). `keys` prints the
+  pins file's own fingerprint, to write down beside the agent's keys.
+
+To approve, run:
+
+```sh
+provared-mcp-executor tools --config executor.json
+provared-mcp-executor tools --config executor.json --approve read_file
+provared-mcp-executor tools --config executor.json --approve-all
+```
+
+The command lists the tool server's tools as the executor reaches them:
+it starts the stdio executor's program, or an HTTP executor's local
+program, with its environment; or it asks the HTTP upstream with
+`upstream.credential`. Where the settings name `upstream.oauth`, it needs
+`--agent <name>` and uses that agent's own tokens, renewed as the
+executor renews them. Then it takes the state file's lock, so it is
+refused while the executor runs. For each ruled tool it prints one line:
+`same`, `changed`, `new` (no approved definition) or `missing` (not
+listed by the tool server), with both fingerprints. For each `changed`
+tool it then prints each member that differs, with the approved and the
+listed value in full.
+
+Without `--approve` it changes nothing, and ends with 0 where every ruled
+tool is `same`, and 1 otherwise. `--approve <name>` (it may be given more
+than once) writes the listed definition of that tool into the pins file;
+`--approve-all` writes every `new` or `changed` one. It writes through a
+temporary file and a rename, and keeps every other entry. It refuses a
+name that has no rule in `tools`, one that is not listed, one listed
+twice, and one holding a whole number beyond 9,007,199,254,740,991. It
+ends with 1 where nothing was written. Numbers are written as the tool
+server wrote them. The executor reads the pins file at start only:
+restart it after approving.
+
+What it does not do:
+
+- It checks what the agent is shown, not what the tool server does: a
+  server can behave differently under the same definition.
+- A call to a ruled tool that was not listed to that agent since the
+  start goes on to the ordinary checks; its receipt still names
+  `executor.tool`.
+- Resources and prompts are not pinned, nor are tools passed on with
+  `unlisted: "forward"`.
+- The pins file is protected only as the settings are: whoever can write
+  it can approve a definition.
+- Approving needs a restart.
+- The permission does not state the pins: the person signs which actions
+  the agent may take, and the pins are the administrator's settings, as
+  `tools` is.
+- The command shows and writes the definitions as the tool server lists
+  them. It does not take the upstream's credential or tokens out of
+  them.
 
 ## What the executor does with each call
 

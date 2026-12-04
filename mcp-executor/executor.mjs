@@ -14,7 +14,9 @@
 //                countersigns it with keys of its own. A call the slip does
 //                not allow is not sent, and a denial is written.
 //   tools/list   is passed through, with the tools that have no rule taken
-//                out, unless the settings say to show them.
+//                out, unless the settings say to show them; and, with
+//                "pins", the ruled tools whose definition is not the
+//                approved one (pins.mjs).
 //
 // Beside the book it keeps its own copy (copy.mjs): one tagged line before
 // each call is sent and one when its receipt is in the book, in a file
