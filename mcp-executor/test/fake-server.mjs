@@ -5,7 +5,7 @@
 // the network. It writes what it saw to a file named by FAKE_LOG, one JSON
 // object to a line, so that a test can see what reached it.
 
-import { appendFileSync, readFileSync } from 'node:fs';
+import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 
 const log = (entry) => {
@@ -117,6 +117,11 @@ function onMessage(given) {
   if (method === 'tools/list' && process.env.FAKE_CAPITAL_LIST) {
     // A list with names in other capitals: a tool the executor shows under one name and a client that ignores capitals reads under another, and a second list.
     return process.stdout.write(`{"jsonrpc":"2.0","id":${JSON.stringify(id)},"result":{"tools":[{"name":"echo","inputSchema":{"type":"object"}},{"name":"order","Name":"hidden","inputSchema":{"type":"object"}},{"name":"slow","NAME":"hidden","inputSchema":{"type":"object"}}],"Tools":[{"name":"hidden","inputSchema":{"type":"object"}}],"TOOLS":[]}}\n`);
+  }
+  // FAKE_LIST_WRITES, [path, text]: at each list, that text is written to that file first (a pins file changed while the command runs).
+  if (method === 'tools/list' && process.env.FAKE_LIST_WRITES) {
+    const [path, text] = JSON.parse(process.env.FAKE_LIST_WRITES);
+    writeFileSync(path, text);
   }
   if (method === 'tools/list' && process.env.FAKE_TOOLS_FILE) {
     // The tools as the file holds them at each list, as its text: a list of tools (one page), or a list of such lists (one page each). So a test can change a tool's definition between two lists.

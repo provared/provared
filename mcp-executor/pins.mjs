@@ -20,7 +20,7 @@
 import { argumentsFingerprint } from 'provared';
 import { readFileSync } from 'node:fs';
 import { untilFree } from './files.mjs';
-import { foldName, misspelt, repeatedName, unsafeInteger } from './jsonrpc.mjs';
+import { foldName, misspelt, repeatedName } from './jsonrpc.mjs';
 import { sameJson } from './rules.mjs';
 
 /** The document, in every receipt and denial of a call to a ruled tool, whose fingerprint is that of the tool's approved definition (a label). */
@@ -39,6 +39,47 @@ export function definitionFingerprint(definition) {
   return argumentsFingerprint(definition);
 }
 
+const SAFE = BigInt(Number.MAX_SAFE_INTEGER);
+
+/**
+ * The first number in a JSON text whose whole part lies beyond 2^53 - 1
+ * either way, written with a fraction or an exponent or not, or null (X551,
+ * X564). Two readers would hold such a number differently, or one reader
+ * two such numbers the same: 9007199254740992.0 and 9007199254740993.0 are
+ * one double. The text must already be known to be JSON.
+ */
+export function unsafeNumber(text) {
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (c === '"') {
+      let j = i + 1;
+      while (text[j] !== '"') j += text[j] === '\\' ? 2 : 1;
+      i = j;
+    } else if (c === '-' || (c >= '0' && c <= '9')) {
+      let j = i + 1;
+      while (j < text.length && /[0-9.eE+-]/.test(text[j])) j++;
+      const token = text.slice(i, j);
+      if (beyondSafe(token)) return token;
+      i = j - 1;
+    }
+  }
+  return null;
+}
+
+/** Whether the whole part of a JSON number's value lies beyond 2^53 - 1, worked out exactly from its digits. */
+function beyondSafe(token) {
+  const m = /^-?([0-9]+)(?:\.([0-9]+))?(?:[eE]([+-]?[0-9]+))?$/.exec(token);
+  if (!m) return false;
+  const digits = (m[1] + (m[2] ?? '')).replace(/^0+/, '');
+  if (digits === '') return false;
+  // The value is digits × 10^shift; its whole part has digits.length + shift digits.
+  const shift = Number(m[3] ?? '0') - (m[2] ?? '').length;
+  const whole = digits.length + shift;
+  if (whole <= 0) return false;
+  if (whole > 16) return true;
+  return BigInt(shift >= 0 ? digits + '0'.repeat(shift) : digits.slice(0, whole)) > SAFE;
+}
+
 /** A JSON text read again with every number kept as written (JSON.rawJSON), so that writing it back changes no digit (X51). */
 export function exactly(text) {
   return JSON.parse(text, (k, v, context) => (typeof v === 'number' ? JSON.rawJSON(context.source) : v));
@@ -47,7 +88,7 @@ export function exactly(text) {
 /**
  * Read a pins file strictly (X539): UTF-8 with a strict decoder (a
  * byte-order mark at the start is dropped, as for the settings), JSON, no
- * member named twice, no whole number beyond 9,007,199,254,740,991,
+ * member named twice, no number beyond 9,007,199,254,740,991 (X564),
  * "version" 1, "tools" an object, no other member at the top, at most 4
  * MiB. Each entry is a definition whose "name" is the entry's name.
  * Gives {tools: Map of name to definition, parsed, text, problems}.
@@ -70,7 +111,7 @@ export function readPins(input) {
   }
   const twice = repeatedName(clean);
   if (twice !== null) return no(`The pins file names the member ${JSON.stringify(twice)} twice in one object.`);
-  if (unsafeInteger(clean) !== null) return no('The pins file holds a whole number beyond 9,007,199,254,740,991, which two readers would hold differently.');
+  if (unsafeNumber(clean) !== null) return no('The pins file holds a number beyond 9,007,199,254,740,991, which two readers would hold differently.');
   if (!isObject(parsed)) return no('The pins file must be a JSON object: {"version": 1, "tools": {...}}.');
   const problems = [];
   for (const k of Object.keys(parsed)) if (!['version', 'tools'].includes(k)) problems.push(`${JSON.stringify(k)}: is not part of a pins file.`);
@@ -158,7 +199,7 @@ function named(t) {
  * is left out (X540). Where one name is listed twice, or two names differ
  * only as foldName folds them and one of them is ruled, every tool under
  * that name is left out: the executor cannot tell which one the client
- * keeps. A definition that holds a whole number beyond 2^53 - 1 is taken as
+ * keeps. A definition that holds a number beyond 2^53 - 1 is taken as
  * changed: two readers would hold it differently (X551).
  *
  * What was seen is remembered for the agent (agent.listed: for each ruled
@@ -186,7 +227,7 @@ export function pinnedTools(tools, settings, pins, agent) {
     if (!settings.tools.has(t.name)) return true;
     const pin = pins.definitions.get(t.name) ?? null;
     const raw = JSON.stringify(t);
-    const unsafe = unsafeInteger(raw) !== null;
+    const unsafe = unsafeNumber(raw) !== null;
     const value = JSON.parse(raw);
     const same = pin !== null && !unsafe && sameJson(value, pin.definition);
     agent.listed.set(t.name, same);

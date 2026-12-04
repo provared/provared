@@ -11,22 +11,23 @@
 // the state file's lock, so that it is refused beside a running executor
 // (X285, as "upstream --forget" is, X506).
 
-import { existsSync, readFileSync } from 'node:fs';
+import { randomBytes } from 'node:crypto';
+import { chmodSync, closeSync, existsSync, fsyncSync, openSync, readFileSync, renameSync, rmSync, statSync, writeSync } from 'node:fs';
 import http from 'node:http';
 import https from 'node:https';
 import { readProgramEnvironment, readSettings, resolveProgram } from './executor.mjs';
-import { replaceFile, untilFree } from './files.mjs';
+import { untilFree } from './files.mjs';
 import { ANSWER_LIMIT, readHttpSettings, readUpstreamCredential, sseReader } from './http.mjs';
-import { foldName, misspelt, readMessage, unsafeInteger } from './jsonrpc.mjs';
+import { foldName, misspelt, readMessage } from './jsonrpc.mjs';
 import { SESSION_IDLE, openLocalSessions } from './local.mjs';
 import { lockState } from './lock.mjs';
-import { MAX_PINS_BYTES, definitionFingerprint, exactly, readPins } from './pins.mjs';
+import { MAX_PINS_BYTES, definitionFingerprint, exactly, readPins, unsafeNumber } from './pins.mjs';
 import { sameJson } from './rules.mjs';
 import { openUpstreamOAuth, printable } from './upstream-oauth.mjs';
 
-/** The revision of the protocol the command asks for in its "initialize" (X552). */
+/** The revision of the protocol the command asks for in its "initialize" (X555). */
 export const TOOLS_PROTOCOL_VERSION = '2025-11-25';
-/** The most pages of tools/list the command reads (X553). */
+/** The most pages of tools/list the command reads (X555). */
 export const MAX_PAGES = 1000;
 const SESSION_ID = /^[\x21-\x7e]{1,512}$/;
 
@@ -41,6 +42,15 @@ function named(t) {
 
 /** A value for the terminal: its JSON text, with no control character as it is (X517). */
 const shown = (v) => (v === undefined ? '(absent)' : printable(JSON.stringify(v)));
+
+/** A character that printable writes as \u escapes and that JSON.stringify leaves as it is: DEL, a C1 control, a format character, a line or paragraph separator. */
+const UNSEEN_IN_JSON = /[\x7f-\x9f\p{Cf}\p{Zl}\p{Zp}]/gu;
+/**
+ * A JSON text with each such character written as \u escapes (X562). They
+ * can stand only inside strings, so the parsed value, and with it every
+ * fingerprint, is the same; a person who opens the file sees them.
+ */
+const escapeUnseen = (text) => text.replace(UNSEEN_IN_JSON, (c) => [...Array(c.length).keys()].map((k) => `\\u${c.charCodeAt(k).toString(16).padStart(4, '0')}`).join(''));
 
 /** A local program, as the stdio executor or an HTTP executor's local sessions start it: one session. */
 async function localLink(settings, log, agent) {
@@ -233,45 +243,88 @@ export async function listTools(link, version) {
   return pages;
 }
 
-/** The pins file as it is: {exact (the parsed file, numbers as written), definitions: Map of name to {definition, fingerprint}}; an empty one where there is none yet. Throws where it has problems. */
+/** The pins file as it is: {bytes (as read, or null where there is no file), exact (the parsed file, numbers as written), definitions: Map of name to {definition, fingerprint}}; an empty one where there is none yet. Throws where it has problems. */
 async function currentPins(path) {
-  let bytes = Buffer.alloc(0);
-  if (existsSync(path)) bytes = untilFree(() => readFileSync(path));
-  if (bytes.length === 0) return { exact: { version: 1, tools: {} }, definitions: new Map() };
+  const bytes = readOrNull(path);
+  if (bytes === null || bytes.length === 0) return { bytes, exact: { version: 1, tools: {} }, definitions: new Map() };
   const { tools, text, problems } = readPins(bytes);
   if (problems.length) throw new Error(`The pins file ${path} has problems, so nothing was compared or written:\n- ${problems.join('\n- ')}`);
   const definitions = new Map();
   for (const [name, definition] of tools) definitions.set(name, { definition, fingerprint: await definitionFingerprint(definition) });
-  return { exact: exactly(text), definitions };
+  return { bytes, exact: exactly(text), definitions };
+}
+
+/** A file's bytes, or null where there is none. */
+function readOrNull(path) {
+  return existsSync(path) ? untilFree(() => readFileSync(path)) : null;
+}
+
+/**
+ * Write the pins file whole (X563): to a temporary file of a name of its own
+ * beside it, flushed to the disk, with the mode of the file it replaces,
+ * then renamed over it; but only where the file is still what the command
+ * read ("before": its bytes, or null where there was none). Gives false,
+ * writing nothing, where it changed meanwhile.
+ */
+function writePins(path, text, before) {
+  const same = (now) => (now === null ? before === null : before !== null && now.equals(before));
+  if (!same(readOrNull(path))) return false;
+  const mode = existsSync(path) ? statSync(path).mode & 0o777 : 0o666;
+  const temporary = `${path}.${randomBytes(8).toString('hex')}.tmp`;
+  try {
+    const fd = untilFree(() => openSync(temporary, 'wx', mode));
+    try {
+      writeSync(fd, text);
+      fsyncSync(fd);
+    } finally {
+      closeSync(fd);
+    }
+    // The mode as the file it replaces had it, whatever the umask took off.
+    if (existsSync(path)) chmodSync(temporary, mode);
+    if (!same(readOrNull(path))) {
+      rmSync(temporary, { force: true });
+      return false;
+    }
+    untilFree(() => renameSync(temporary, path));
+  } catch (e) {
+    rmSync(temporary, { force: true });
+    throw e;
+  }
+  return true;
 }
 
 /**
  * Compare each ruled tool with the pins file: {name, status ("same",
  * "changed", "new" or "missing"), approved, listed (fingerprints, or null),
  * exact (the definition as listed, numbers as written), value (the same,
- * read as JSON reads it), twice, unreadable}.
+ * read as JSON reads it), twice, pages (listed on more than one page),
+ * unreadable}. The first definition met is the one compared.
  */
 async function compare(settings, pins, pages) {
   const listed = new Map();
   const twice = new Set();
+  const onPages = new Map();
   for (const page of pages) {
     const counts = new Map();
     for (const t of page) if (named(t)) counts.set(foldName(t.name), (counts.get(foldName(t.name)) ?? 0) + 1);
-    for (const [folded, count] of counts) if (count > 1) twice.add(folded);
+    for (const [folded, count] of counts) {
+      if (count > 1) twice.add(folded);
+      onPages.set(folded, (onPages.get(folded) ?? 0) + 1);
+    }
     for (const t of page) if (named(t) && !listed.has(t.name)) listed.set(t.name, t);
   }
   const out = [];
   for (const name of settings.tools.keys()) {
     const pin = pins.definitions.get(name) ?? null;
     const exact = listed.get(name);
-    const row = { name, approved: pin?.fingerprint ?? null, listed: null, pin, exact, value: undefined, twice: twice.has(foldName(name)), unreadable: null };
+    const row = { name, approved: pin?.fingerprint ?? null, listed: null, pin, exact, value: undefined, twice: twice.has(foldName(name)), pages: (onPages.get(foldName(name)) ?? 0) > 1, unreadable: null };
     if (exact === undefined) {
       out.push({ ...row, status: 'missing' });
       continue;
     }
     const raw = JSON.stringify(exact);
     row.value = JSON.parse(raw);
-    if (unsafeInteger(raw) !== null) row.unreadable = 'it holds a whole number beyond 9,007,199,254,740,991, which two readers would hold differently';
+    if (unsafeNumber(raw) !== null) row.unreadable = 'it holds a number beyond 9,007,199,254,740,991, which two readers would hold differently';
     else {
       try {
         row.listed = await definitionFingerprint(row.value);
@@ -285,13 +338,18 @@ async function compare(settings, pins, pages) {
   return out;
 }
 
-/** The lines that show a comparison (X546): one for each ruled tool, and for each changed one the members that differ, each with both values in full. */
+/** The lines that show a comparison (X546): one for each ruled tool; for each changed one the members that differ, each with both values in full; for each new one every member, in full (X562). */
 function describe(rows) {
   const lines = [];
   for (const r of rows) {
     lines.push(`${r.status} ${r.name}: approved ${r.approved ?? 'none'}, listed ${r.listed ?? (r.exact === undefined ? 'none' : 'not fingerprinted')}`);
     if (r.unreadable) lines.push(`  the listed definition cannot be approved: ${r.unreadable}.`);
     if (r.twice) lines.push('  listed twice in one page, or beside a name that differs only in capitals: the executor leaves every one of them out of the list, whatever is approved.');
+    if (r.pages) lines.push('  listed on more than one page: the executor judges each page and keeps what the last one listed, so the command does not approve it. The definition shown is the first.');
+    if (r.status === 'new') {
+      for (const [k, v] of Object.entries(r.value)) lines.push(`  ${printable(k)}, listed: ${shown(v)}`);
+      continue;
+    }
     if (r.status !== 'changed') continue;
     const a = r.pin.definition;
     const b = r.value;
@@ -369,7 +427,7 @@ export async function toolsCommand({ config, root, isHttp, agent, approve, appro
 
   const rows = await compare(settings, pins, pages);
   for (const line of describe(rows)) out.write(`${line}\n`);
-  if (approve.length === 0 && !approveAll) return rows.every((r) => r.status === 'same') ? 0 : 1;
+  if (approve.length === 0 && !approveAll) return rows.every((r) => r.status === 'same' && !r.twice && !r.pages) ? 0 : 1;
 
   // What to write: each name given, or every ruled tool listed whose definition is not the approved one.
   const byName = new Map(rows.map((r) => [r.name, r]));
@@ -381,6 +439,7 @@ export async function toolsCommand({ config, root, isHttp, agent, approve, appro
     else if (r.status === 'missing') out.write(`Refused: "${name}" is not listed by the tool server, so there is nothing to approve.\n`);
     else if (r.unreadable) out.write(`Refused: "${name}" cannot be approved: ${r.unreadable}.\n`);
     else if (r.twice) out.write(`Refused: "${name}" is listed twice in one page, or beside a name that differs only in capitals, so the executor would leave it out whatever is approved.\n`);
+    else if (r.pages) out.write(`Refused: "${name}" is listed on more than one page, so which definition the executor keeps depends on the order of the pages.\n`);
     else if (r.status === 'same') out.write(`"${name}" is approved already, as listed.\n`);
     else writing.push(r);
   }
@@ -388,16 +447,22 @@ export async function toolsCommand({ config, root, isHttp, agent, approve, appro
     out.write(`Nothing was written to ${settings.pins}.\n`);
     return 1;
   }
-  const next = { ...pins.exact, version: 1, tools: { ...(isObject(pins.exact.tools) ? pins.exact.tools : {}) } };
-  for (const r of writing) next.tools[r.name] = r.exact;
-  const text = `${JSON.stringify(next, null, 2)}\n`;
-  // What is written must read back as a pins file: within 4 MiB, and strict.
+  // Built as entries, never by assignment: a tool may be named "__proto__", which assignment would take as the object's prototype (L1 of the review).
+  const entries = new Map(Object.entries(isObject(pins.exact.tools) ? pins.exact.tools : {}));
+  for (const r of writing) entries.set(r.name, r.exact);
+  const next = { ...pins.exact, version: 1, tools: Object.fromEntries(entries) };
+  const text = escapeUnseen(`${JSON.stringify(next, null, 2)}\n`);
+  // What is written must read back as a pins file: within 4 MiB, strict, and holding each definition written.
   const check = readPins(Buffer.from(text));
-  if (Buffer.byteLength(text) > MAX_PINS_BYTES || check.problems.length) {
-    out.write(`Nothing was written to ${settings.pins}: ${check.problems.join(' ') || `the file would be longer than ${MAX_PINS_BYTES} bytes.`}\n`);
+  const lost = check.problems.length ? [] : writing.filter((r) => !check.tools.has(r.name) || !sameJson(check.tools.get(r.name), r.value)).map((r) => r.name);
+  if (Buffer.byteLength(text) > MAX_PINS_BYTES || check.problems.length || lost.length) {
+    out.write(`Nothing was written to ${settings.pins}: ${check.problems.join(' ') || (lost.length ? `the file would not hold ${lost.map((n) => shown(n)).join(', ')} as listed.` : `the file would be longer than ${MAX_PINS_BYTES} bytes.`)}\n`);
     return 1;
   }
-  replaceFile(settings.pins, text);
+  if (!writePins(settings.pins, text, pins.bytes)) {
+    out.write(`Nothing was written to ${settings.pins}: it changed while the command ran. Run the command again.\n`);
+    return 1;
+  }
   out.write(`Approved, and written to ${settings.pins}: ${writing.map((r) => `"${r.name}" (${r.listed})`).join(', ')}. The executor reads the pins file at start only: restart it.\n`);
   return 0;
 }
