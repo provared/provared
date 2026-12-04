@@ -16,7 +16,7 @@ import { test } from 'node:test';
 const { checkBook } = await import('provared');
 const { httpWorld, openHttpWorld, call, request, post, rawRequest, auth, beginSession, META, TOKEN } = await import('./http-world.mjs');
 const { CODES } = await import('../jsonrpc.mjs');
-const { readHttpSettings } = await import('../http.mjs');
+const { NOT_ITS_ANSWER, readHttpSettings } = await import('../http.mjs');
 const { until } = await import('./world.mjs');
 
 const SLIPS = { beta: { actions: ['provared.data.read'] } };
@@ -202,7 +202,7 @@ test('tasks: without allowTasks, the upstream\'s offer of tasks does not reach t
   }
 });
 
-test('tasks: without allowTasks, an answer that holds no result, to server/discover, initialize or (hideUnlisted false) tools/list, is handed on as it came, with its status: a page that is not JSON, an empty body, a JSON-RPC error', async () => {
+test('tasks: without allowTasks, an answer that holds no result, to server/discover, initialize or (hideUnlisted false) tools/list, keeps its status: a page that is not JSON is replaced by the executor\'s own error (X561); an empty body and a JSON-RPC error go on as they came', async () => {
   const page = { status: 404, headers: { 'content-type': 'text/html' }, body: '<html><body>Not found</body></html>' };
   const w = await httpWorld({ config: { hideUnlisted: false } });
   try {
@@ -210,13 +210,14 @@ test('tasks: without allowTasks, an answer that holds no result, to server/disco
       w.upstream.rawAnswer(method, page);
       const got = await request(w, 'alpha', method, {}, { id: 'd' });
       assert.equal(got.status, 404, method);
-      assert.equal(got.type, 'text/html', method);
-      assert.equal(got.body, page.body, method);
+      assert.match(got.type, /^application\/json/, method);
+      assert.equal(got.json.id, 'd', method);
+      assert.equal(got.json.error.message, NOT_ITS_ANSWER, method);
     }
     w.upstream.rawList(page);
     const listed = await request(w, 'alpha', 'tools/list', {}, { id: 'l' });
     assert.equal(listed.status, 404);
-    assert.equal(listed.body, page.body, 'tools/list');
+    assert.equal(listed.json.error.message, NOT_ITS_ANSWER, 'tools/list');
     w.upstream.rawAnswer('server/discover', { status: 404, headers: {}, body: '' });
     const empty = await request(w, 'alpha', 'server/discover', {}, { id: 'e' });
     assert.equal(empty.status, 404);

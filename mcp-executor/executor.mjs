@@ -32,7 +32,7 @@ import { basename, delimiter, dirname, isAbsolute, resolve } from 'node:path';
 import { argumentsFingerprint, checkBook, countersign, denialCodes, entryLine, fingerprint, fromBase64url, identifierFingerprint, openRecorder, randomId, thumbprint } from 'provared';
 import { countersignatureFingerprint, loadCopyKey, openCopy, readCopy, stubIsSending, unfinished } from './copy.mjs';
 import { aboutSlip, bookFile, loadKeyFile, readIfThere, slipFrom, untilFree } from './files.mjs';
-import { CODES, MAX_LINE_BYTES, foldName, idKey, isId, misspelt, notificationLine, oneLine, readLines, readMessage, repeatedName, responseLine, responseText, spliceId, topLevelId, unsafeInteger } from './jsonrpc.mjs';
+import { CODES, MAX_LINE_BYTES, errorAnswer, foldName, idKey, isId, misspelt, notificationLine, oneLine, readLines, readMessage, repeatedName, responseLine, responseText, spliceId, topLevelId, unsafeInteger } from './jsonrpc.mjs';
 import { LOCK_WAIT_MS, lockFiles } from './lock.mjs';
 import { TOOL_CHANGED_ACTION, TOOL_PIN_DOCUMENT, describePins, exactly, loadPins, pinWarnings, pinnedTools, refusedAsChanged } from './pins.mjs';
 import { RULES_DOCUMENT, RULE_DOCUMENT, RULES_ENTRY_PREFIX, TOOL_NAME, lookUp, readPointer, readRules, rulesFingerprint, statesContentRules, testCall } from './rules.mjs';
@@ -2220,7 +2220,9 @@ export async function openExecutor(config, more = {}) {
           // Not a message the executor can read strictly. Where its top-level id can
           // still be found and names a request in flight, the raw bytes go to the
           // client under the client's id; a tool call then gets a receipt that says
-          // the answer could not be read. Otherwise the line is handed on as it is.
+          // the answer could not be read. Otherwise the line is dropped, with this
+          // one log line marked "dropped", unless it is an error answer and nothing
+          // more (X561).
           let text = null;
           try {
             text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(line);
@@ -2229,15 +2231,18 @@ export async function openExecutor(config, more = {}) {
           }
           const found = text === null ? null : topLevelId(text);
           const entry = found ? entryFor(found.value) : undefined;
-          log({ event: 'server-line-not-read', code: read.refused.code, ...(entry ? { matched: entry.kind } : {}) });
-          if (entry?.kind === 'call' && entry.call.state === 'sent' && entry.call.settle) return entry.call.settle({ kind: 'unreadable', text, errorText: UNREADABLE_ANSWER });
+          const settles = entry?.kind === 'call' && entry.call.state === 'sent' && entry.call.settle;
+          const handed = settles || (entry && entry.kind !== 'call') || (text !== null && errorAnswer(text));
+          log({ event: 'server-line-not-read', code: read.refused.code, ...(entry ? { matched: entry.kind } : {}), ...(handed ? {} : { dropped: true }) });
+          if (settles) return entry.call.settle({ kind: 'unreadable', text, errorText: UNREADABLE_ANSWER });
           // A list of tools that is to be filtered and cannot be read is not handed on: it would show the agent the tools the executor is to hide.
           if (entry?.kind === 'list') return listNotRead(found.value, entry);
           if (entry && entry.kind !== 'call') {
             forget(found.value);
             return toClient(forClient(text, entry.id));
           }
-          return toClient(Buffer.concat([line, Buffer.from('\n')]));
+          if (handed) return toClient(Buffer.concat([line, Buffer.from('\n')]));
+          return;
         }
         const m = read.message;
         if (read.kind === 'response') {
@@ -2271,7 +2276,11 @@ export async function openExecutor(config, more = {}) {
             forget(m.id);
             return toClient(forClient(read.text, entry.id));
           }
+          // A response under an id the executor did not give, or no longer holds, answers nothing the agent asked through the executor: a server could otherwise answer under an id it guesses the agent's client uses, past the filter of the list (X561). An error answer and nothing more still goes on.
+          if (errorAnswer(read.text)) return toClient(Buffer.concat([line, Buffer.from('\n')]));
+          return log({ event: 'server-answer-dropped', reason: 'not-in-flight' });
         }
+        // A request or a notification of the server's own.
         toClient(Buffer.concat([line, Buffer.from('\n')]));
       },
       onTooLong: (length) => log({ event: 'server-line-dropped', code: 'too-long', length }),

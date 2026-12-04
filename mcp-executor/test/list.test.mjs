@@ -121,14 +121,15 @@ test('HTTP: a list of tools the executor cannot read is not handed on, as a JSON
   }
 });
 
-// What stays (X250): the executor answers for a list only where it can match the answer to the request. These hold the limit as it is, and are not a promise.
+// X250: the executor answers for a list only where it can match the answer to the request. A line it cannot match answers nothing in flight, and is dropped (X561): the request is not answered, and the line is not handed on.
 for (const how of ['id-twice', 'no-id', 'null-id', 'batch', 'bom']) {
-  test(`stdio: a list of tools on a line the executor cannot match to the request (${how}) is handed on as it was, and the request is not answered`, async () => {
+  test(`stdio: a list of tools on a line the executor cannot match to the request (${how}) is dropped, and the request is not answered`, async () => {
     const w = await world({ env: { FAKE_ODD_LIST: { value: how } } });
     try {
       const answer = w.client.request('tools/list', {}, { id: 'list-1', timeout: 1500 }).then(() => 'answered', () => 'not answered');
-      await until(() => w.client.rawText.includes('hidden'));
+      await until(() => w.logs.some((e) => e.event === 'server-line-not-read' && e.dropped === true));
       assert.equal(await answer, 'not answered');
+      assert.ok(!w.client.rawText.includes('hidden'));
       assert.equal(w.logs.filter((e) => e.event === 'tools-list-not-read').length, 0);
       assert.equal((await w.client.call('echo', { a: 1 })).result?.isError, undefined, 'the executor goes on');
     } finally {
@@ -137,7 +138,7 @@ for (const how of ['id-twice', 'no-id', 'null-id', 'batch', 'bom']) {
   });
 }
 
-test('HTTP: a list of tools in an event the executor cannot match to the request (no id, another id, a list of messages) is handed on as it was', async () => {
+test('HTTP: a list of tools in an event the executor cannot match to the request (no id, another id, a list of messages) is dropped (X561)', async () => {
   const w = await httpWorld();
   const tools = '{"tools":[{"name":"echo"},{"name":"hidden"}]}';
   try {
@@ -146,9 +147,10 @@ test('HTTP: a list of tools in an event the executor cannot match to the request
       const got = await request(w, 'alpha', 'tools/list', {}, { id: 'mine' });
       assert.equal(got.status, 200, how);
       assert.match(got.type, /^text\/event-stream/, how);
-      assert.ok(got.body.includes('hidden') && !got.body.includes('"mine"'), `${how}: ${got.body.slice(0, 200)}`);
+      assert.ok(!got.body.includes('hidden') && !got.body.includes('"mine"'), `${how}: ${got.body.slice(0, 200)}`);
     }
     assert.equal(w.logs.filter((e) => e.event === 'tools-list-not-read').length, 0);
+    assert.deepEqual(w.logs.filter((e) => e.event === 'server-answer-dropped').map((e) => e.reason), ['not-read', 'not-in-flight', 'not-read']);
   } finally {
     await w.close();
   }

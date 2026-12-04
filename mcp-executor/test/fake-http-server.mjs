@@ -80,7 +80,8 @@ export function startFakeUpstream({ token = null, path = '/mcp' } = {}) {
       seen.push({ method: 'GET', headers: req.headers });
       if (req.headers['last-event-id'] === 'fast' || req.headers['mcp-session-id'] === 'fast') {
         // A stream as fast as the client takes it: 64 KiB events for as long as the connection lasts (the review's case of an agent that reads nothing).
-        const big = 'y'.repeat(65536);
+        // Each event a notification, which goes on to the agent (a text that is not a message would be dropped, X561).
+        const event = `data: ${JSON.stringify({ jsonrpc: '2.0', method: 'notifications/message', params: { level: 'info', data: 'y'.repeat(65536) } })}\n\n`;
         state.fastBytes = 0;
         state.fastClosed = false;
         res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store' });
@@ -90,8 +91,8 @@ export function startFakeUpstream({ token = null, path = '/mcp' } = {}) {
         const pump = () => {
           for (;;) {
             if (res.destroyed) return;
-            const ok = res.write(`data: ${big}\n\n`);
-            state.fastBytes += big.length + 8;
+            const ok = res.write(event);
+            state.fastBytes += event.length;
             if (!ok) return res.once('drain', pump);
           }
         };
@@ -108,6 +109,11 @@ export function startFakeUpstream({ token = null, path = '/mcp' } = {}) {
       }
       // The status of every task it holds, for whoever opens a stream: it keeps one store of tasks for every caller with its token.
       for (const t of tasks.values()) send({ jsonrpc: '2.0', method: 'notifications/tasks/status', params: { taskId: t.taskId, status: t.status } }, `id: task-${t.taskId}\n`);
+      // With "streamExtra", each of these texts as the data of an event, then a notification that marks their end.
+      if (state.streamExtra) {
+        for (const text of state.streamExtra) send(text);
+        send({ jsonrpc: '2.0', method: 'notifications/message', params: { level: 'info', data: 'extra-done' } });
+      }
       return;
     }
     if (req.method === 'DELETE') {
@@ -139,6 +145,11 @@ export function startFakeUpstream({ token = null, path = '/mcp' } = {}) {
         if (asked) {
           asks.delete(m.id);
           asked(m);
+        }
+        // With "noticeAnswer", the answer exactly as the test gives it: {status, headers, body}.
+        if (state.noticeAnswer) {
+          res.writeHead(state.noticeAnswer.status, state.noticeAnswer.headers);
+          return res.end(state.noticeAnswer.body);
         }
         res.writeHead(202);
         return res.end();
@@ -424,6 +435,14 @@ export function startFakeUpstream({ token = null, path = '/mcp' } = {}) {
         /** Offer tasks, from now on: capabilities.tasks, and "order" as a tool that may be called as a task. */
         offerTasks: () => {
           state.offerTasks = true;
+        },
+        /** Send, from now on, these texts as events on every GET stream, then a notification "extra-done"; null: none. */
+        streamExtra: (texts) => {
+          state.streamExtra = texts;
+        },
+        /** Answer, from now on, a notification or a client's response with exactly this: {status, headers, body}; null: 202 and no body. */
+        noticeAnswer: (answer) => {
+          state.noticeAnswer = answer;
         },
         /** Send, from now on, a request of its own (roots/list) on every GET stream too. */
         askOnStream: () => {

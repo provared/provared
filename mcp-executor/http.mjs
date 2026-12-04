@@ -112,6 +112,16 @@ const CLIENT_CAPABILITIES = 'io.modelcontextprotocol/clientCapabilities';
 const RELATED_TASK = 'io.modelcontextprotocol/related-task';
 /** The answer, under the agent's id, where the upstream's list of tasks could not be read. */
 export const TASKS_NOT_READ = 'The tool server\'s list of tasks could not be read by the executor, which is to leave out of it the tasks that are not this agent\'s. So the list was not handed on.';
+/** Bytes read as strict UTF-8, or null. */
+const utf8OrNull = (bytes) => {
+  try {
+    return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
+  } catch {
+    return null;
+  }
+};
+/** The answer, under the agent's id, where the upstream answered a request with a body that is not its response (another id, or a text that cannot be read strictly) (X561). */
+export const NOT_ITS_ANSWER = 'The tool server answered this request with a message that is not its response (another id, or a message that could not be read), so it was not handed on.';
 /** The most tasks the executor remembers for one agent; past it that agent's oldest is forgotten, and asking for it is refused. */
 export const MAX_TASKS = 1000;
 /** The most ids of events (of the upstream's streams) the executor remembers giving one agent, so that a Last-Event-ID it names goes on; past it the oldest is forgotten. */
@@ -1289,6 +1299,8 @@ export async function openHttpExecutor(config, more = {}) {
               }
               gaveEvent(agent, eventIdOf(event.raw));
               const foundId = read.refused ? topLevelId(event.data)?.value : m?.id;
+              // Only a request or a notification read strictly, or the response under this exchange's own id, goes to the agent; any other response, and any event that cannot be read strictly, is dropped unless it is an error answer and nothing more (X561). The stream the agent opens with GET carries no request of the executor's, so no response on it goes on.
+              const dropping = (read.refused || read.kind === 'response') && !(serverId !== undefined && foundId === serverId) && !errorAnswer(event.data);
               if (serverId !== undefined && (read.kind === 'response' || (read.refused && foundId !== undefined))) {
                 if (foundId === serverId) {
                   if (kind === 'call') {
@@ -1310,7 +1322,11 @@ export async function openHttpExecutor(config, more = {}) {
                   }
                   return toAgentScrubbed(eventWith(headOf(event.raw), filtered ? filtered.text : (spliceId(event.data, clientId) ?? event.data)));
                 }
-                if (kind === 'call') agent.log({ event: 'upstream-other-id', id: typeof foundId === 'string' ? foundId.slice(0, 80) : foundId });
+                if (kind === 'call' && !dropping) agent.log({ event: 'upstream-other-id', id: typeof foundId === 'string' ? foundId.slice(0, 80) : foundId });
+              }
+              if (dropping) {
+                agent.log({ event: 'server-answer-dropped', reason: read.refused ? 'not-read' : 'not-in-flight' });
+                return;
               }
               if (m && read.kind === 'request') askedOf(ctx, m);
               toAgentScrubbed(event.raw);
@@ -1361,6 +1377,14 @@ export async function openHttpExecutor(config, more = {}) {
           if (res.destroyed && kind !== 'call') return done();
           const bytes = Buffer.concat(chunks);
           if (kind === 'other') {
+            // A body that answers a notification, or the agent's response, carries no answer of the executor's: only a request or a notification read strictly, or an error answer and nothing more, goes on; anything else is dropped and the status alone is handed on (X561).
+            const other = bytes.length === 0 ? null : readMessage(bytes, { strictNumbers: false });
+            if (other && (other.refused || other.kind === 'response') && !errorAnswer(other.refused ? utf8OrNull(bytes) : other.text)) {
+              agent.log({ event: 'server-answer-dropped', reason: other.refused ? 'not-read' : 'not-in-flight' });
+              const { 'content-type': _type, ...rest } = returned;
+              res.writeHead(status, rest);
+              return done(res.end());
+            }
             if (bytes.length === 0) {
               res.writeHead(status, returned);
               return done(res.end());
@@ -1420,6 +1444,12 @@ export async function openHttpExecutor(config, more = {}) {
           if (list && !filtered && !(m && read.kind === 'response' && foundId === serverId && Object.hasOwn(m, 'error')) && !errorAnswer(text) && !passes(read, m)) {
             agent.log({ event: list.notRead });
             out = list.answer();
+            own = true;
+          }
+          // Any other body that is not the response under the executor's id, nor a request or a notification read strictly, nor an error answer and nothing more, is not handed on: the agent is answered with the executor's own error under its id (X561).
+          if (!own && (read.refused || read.kind === 'response') && foundId !== serverId && !errorAnswer(text)) {
+            agent.log({ event: 'server-answer-dropped', reason: read.refused ? 'not-read' : 'not-in-flight' });
+            out = responseText(clientId, { error: { code: CODES.internal, message: NOT_ITS_ANSWER } });
             own = true;
           }
           if (!own && m && read.kind === 'request') askedOf(ctx, m);

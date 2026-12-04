@@ -161,29 +161,29 @@ test('X37: a receipt written at a restart names executor.written-late, keeps the
   }
 });
 
-test('F1: a server line with "id" twice at the top level matches no call: it is handed on as it is, and the call ends by the timeout with a "no answer" receipt', async () => {
+test('F1: a server line with "id" twice at the top level matches no call: it is dropped (X561), and the call ends by the timeout with a "no answer" receipt', async () => {
   const w = await world({ config: { timeout: 3000, tools: { twoids: { action: 'tool.run' } } } });
   try {
     const r = await w.client.request('tools/call', { name: 'twoids' }, { id: 't1' });
     assert.equal(r.error.code, 1002, 'the call ended by the timeout');
-    const raw = rawLines(w).find((l) => l.includes('"id":"provared-'));
-    assert.ok(raw, 'the line was handed on unmatched, under the executor\'s id');
+    assert.ok(!rawLines(w).some((l) => l.includes('"id":"provared-')), 'the line was not handed on');
     assert.ok(!rawLines(w).some((l) => l.includes('"id":"t1","id"')), 'nothing was spliced into it');
     const [stub] = stubsOf(await bookOf(w));
     assert.match(Buffer.from(JSON.stringify(docs(stub))).toString(), /provared\.error/);
     assert.equal(docs(stub)['provared.error'], await identifierFingerprint(`The tool server gave no answer within 3000 ms, so the executor cancelled the call (call ${w.logs.find((e) => e.event === 'taken').call}). Its outcome is not known.`));
-    assert.ok(w.logs.some((e) => e.event === 'server-line-not-read' && e.matched === undefined));
+    assert.ok(w.logs.some((e) => e.event === 'server-line-not-read' && e.matched === undefined && e.dropped === true));
   } finally {
     await w.close();
   }
 });
 
-test('F2: a batch (a line that is not one object) from the server is not a message: handed on unmatched, and the call ends by the timeout with a "no answer" receipt', async () => {
+test('F2: a batch (a line that is not one object) from the server is not a message: dropped (X561), and the call ends by the timeout with a "no answer" receipt', async () => {
   const w = await world({ config: { timeout: 3000, tools: { batch: { action: 'tool.run' } } } });
   try {
     const r = await w.client.request('tools/call', { name: 'batch' }, { id: 'b1' });
     assert.equal(r.error.code, 1002);
-    assert.ok(rawLines(w).some((l) => l.startsWith('[')), 'the batch was handed on as it was');
+    assert.ok(!rawLines(w).some((l) => l.startsWith('[')), 'the batch was not handed on');
+    assert.ok(w.logs.some((e) => e.event === 'server-line-not-read' && e.dropped === true));
     const [stub] = stubsOf(await bookOf(w));
     assert.ok(docs(stub)['provared.error']);
     assert.equal(docs(stub)[RESULT_DOCUMENT], undefined);

@@ -380,8 +380,9 @@ test('attack: an upstream that answers with another id, answers twice, drops the
     assert.match(otherJson.json.error.message, /not its response/);
     assert.ok(w.logs.some((e) => e.event === 'upstream-other-id' && e.id === 'someone-else'));
     const otherSse = await call(w, 'alpha', 'odd', { how: 'other-id-sse' }, { id: 'o-2' });
-    assert.equal(otherSse.events.length, 2, 'the event passes through, and the executor\'s own error ends the stream');
-    assert.equal(otherSse.events[0].id, 'someone-else');
+    // The response under another id answers nothing in flight: it is dropped (X561), and the executor's own error ends the stream.
+    assert.equal(otherSse.events.length, 1, 'only the executor\'s own error');
+    assert.ok(w.logs.some((e) => e.event === 'server-answer-dropped' && e.reason === 'not-in-flight'));
     assert.equal(otherSse.json.id, 'o-2');
     assert.equal(otherSse.json.error.code, 1002);
     assert.match(otherSse.json.error.message, /ended the stream before it answered/);

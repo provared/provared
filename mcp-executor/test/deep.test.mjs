@@ -109,12 +109,13 @@ test('stdio: the server\'s answers nested 200,000 levels deep (a result, an erro
     assert.ok(!w.client.rawText.includes('"hidden"'));
     const noted = await w.client.call('deepnote', { depth: DEPTH });
     assert.equal(noted.result?.content[0].text, 'After a deep notification.');
-    assert.ok(w.client.others.some((m) => m.method === 'notifications/message'), 'the notification is handed on as it was');
+    // A notification that cannot be read strictly answers nothing in flight: it is dropped, and the log says so (X561).
+    assert.ok(!w.client.others.some((m) => m.method === 'notifications/message' || m.unreadable !== undefined), 'the notification is not handed on');
     // Within the limit, a result is read and fingerprinted.
     const within = await w.client.call('deep', { depth: 50 });
     assert.equal(within.result?.content[0].text, 'deep');
     assert.equal((await w.client.call('echo', { a: 1 })).result?.isError, undefined, 'the executor is still there');
-    assert.deepEqual(w.logs.filter((e) => e.event === 'server-line-not-read').map((e) => e.matched ?? null), ['call', 'call', 'list', null]);
+    assert.deepEqual(w.logs.filter((e) => e.event === 'server-line-not-read').map((e) => [e.matched ?? null, e.dropped ?? false]), [['call', false], ['call', false], ['list', false], [null, true]]);
     const stubs = stubsOf(await checkBook(w.executor.writer.book(), { issuerKeys: w.settings.agent.issuerKeys }));
     assert.deepEqual(stubs.map((s) => (docs(s)[RESULT_DOCUMENT] ? 'result' : docs(s)['provared.error'] === unreadable ? 'unreadable' : 'other')), ['unreadable', 'unreadable', 'result', 'result', 'result']);
   } finally {
