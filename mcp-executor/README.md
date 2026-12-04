@@ -273,8 +273,8 @@ What the executor does with each request:
   not wait for each other. `maxWaiting` holds for each agent on its own.
 - The agent's `Authorization` header is removed. The upstream is sent the
   executor's own credential, a bearer token read from the file
-  `upstream.credential.file`; or, from 0.6.0 (in this repository, not yet
-  released), where the settings name `upstream.oauth`, that agent's own
+  `upstream.credential.file`; or, from 0.6.0, where the settings name
+  `upstream.oauth`, that agent's own
   access token (see "OAuth towards the upstream"). Of the agent's headers only `Accept`,
   `Accept-Language`, `Content-Type`, `Mcp-Session-Id` and `Last-Event-ID`
   go on (`Last-Event-ID`, which asks the upstream to replay a stream, only

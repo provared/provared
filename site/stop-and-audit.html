@@ -34,6 +34,7 @@
 
 <ul>
   <li><b>Holds the credentials.</b> The guard sits between the agent and one tool server: the program through which the agent uses a system such as email or a database. It holds the tool server's access key in place of the agent.</li>
+  <li><b>Signs in for the agent.</b> Many tool servers run on the internet by the tool's supplier ask for their own sign-in, through OAuth (the usual standard for this); some accept nothing else. From version 0.6.0, the guard's owner (the one person set up to approve connections) signs in for each agent, in a browser, with the account that agent is to act as. The guard keeps that agent's sign-in (the passes, called tokens, that the tool server gives) in an encrypted file, uses them only for that agent's requests, and renews them itself where the tool server allows it. Where a renewal is refused, or the tool server turns the agent away and there is nothing to renew with, that agent's requests are refused until the owner signs in again.</li>
   <li><b>One permission, signed once.</b> A person signs it with a passkey (the fingerprint, face or PIN prompt on a phone or computer). It says which actions the agent may take (the guard's settings say which tool is which action), how many in a period, until when, and for what purpose.</li>
   <li><b>A hard stop.</b> The guard checks each call against the permission. A call it does not allow is refused before it reaches the tool, and the guard signs a note of the refusal. By default, a tool you have not listed is not shown to the agent, and a call to it is refused.</li>
   <li><b>An audit trail.</b> For each call it lets through, the guard signs a receipt that points back to the permission. The receipts can be sealed, so a later change to one shows when they are checked.</li>
@@ -50,7 +51,10 @@
   <li class="no">It covers only calls that go through it. A tool the agent can reach another way, or a step in your own software that is not a tool call, is not covered.</li>
   <li class="no">It keeps the credential from the agent only where the agent cannot read the guard's files: a separate user account, no shell or file tools for the agent, or the guard run apart from the agent, over the network, where the agent cannot read its files (tried with separate containers on one computer; on separate computers it has not been tried). <a href="./#credentials">The home page</a> says more.</li>
   <li class="no">It knows a call by the tool's name and your rule for it. It does not understand what the tool does.</li>
-  <li class="no">A tool server reached over the network must accept a fixed access key. One that only accepts its own sign-in (OAuth) is not served yet.</li>
+  <li class="no">It does not notice when a tool you have listed changes the description or the inputs it gives the agent.</li>
+  <li class="no">A tool server reached over the network must accept a fixed access key or its own sign-in through OAuth; other ways of signing in are not supported.</li>
+  <li class="no">Signing in to a tool server works only with the guard run as a server at its own web address, with an owner set up to approve connections, and only for a tool server reached over the network. Only the owner signs in. Replacing or removing a connection does not withdraw it at the tool server: withdraw it there too. The records do not say which account at the tool server was used.</li>
+  <li class="no">The encryption protects the tokens in a copy of the guard's data, such as a backup, provided the key is kept outside that data, as the guard's README asks, and is not in the same copy. It does not protect them from whoever can read both the file and its key, which includes the computer account the guard runs under and the server's administrators.</li>
   <li class="no">One guard stands in front of one tool server.</li>
   <li class="no">Unless a central sealer holds the sealing keys, whoever can read the guard's files can write and seal a record of their own.</li>
   <li class="no">A record does not show that an action was wise, lawful or wanted.</li>
@@ -60,7 +64,7 @@
 
 <div class="qa">
   <p><b>Cost.</b>Free and open source, under the Apache License 2.0. Nothing is sold here. There is no hosted service: you run the guard yourself.</p>
-  <p><b>Your data.</b>Nothing is sent to the author (no telemetry). The credentials and the records stay where you run the guard. The guard sends each allowed call on to your tool server and, where you set one up, asks a time-stamp service to date each seal.</p>
+  <p><b>Your data.</b>Nothing is sent to the author (no telemetry). The credentials and the records stay where you run the guard. The guard sends each allowed call on to your tool server; where that server uses its own sign-in, it talks to that sign-in service to connect and to renew; and, where you set one up, it asks a time-stamp service to date each seal.</p>
   <p><b>Review.</b>Draft software, built by one author with AI tools since 3 October 2026. No person other than the author has reviewed the code yet.</p>
 </div>
 
@@ -71,7 +75,7 @@
 <pre>npm install -g provared-mcp-executor
 provared-mcp-executor demo</pre>
   Its records prove nothing about anyone.</li>
-  <li>Put it in front of one real tool: <a href="https://github.com/provared/provared/blob/main/mcp-executor/README.md">the guard's README</a> sets it up in five steps, and <a href="https://github.com/provared/provared/blob/main/mcp-executor/recipes/claude-ai/README.md">the claude.ai recipe</a> adds it to claude.ai. The recipe has been tried only in a test on one computer; an earlier build of the guard itself ran with claude.ai on a server on the internet on 15 November 2026.</li>
+  <li>Put it in front of one real tool: <a href="https://github.com/provared/provared/blob/main/mcp-executor/README.md">the guard's README</a> sets it up in five steps, and <a href="https://github.com/provared/provared/blob/main/mcp-executor/recipes/claude-ai/README.md">the claude.ai recipe</a> adds it to claude.ai. The recipe has been tried only in a test on one computer, and does not set up a tool server's own sign-in. The guard's sign-in to a tool server has been tried by hand on the author's own server, through claude.ai, at four tool servers run by their suppliers. Three were on builds before version 0.6.0: a tool call that only reads was answered at two of them (nothing was changed), and the guard renewed the sign-in by itself at one. The fourth was on 0.6.0 itself: the sign-in and the list of tools worked, but no tool was called.</li>
   <li>Questions: <a href="mailto:hello@prova.red?subject=Provared">hello@prova.red</a>.</li>
 </ol>
 
