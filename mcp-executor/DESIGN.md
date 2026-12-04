@@ -1589,7 +1589,9 @@ server refuse it.
 the client as it is.** Why: the server is the side the executor acts for;
 the client judges its answers, as it would without the executor. A line
 over the limit is dropped and logged; a call waiting for it ends by the
-timeout.
+timeout. (Amended by X561: such a line, where its id names no request in
+flight, is now dropped and logged, unless it is an error answer and
+nothing more.)
 
 **X6. A line of 16 MiB at most, both ways.** Why: a bound on memory; a
 tool result larger than that is rare. The other way: no limit.
@@ -2454,7 +2456,9 @@ body, or in the event of a stream that carries it, after which the stream
 to the upstream is closed (nothing more is wanted, and an unending stream
 after the answer would otherwise hold the call open). Every other event
 passes to the agent as it was, including a response under another id
-(X5); a JSON body under another id, or that is not a message, ends the
+(X5; amended by X561: a response under another id, or an event that
+cannot be read strictly, is now dropped and logged, unless it is an error
+answer and nothing more); a JSON body under another id, or that is not a message, ends the
 call at once with "not its response", since no further answer can come on
 that exchange, where stdio waits for the timeout. A stream that ends
 without the response, a dropped connection and a non-2xx status without a
@@ -5805,7 +5809,8 @@ skip its own confirmation, `title` is what a person sees, and `_meta` can
 point the client at content to show; a list of members that matter would
 go out of date with each revision of the protocol. The cost: an upstream
 that puts a changing value anywhere in a definition shows as changed
-every time, and the command in X545 says so plainly. The other way: only
+every time: the command (X546) shows it as `changed` at each run, with
+the member that differs. The other way: only
 `description` and `inputSchema`; rejected, because a changed annotation
 or output schema is a change the person did not approve.
 
@@ -5869,7 +5874,9 @@ reaches the upstream, written as a denial named `executor.tool-changed`
 (source `rule`), and answered as other refusals by rule are.** For each
 agent because each agent has its own connection to the upstream (over
 OAuth, its own account; with a local program, its own program), which
-may list differently; held while the executor runs, and lost at a
+may list differently (as built: a local program is one for each session,
+and an agent may hold several sessions; the memory is one for each agent,
+so a list in one session decides the calls in another, 16.4); held while the executor runs, and lost at a
 restart. A call to a ruled tool that has not been listed to that agent
 since the start is not refused for that reason: the agent was given no
 definition through the executor that could mislead it; the receipt then
@@ -5884,9 +5891,13 @@ not normally make, left until someone asks.
 `executor.tool`, the fingerprint of that tool's approved definition,
 where the settings name `pins`.** A label, as `executor.rules` is (X63),
 so every checker reads it and nothing in the format changes. With the
-pins file, an auditor sees the exact description and schema the call was
-made under; without it, the fingerprint still shows whether two calls
-were made under the same definition. A denial for a tool with no approved
+pins file, an auditor sees the approved description and schema in force
+at the executor when the call was made; without it, the fingerprint
+still shows whether two calls were made under the same definition. It
+does not show what the model held: a call made before any list goes on
+under it (X544), and the executor itself changes what it hands on (it
+takes `execution.taskSupport` out where tasks are not allowed, and
+scrubs the upstream's credential). A denial for a tool with no approved
 definition names no `executor.tool`.
 
 **X546. One command approves: `provared-mcp-executor tools --config
@@ -5957,7 +5968,8 @@ is not well-formed Unicode, is left out of the list and its call refused;
 the log's `seen` is `null`. The command refuses to approve it, since the
 pins file could not hold it (X539). Why: two readers would hold such a
 number differently, so its fingerprint would not say which definition
-was shown.
+was shown. (Widened by X564 to a number written with a fraction or an
+exponent.)
 
 **X552. The executor compares the parsed definitions, not their
 digests.** A listed definition is the approved one where the two are the
@@ -6029,16 +6041,133 @@ error the agent is given where such a list cannot be read
 definitions as the upstream lists them, since the fingerprint is of that
 (X538). An upstream that puts the executor's credential or an agent's
 token into a definition puts it on the administrator's terminal and into
-the pins file. Stated in the README.
+the pins file. The same holds for the error the upstream gives to
+`initialize` or `tools/list`, which the command prints as it came (with
+no control or unseen character as it is). Stated in the README.
+
+Choices made after the review of the build (4 December 2026):
+
+**X561. A message from the tool server that answers nothing in flight is
+not handed on, in every configuration. This changes released behaviour:
+it amends X5 and X106.** A message from the server reaches the agent only
+where it reads strictly as a request or a notification, or is a response
+under an id the executor gave to a request still in flight. Any other
+response, and any line or event that cannot be read strictly, is dropped,
+with one log line that names the reason and holds none of its content
+(`"event":"server-answer-dropped"` with `"reason"` `not-in-flight` or
+`not-read`; on stdio, where an unreadable line was already logged, that
+line `"event":"server-line-not-read"` with `"dropped": true`). An error
+answer and nothing more, as `errorAnswer` reads one (X260), still goes
+on: it holds no result for any reader. A line or event that cannot be read
+strictly but whose top-level id names a request in flight is handled as
+before (a call's receipt says its answer could not be read, a list to be
+filtered is refused, any other answer goes on under the agent's id): the
+fixed text that receipt names says the line was handed on, and changing
+it would change what released receipts mean. By way:
+
+- stdio: each line, as above.
+- HTTP, an event stream that answers a request: any event but the one
+  under that exchange's own id.
+- HTTP, the stream the agent opens with GET: it carries no request of
+  the executor's, so every response and every unreadable event on it is
+  dropped. A response replayed there after a `Last-Event-ID` was handed
+  on before under the executor's id, which the agent could not match.
+- HTTP, a JSON body that answers a request and is not its response: the
+  agent is given the executor's own error under its id
+  (`NOT_ITS_ANSWER`), with the upstream's status; where the body was a
+  list of tools to be filtered, the error is `LIST_NOT_READ`, as before.
+- HTTP, a body that answers a notification or the agent's response: the
+  status alone goes on.
+- A local program: already so, and stricter: its answers are matched to
+  the session's requests, and every other response or unreadable line is
+  dropped, an error answer too.
+
+Why: section 16.1's server that means harm. Every request the agent makes
+goes to the server under an id of the executor's own (X106), so a
+response under any other id answers nothing the agent asked through the
+executor; but a client matches answers by its own ids, which are small
+numbers and easy to guess. A server that answered `tools/list` under such
+an id before its real answer put a definition nobody approved in front of
+the agent, past the filter of the list (with `pins` or with
+`hideUnlisted`), and the agent's call was then let through and recorded
+under the approved fingerprint. The same answer can stand in for one to
+any request, a call included, whatever the settings say. X5's reason,
+that the client judges the server's answers, does not hold for an answer
+the client takes for another one. What changes for a client: a response
+under an id the executor did not give, or a message it cannot read
+strictly, no longer reaches it. The other way: drop them only with `pins`
+or `hideUnlisted`; it would leave every other configuration open to the
+same answer to a call.
+
+**X562. The command shows every member of a `new` tool, and writes the
+pins file with unseen characters as `\u` escapes.** For a tool with no
+approved definition it prints, under its line, each member as listed
+(`<member>, listed: <value>`), as it prints the members that differ for
+a `changed` one, through the same escaping of control, format and
+separator characters (X517, X523). The pins file is written with every
+character JSON leaves as it is but that escaping would not (DEL, the C1
+controls, format characters such as U+202E and the tag characters,
+line and paragraph separators) as `\u` escapes. Such characters stand
+only inside strings, so the parsed file, and every fingerprint, is the
+same. Why: X540 turns down trust on first use because the first sight
+is when nobody looks; a first approval that shows nothing, and a file
+whose text hides part of what it holds, would be that.
+
+**X563. How the command writes the pins file.** To a temporary file
+beside it, of a name of its own (eight random bytes in hexadecimal,
+created only if no such file is there), flushed to the disk, with the
+mode of the file it replaces, then renamed over it. Before the write,
+and again before the rename, it reads the file again: where it is no
+longer what the command read at its start, nothing is written, the
+temporary file is taken away, and the command ends with 1, saying so.
+Why: two runs at once could otherwise lose one approval, and a power cut
+after the rename could leave an empty file. Not done: the owner of the
+file it replaces is not kept (the new file is the runner's); the window
+between the last read and the rename is not closed by a lock.
+
+**X564. A number in a definition or a pins file whose whole part lies
+beyond 2^53 - 1, written with a fraction or an exponent or not, is
+treated as X551 and X539 treat a whole number.** `9007199254740992.0`
+and `9007199254740993.0` are the same double, so a definition listed
+with one would match one approved with the other; and `1e300` is not
+read the same by every reader. The test is exact, from the digits. A
+number within that range with more digits than a double keeps is read as
+RFC 8785 reads it, as before.
+
+**X565. A ruled tool met on more than one page.** The command flags it
+under its line, refuses to approve it, and does not end with 0 for it,
+since the executor judges each page and keeps what the last one listed,
+so which definition counts depends on the order of the pages. The same
+holds now for a tool listed twice in one page: without `--approve` the
+command ends with 0 only where every ruled tool is `same`, listed once.
 
 ### 16.4 What it does not do
 
 - It checks what the agent is shown, not what the upstream does: an
   upstream can behave differently under the same definition.
 - A call to a ruled tool that was not listed to that agent since the
-  start goes on to the ordinary checks (X544).
+  start goes on to the ordinary checks (X544). So does a call made after
+  the upstream changed a definition and before the agent listed again:
+  the executor learns of a change only from a list.
+- What was last listed is kept for each agent, not for each session
+  (X544 as built: an agent over HTTP can hold several sessions, each
+  with its own local program or upstream session, and a list in one
+  decides the calls in the others).
 - Resources and prompts the upstream offers are not pinned; nor are
-  unruled tools passed on with `unlisted: "forward"`.
+  unruled tools passed on with `unlisted: "forward"`. Nor is anything
+  else the upstream says to the model: the `instructions` in its answer
+  to `initialize`, the requests it sends the client (sampling, for one),
+  and, with `hideUnlisted: false`, the descriptions of unruled tools.
+  Each can steer the model without changing a pinned definition.
+- Where one tool is listed on two pages, the executor shows each page's
+  definition only where it is the approved one, and keeps what the last
+  page listed for the calls; the command does not approve such a tool
+  (X565).
+- The command shows the upstream's error, as well as its definitions,
+  unscrubbed (X560).
+- The pins file's owner is not kept when the command writes it, and the
+  last moment between its check and the rename is not under a lock
+  (X563).
 - The pins file is protected only as the settings are: whoever can write
   it can approve a definition.
 - Approving needs a restart (X547).
@@ -6057,4 +6186,20 @@ file that is missing, not JSON, with a member named twice, with
 `version` 2, and over 4 MiB; `hideUnlisted: false`; two agents over HTTP
 listing different definitions; the command's output for `same`,
 `changed`, `new` and `missing`, and `--approve` refusing an unruled or
-unlisted name. Each test fails with pinning removed.
+unlisted name. Each test of the filter and the refusal fails with
+pinning removed; the tests of the pins file's reading and of `keys`
+fail with that reading or printing removed.
+
+Added after the review of the build: over HTTP with `hideUnlisted:
+false`, with tasks allowed and not, through a JSON body and an event
+stream; a list under the executor's id that is not JSON; a local
+program with `hideUnlisted: false`; pages at the executor; the log
+again after an approved list in between, and `seen` null for a number
+beyond 2^53 - 1; pins files with such a number (whole, with a fraction,
+with an exponent), another top-level member, or bytes that are not
+UTF-8; the command's members of a `new` tool and its `\u` escapes, a
+tool named `__proto__`, a tool listed twice or on two pages, a file
+over 4 MiB, a file changed while it ran, its mode, `--approve` with
+`--approve-all`, and `--agent` with stdio settings; and, for X561, a
+server that answers under ids it guesses, over stdio and over HTTP
+(`test/unasked.test.mjs`).

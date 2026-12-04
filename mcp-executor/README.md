@@ -313,7 +313,8 @@ What the executor does with each request:
 - The upstream's answer comes back as it came: a JSON body, or a stream of
   events forwarded one by one as they arrive. The response under the call's
   id is the outcome and ends the call; a response under another id is never
-  taken as the outcome. The stream to the upstream is closed once the
+  taken as the outcome, and is not handed on (see "What the tool server
+  sends that answers nothing asked"). The stream to the upstream is closed once the
   outcome is in. An upstream that refuses a call with a 4xx status and a
   JSON-RPC error under the call's id (the specification's way: 400 for a
   header mismatch or an unsupported protocol version, 404 for a method it
@@ -1268,8 +1269,11 @@ GitHub. The rest is tested against the stand-ins only.
   denial.
 - `pins`: optional; the path of the file of approved tool definitions
   (see "Pinned tools" below). With it, a tool that has a rule in `tools`
-  is shown and called only while the tool server lists it as approved.
-  Without it, nothing changes.
+  is shown only as approved, and its calls are refused once it has been
+  listed to that agent otherwise, until it is listed as approved again. A
+  call made before the agent's first list, or after the tool server
+  changed and before the agent lists again, is not stopped. Without it,
+  nothing changes.
 - `unlisted`: `refuse` (default) refuses a call to a tool no rule names and
   writes a denial named `executor.unlisted`; `forward` sends it on with no
   receipt and no denial, and the record then leaves those calls out. With
@@ -1506,7 +1510,12 @@ the permission still lets it through.
 
 With pinned tools, the administrator approves each ruled tool's
 definition once. From then on, a tool whose definition is not the
-approved one is hidden and refused until someone approves it again.
+approved one is hidden from every list, and its calls are refused once it
+has been listed otherwise, until someone approves it again or the tool
+server lists the approved one. The executor hands the agent no answer
+from the tool server that is not the answer to a request it sent (see
+"What the tool server sends that answers nothing asked"), so a list
+cannot reach the agent past it.
 
 What it does:
 
@@ -1524,13 +1533,16 @@ What it does:
   approved definition, and one listed twice in one page, under one name
   or under two names that differ only in capitals. This holds whatever
   `hideUnlisted` says: with `hideUnlisted: false`, tools that have no rule
-  are still shown. An answer the executor cannot read is not handed on;
+  are still shown, save one that carries both `name` and `Name` (or
+  another spelling in other capitals), which is dropped, since a client
+  that ignores capitals could take it for a ruled tool. An answer the executor cannot read is not handed on;
   the agent is answered with the error -32603.
 - The log says `"event":"tool-changed"` with the tool, the approved
   fingerprint and the fingerprint seen (`approved` is `null` for a tool
   with no approved definition; `seen` is `null` for one listed twice, or
-  holding a whole number beyond 9,007,199,254,740,991). It says so once,
-  and again only when another fingerprint is seen. Over HTTP the line
+  holding a number beyond 9,007,199,254,740,991, whole or not). It says so once,
+  and again when another fingerprint is seen, or when the tool was listed
+  as approved in between. Over HTTP the line
   names the agent. Nothing is written to the book for a list.
 - The executor remembers, for each agent, whether each ruled tool was
   last listed to it with its approved definition. A call to a tool last
@@ -1546,8 +1558,9 @@ What it does:
 - At start, a ruled tool with no approved definition is warned about, with
   the command that approves it. An entry for a tool that `tools` does not
   name is warned about and ignored. A pins file that is missing, not
-  UTF-8 or not JSON, names a member twice, holds a whole number beyond
-  9,007,199,254,740,991, is not `version` 1, has another member at its top
+  UTF-8 or not JSON, names a member twice, holds a number beyond
+  9,007,199,254,740,991 (whole, or with a fraction or an exponent, such as
+  `9007199254740992.0` or `1e300`), is not `version` 1, has another member at its top
   level, or is over 4 MiB, stops the start.
 - `check` reports `pins`: the path, how many definitions are approved
   (`approved`), the ruled tools with none (`notApproved`) and the entries
@@ -1572,17 +1585,24 @@ refused while the executor runs. For each ruled tool it prints one line:
 `same`, `changed`, `new` (no approved definition) or `missing` (not
 listed by the tool server), with both fingerprints. For each `changed`
 tool it then prints each member that differs, with the approved and the
-listed value in full.
+listed value in full; for each `new` tool, every member as listed, in
+full. Control characters, and characters a terminal does not show (such
+as U+202E or the tag characters), are printed as `\u` escapes.
 
 Without `--approve` it changes nothing, and ends with 0 where every ruled
-tool is `same`, and 1 otherwise. `--approve <name>` (it may be given more
+tool is `same` and listed once, and 1 otherwise. `--approve <name>` (it may be given more
 than once) writes the listed definition of that tool into the pins file;
-`--approve-all` writes every `new` or `changed` one. It writes through a
-temporary file and a rename, and keeps every other entry. It refuses a
+`--approve-all` writes every `new` or `changed` one. It refuses a
 name that has no rule in `tools`, one that is not listed, one listed
-twice, and one holding a whole number beyond 9,007,199,254,740,991. It
+twice in one page or on more than one page, and one holding a number
+beyond 9,007,199,254,740,991. It
 ends with 1 where nothing was written. Numbers are written as the tool
-server wrote them. The executor reads the pins file at start only:
+server wrote them; characters a terminal does not show are written as
+`\u` escapes, which changes no fingerprint. It keeps every other entry,
+and writes to a temporary file of a name of its own, flushed to the
+disk and with the old file's mode, then renamed over the old file. Where
+the pins file changed while the command ran, nothing is written and it
+says so. The executor reads the pins file at start only:
 restart it after approving.
 
 What it does not do:
@@ -1591,18 +1611,71 @@ What it does not do:
   server can behave differently under the same definition.
 - A call to a ruled tool that was not listed to that agent since the
   start goes on to the ordinary checks; its receipt still names
-  `executor.tool`.
+  `executor.tool`. So does a call made after the tool server changed a
+  definition and before the agent listed its tools again: the executor
+  learns of a change only from a list.
+- The executor remembers what was last listed for each agent, not for
+  each session. Over HTTP an agent can hold several sessions, each with
+  its own local program or upstream session; a list in one decides the
+  calls in the others.
 - Resources and prompts are not pinned, nor are tools passed on with
-  `unlisted: "forward"`.
+  `unlisted: "forward"`. Nor is anything else the tool server says to the
+  model: the `instructions` in its answer to `initialize`, the requests
+  it sends the client (to ask the model for text, say), and, with
+  `hideUnlisted: false`, the descriptions of the tools that have no rule.
+  Each can steer the model without changing a pinned definition.
 - The pins file is protected only as the settings are: whoever can write
-  it can approve a definition.
+  it can approve a definition. The command keeps the file's mode, not
+  its owner: the file it writes is owned by whoever runs it.
+- Where one tool is listed on two pages, the executor judges each page
+  and keeps what the last page listed for the calls; the command does
+  not approve such a tool.
 - Approving needs a restart.
 - The permission does not state the pins: the person signs which actions
   the agent may take, and the pins are the administrator's settings, as
   `tools` is.
 - The command shows and writes the definitions as the tool server lists
-  them. It does not take the upstream's credential or tokens out of
-  them.
+  them, and shows the tool server's error as it sent it. It does not take
+  the upstream's credential or tokens out of either.
+
+## What the tool server sends that answers nothing asked
+
+The executor sends each of the agent's requests to the tool server under
+an id of its own, and gives the answer back under the agent's id. So a
+response under any other id answers nothing the agent asked through the
+executor. A client matches answers by its own ids, which are small numbers
+and easy to guess: a server could otherwise answer `tools/list` under such
+an id before its real answer, and the agent's client would take that for
+the list, unfiltered and unpinned.
+
+In every configuration, a message from the tool server reaches the agent
+only where it reads strictly as a request or a notification, or is the
+response to a request the executor sent and is still waiting on. Any
+other response, and any line or event that cannot be read strictly, is
+dropped, with one log line that names the reason and none of its content:
+`"event":"server-answer-dropped"` with `"reason"` `not-in-flight` or
+`not-read` (on stdio, an unreadable line's `"event":"server-line-not-read"`
+with `"dropped": true`). A JSON-RPC error and nothing more (the members
+`jsonrpc`, `id` and `error` only) still goes on, under any id or none.
+
+- On stdio, each line.
+- Over HTTP, in a stream of events that answers a request, every event
+  but the response to that request; on the stream the agent opens with
+  GET, every response and every unreadable event.
+- Over HTTP, a JSON body that answers a request and is not its response:
+  the agent is given the executor's own error -32603 under its id instead.
+- Over HTTP, a body that answers a notification or the agent's response:
+  the status alone goes on.
+- A local program's sessions already worked this way, and drop such an
+  error too.
+
+A line that cannot be read strictly, but whose id is that of a request in
+flight, is handled as before: a call's receipt says its answer could not
+be read, a list of tools to be filtered is refused, and any other answer
+goes on under the agent's id.
+
+This is a change: up to version 0.6.0, such a response or line was handed
+on as it came.
 
 ## What the executor does with each call
 
