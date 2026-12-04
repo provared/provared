@@ -124,7 +124,7 @@ npm install -g provared-mcp-executor
 ```
 
 Or from a copy of the repository: in `mcp-executor`, `npm pack`, then
-`npm install -g ./provared-mcp-executor-0.5.3.tgz`.
+`npm install -g ./provared-mcp-executor-0.6.0.tgz`.
 
 Use version 0.4.2 or later. Every version from 0.1.0 to 0.4.1 has two
 weaknesses: in front of a tool server whose JSON reader ignores capitals
@@ -907,10 +907,10 @@ the executor can be an OAuth client too: see the next section. The folder
 
 ### OAuth towards the upstream
 
-This is in this repository, not yet in a released version: it is to come
-in 0.6.0, the next version planned.
+From 0.6.0.
 
-Many hosted MCP servers take no fixed token. They take only an access
+Many hosted MCP servers ask for an OAuth sign-in, and some take no
+fixed token. They take only an access
 token from their own OAuth authorisation server (the provider), given to
 a client that a person has signed in and approved. With `upstream.oauth`
 in place of `upstream.credential`, the executor is that client, with one
@@ -1005,9 +1005,11 @@ To set it up:
 The page before the owner's check shows a title and the check, and nothing
 else: no name of the executor, the upstream, the provider or any agent. It
 asks nothing of the upstream or its provider. Its form goes to the executor
-alone. The flow has been tried with plain HTTP requests against stand-ins,
-and in headless Chrome and Edge against stand-ins on this computer; no
-browser has been tried against a real provider.
+alone. The flow has been tried with plain HTTP requests and in headless Chrome
+and Edge against stand-ins, and in a browser, through claude.ai, against
+the hosted servers of GitHub (with a client made by hand), Linear and
+Cloudflare (`bindings.mcp.cloudflare.com`). A renewal of the provider's
+token has been tried at GitHub.
 
 What it does:
 
@@ -1143,9 +1145,10 @@ server on this computer, which serve the shapes of metadata that hosted
 servers publish; the page and its links also in headless Chrome and Edge,
 against stand-ins. `upstream --discover` has been run against the public
 documents of ten hosted MCP servers, with no registration and no sign-in.
-No connection has been made with a real provider, and no browser has been
-tried against one: the sign-in, the tokens and the renewal are tested
-against the stand-ins only.
+Tried by hand at guard.prova.red, through claude.ai: sign-in at GitHub (a
+client made by hand), Linear (the client document) and Cloudflare (dynamic
+registration); a call answered at GitHub and at Linear; a renewal at
+GitHub. The rest is tested against the stand-ins only.
 
 ## The settings
 
