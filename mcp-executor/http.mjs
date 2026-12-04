@@ -36,6 +36,7 @@ import { EXECUTOR_STOPPED, LIST_NOT_READ, NOT_FOR_KEYS, NO_RECORDER_WARNING, SHA
 import { CHALLENGE, identify, plainAddress } from './identity.mjs';
 import { CODES, MAX_LINE_BYTES, errorAnswer, foldName, idKey, isId, misspelt, readMessage, responseText, spliceId, topLevelId, unsafeInteger } from './jsonrpc.mjs';
 import { openLocalSessions, readSessionSettings } from './local.mjs';
+import { describePins } from './pins.mjs';
 import { LOCK_WAIT_MS, lockState } from './lock.mjs';
 import { CLIENT_LIMIT, OAUTH_PATH, OAUTH_TIMEOUT, WELL_KNOWN, openFrontDoor, readOAuthSettings } from './oauth.mjs';
 import { bearerChallenge, breakEnd, dataFrom, dataLines, describeUpstream, isDataLine, isScope, joiner, lineEnd, openUpstreamOAuth, readUpstreamOAuthSettings, scrubbed, scrubbedEvents, unsafeSecret } from './upstream-oauth.mjs';
@@ -310,8 +311,8 @@ export function readHttpSettings(config, root, { keysOnly = false } = {}) {
   return { settings: problems.length ? null : s, problems, warnings, partial: s };
 }
 
-/** The upstream's credential, read once at start and held in memory. Never logged. */
-function readUpstreamCredential(settings) {
+/** The upstream's credential, read once at start and held in memory. Never logged. (Exported for the command "tools", which reaches the upstream as the executor does.) */
+export function readUpstreamCredential(settings) {
   if (!settings.upstream?.credential) return null;
   const token = readCredentialFile(settings.upstream.credential.file, 'upstream.credential');
   if (token === '' || /[^\x21-\x7e]/.test(token)) throw new Error('upstream.credential: the file holds no token, or one with a space, a line break or a character that cannot be sent in a header.');
@@ -363,7 +364,7 @@ export async function checkHttpConfig(config, root) {
     }
     if (!shared.sealer) warnings.push(NO_RECORDER_WARNING);
     if (!settings.admin) warnings.push('admin: no administrator\'s secret is named, so GET /provared/status, POST /provared/seal and POST /provared/acknowledge answer nothing; "seal", "acknowledge" and "status" then work only with --offline, on a stopped executor.');
-    return { problems: [], warnings, tools, ...(program ?? { upstream: settings.upstream.url, credential: settings.upstream.credential !== null }), ...(upstreamOAuth ? { upstreamOAuth } : {}), listen: settings.listen, path: settings.path, agents, recorder: describeRecorder(settings, shared.sealer), admin: settings.admin !== null };
+    return { problems: [], warnings, tools, ...(program ?? { upstream: settings.upstream.url, credential: settings.upstream.credential !== null }), ...(upstreamOAuth ? { upstreamOAuth } : {}), pins: describePins(settings, shared.pins), listen: settings.listen, path: settings.path, agents, recorder: describeRecorder(settings, shared.sealer), admin: settings.admin !== null };
   } catch (e) {
     return { problems: [e.message], warnings, tools };
   }
@@ -606,7 +607,9 @@ export async function openHttpExecutor(config, more = {}) {
     throw e;
   }
   for (const w of warnings) log({ event: 'warning', message: w });
-  const core = callCore({ settings, content: shared.content, executorKeys: shared.executorKeys, now });
+  const core = callCore({ settings, content: shared.content, pins: shared.pins, executorKeys: shared.executorKeys, now });
+  /** The approved definitions of the ruled tools, where the settings name "pins" (pins.mjs); null otherwise. */
+  const pins = shared.pins;
   const newServerId = serverIds();
   const upstream = settings.upstream ? new URL(settings.upstream.url) : null;
   const lib = upstream?.protocol === 'https:' ? https : http;
@@ -897,9 +900,11 @@ export async function openHttpExecutor(config, more = {}) {
    * Gives {text, hidden} under the agent's id, or null where it cannot be
    * read.
    */
-  const toolsOffered = (text, m, clientId) => {
-    const listed = settings.hideUnlisted ? filteredList(text, m, clientId, settings) : null;
-    if (settings.hideUnlisted && !listed) return null;
+  const toolsOffered = (text, m, clientId, agent) => {
+    // With "pins", the list is read and rebuilt whatever hideUnlisted says, without the ruled tools that changed (X542).
+    const filtering = settings.hideUnlisted || pins !== null;
+    const listed = filtering ? filteredList(text, m, clientId, settings, pins, agent) : null;
+    if (filtering && !listed) return null;
     if (settings.allowTasks) return listed;
     if (!Object.hasOwn(m, 'result') || !isObject(m.result) || !Array.isArray(m.result.tools)) return null;
     const exact = listed ? exactly(listed.text, m) : exactly(text, m);
@@ -1065,7 +1070,7 @@ export async function openHttpExecutor(config, more = {}) {
       ? { filter: (text, m) => filteredTasks(text, m, clientId, agent), notRead: 'tasks-list-not-read', hidden: 'tasks-hidden', answer: () => responseText(clientId, { error: { code: CODES.internal, message: TASKS_NOT_READ } }) }
       : listKind === 'capabilities'
         ? { filter: (text, m) => capabilitiesOffered(text, m, clientId), notRead: 'capabilities-not-read', hidden: 'tasks-offer-hidden', answer: () => responseText(clientId, { error: { code: CODES.internal, message: CAPABILITIES_NOT_READ } }), noResultGoesOn: true }
-        : (listKind ? { filter: (text, m) => toolsOffered(text, m, clientId), notRead: 'tools-list-not-read', hidden: 'tools-hidden', answer: () => listNotRead(clientId), noResultGoesOn: !settings.hideUnlisted } : null);
+        : (listKind ? { filter: (text, m) => toolsOffered(text, m, clientId, agent), notRead: 'tools-list-not-read', hidden: 'tools-hidden', answer: () => listNotRead(clientId), noResultGoesOn: !settings.hideUnlisted && pins === null } : null);
     /** Where only the offer of tasks is taken out (not a list kept to what the agent may see): an answer that holds no result, a message without one or a text that is not JSON, goes on as it came, as before the offer was taken out (K2 of the re-check of 0.5.2). */
     const passes = (read, m) => list.noResultGoesOn === true && (m ? !Object.hasOwn(m, 'result') : read.refused?.code === CODES.parse);
     /** What the response under the executor's id teaches: the upstream's annotations, from a tools/list; the task it made for this agent, from a request that asked for one. */
@@ -1714,10 +1719,12 @@ export async function openHttpExecutor(config, more = {}) {
     if (got.failed === 'not-reading') return refuse(res, 503, clientId, CODES.noAnswer, 'The tool server is not reading what it is sent, so this request was not sent and the session was ended. Begin a new one.');
     if (got.failed) return refuse(res, got.failed === 'timeout' ? 504 : 502, clientId, CODES.noAnswer, got.failed === 'timeout' ? `The tool server gave no answer within ${settings.timeout} ms.` : 'The tool server ended before it answered.');
     if (list && got.message) learnAnnotations(got.message);
-    const filtered = list && settings.hideUnlisted && got.message ? filteredList(got.text, got.message, clientId, settings) : null;
+    // Where tools are to be hidden: those with no rule (hideUnlisted), or, with "pins", the ruled tools that changed (X542).
+    const filtering = list && (settings.hideUnlisted || pins !== null);
+    const filtered = filtering && got.message ? filteredList(got.text, got.message, clientId, settings, pins, agent) : null;
     if (filtered?.hidden) agent.log({ event: 'tools-hidden', hidden: filtered.hidden });
     // A list of tools that is to be filtered and cannot be read is not handed on: the agent is answered with an error under its id (X250). The program's own error goes on as it is.
-    if (list && settings.hideUnlisted && !filtered && !(got.message && Object.hasOwn(got.message, 'error'))) {
+    if (filtering && !filtered && !(got.message && Object.hasOwn(got.message, 'error'))) {
       agent.log({ event: 'tools-list-not-read' });
       return json(res, 200, listNotRead(clientId), extra);
     }
@@ -2082,7 +2089,7 @@ export async function openHttpExecutor(config, more = {}) {
       }
       // Every other request goes under an id of the executor's own, and its answer comes back under the agent's.
       const serverId = newServerId();
-      const ex = exchange(ctx, { method: 'POST', headers: h.headers, body: sentText(m, read.text, serverId, agent), kind: 'request', clientId: m.id, serverId, list: m.method === 'tools/list' && (settings.hideUnlisted || !settings.allowTasks) ? 'tools' : (m.method === 'tasks/list' ? 'tasks' : ((m.method === 'initialize' || m.method === 'server/discover') && !settings.allowTasks ? 'capabilities' : null)), learn: m.method === 'tools/list', task: asksTask });
+      const ex = exchange(ctx, { method: 'POST', headers: h.headers, body: sentText(m, read.text, serverId, agent), kind: 'request', clientId: m.id, serverId, list: m.method === 'tools/list' && (settings.hideUnlisted || pins !== null || !settings.allowTasks) ? 'tools' : (m.method === 'tasks/list' ? 'tasks' : ((m.method === 'initialize' || m.method === 'server/discover') && !settings.allowTasks ? 'capabilities' : null)), learn: m.method === 'tools/list', task: asksTask });
       // Its text, as sent, is all the exchange needs: the message as read, which may cost many times its bytes, is let go while the upstream answers.
       read = null;
       m = null;

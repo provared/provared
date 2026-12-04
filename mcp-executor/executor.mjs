@@ -32,6 +32,7 @@ import { countersignatureFingerprint, loadCopyKey, openCopy, readCopy, stubIsSen
 import { aboutSlip, bookFile, loadKeyFile, readIfThere, slipFrom, untilFree } from './files.mjs';
 import { CODES, MAX_LINE_BYTES, foldName, idKey, isId, misspelt, notificationLine, oneLine, readLines, readMessage, repeatedName, responseLine, responseText, spliceId, topLevelId, unsafeInteger } from './jsonrpc.mjs';
 import { LOCK_WAIT_MS, lockFiles } from './lock.mjs';
+import { TOOL_CHANGED_ACTION, TOOL_PIN_DOCUMENT, describePins, exactly, loadPins, pinWarnings, pinnedTools, refusedAsChanged } from './pins.mjs';
 import { RULES_DOCUMENT, RULE_DOCUMENT, RULES_ENTRY_PREFIX, TOOL_NAME, lookUp, readPointer, readRules, rulesFingerprint, statesContentRules, testCall } from './rules.mjs';
 import { RECORDER_NAME } from './sealer-client.mjs';
 import { HTTP_STAMP_WARNING, STAMP_LONG, SEALER_BEHIND, SEALER_MAX_UNSENT, SEALER_MAX_UNSENT_MAX, SEALER_TIMEOUT, SEALER_TIMEOUT_MAX, SEALER_TIMEOUT_MIN, centralSealer, loadRecorder, localSealer, readRecorderKeyFile, readStampSettings, stampContext, stampFor, stampHook, stampWithoutAuthority } from './sealing.mjs';
@@ -57,7 +58,7 @@ export const RESULT_NOT_FINGERPRINTED = 'The tool server answered, and its resul
 /** The error text a receipt names where the server's answer could not be read as a message; the answer went to the client as it was. */
 export const UNREADABLE_ANSWER = 'The tool server answered with a line the executor could not read as a message (not JSON, a member name given twice, or not a response), so the receipt names no result. The line was handed to the agent as it was.';
 /** What the agent is told where the server's answer to tools/list is to be filtered and could not be read. */
-export const LIST_NOT_READ = 'The tool server\'s list of tools could not be read by the executor, which is to leave out of it the tools that have no rule. So the list was not handed on.';
+export const LIST_NOT_READ = 'The tool server\'s list of tools could not be read by the executor, which is to leave out of it the tools that have no rule, or (with pinned tools) whose definition was not approved. So the list was not handed on.';
 /** The document a receipt written at a restart names, and the text its fingerprint is of. */
 export const WRITTEN_LATE_DOCUMENT = 'executor.written-late';
 export const WRITTEN_LATE = 'This receipt was written when the executor next started, from its own copy of what it had sent: the executor stopped before the receipt could be written. Its date is the time the call was sent; the countersignature is dated at the restart.';
@@ -265,7 +266,7 @@ export function readServerSettings(config, s, at, warnings, root, transport = 's
 }
 
 /** The settings both ways of running share: the name, the service id, the tool rules and the knobs of readKnobs. */
-export const SHARED_KEYS = ['name', 'service', 'tools', 'unlisted', 'hideUnlisted', 'timeout', 'denialsPerHour', 'callIdInMeta', 'maxWaiting', 'contentRules', 'recorder'];
+export const SHARED_KEYS = ['name', 'service', 'tools', 'unlisted', 'hideUnlisted', 'timeout', 'denialsPerHour', 'callIdInMeta', 'maxWaiting', 'contentRules', 'pins', 'recorder'];
 export const UNLISTED_FORWARD_WARNING = 'unlisted is "forward": a call to a tool that no rule names is sent on with no receipt and no denial. The record then leaves those calls out.';
 
 /**
@@ -418,7 +419,7 @@ export function readToolRules(config, s, at) {
   }
 }
 
-/** The knobs both ways of running share: unlisted, hideUnlisted, timeout, denialsPerHour, callIdInMeta, contentRules, maxWaiting. Into s. */
+/** The knobs both ways of running share: unlisted, hideUnlisted, timeout, denialsPerHour, callIdInMeta, contentRules, pins, maxWaiting. Into s. */
 export function readKnobs(config, s, at, root) {
   s.unlisted = config.unlisted ?? 'refuse';
   if (!['refuse', 'forward'].includes(s.unlisted)) at('unlisted', 'must be "refuse" or "forward".');
@@ -434,6 +435,12 @@ export function readKnobs(config, s, at, root) {
   if (config.contentRules !== undefined) {
     if (typeof config.contentRules !== 'string' || config.contentRules === '') at('contentRules', 'must be the path of the rules file (rules on the content of a change).');
     else s.contentRules = pathFrom(root, config.contentRules);
+  }
+  // Pinned tools (pins.mjs): off unless the settings name the pins file (X540).
+  s.pins = null;
+  if (config.pins !== undefined) {
+    if (typeof config.pins !== 'string' || config.pins === '') at('pins', 'must be the path of the pins file (the approved definitions of the ruled tools).');
+    else s.pins = pathFrom(root, config.pins);
   }
   s.maxWaiting = config.maxWaiting ?? 16;
   if (!Number.isInteger(s.maxWaiting) || s.maxWaiting < 1 || s.maxWaiting > 1000) at('maxWaiting', 'must be a whole number from 1 to 1,000: the most tool calls in progress or waiting their turn at once.');
@@ -648,6 +655,12 @@ export async function prepareShared(settings) {
       }
     }
   }
+  // The approved definitions of the ruled tools, where the settings name a pins file: read at start only (X547); one that is missing or has problems stops the start (X539, X540).
+  let pins = null;
+  if (settings.pins) {
+    pins = await loadPins(settings.pins);
+    warnings.push(...pinWarnings(settings, pins));
+  }
   // The recorder that seals, where the settings name one: its key file is read through sealing.mjs.
   // Or a central sealer that holds the keys elsewhere: the executor then holds the recorder's token, and no key of the recorder's.
   // Where the settings give a time-stamp service, each seal signed here is sent to it (sealing.mjs, "recorder.stamp").
@@ -655,7 +668,7 @@ export async function prepareShared(settings) {
   // The key files the executor held before: used only to countersign a receipt the administrator acknowledges.
   const formerKeys = [];
   for (const path of settings.executor.formerKeys ?? []) formerKeys.push(await loadKeyFile(path, 'agent'));
-  return { executorKeys, content, warnings, sealer, formerKeys };
+  return { executorKeys, content, pins, warnings, sealer, formerKeys };
 }
 
 /**
@@ -776,7 +789,7 @@ async function prepare(config, root, { now = Date.now, readOnly = false, offline
   const wait = offline || readOnly ? 0 : (lockWait ?? Math.max(LOCK_WAIT_MS, settings.shutdownWait + 5000));
   const agent = await prepareAgent({ ...settings.agent, copy: settings.executor.copy, copyKey: settings.executor.copyKey }, settings, shared, { now, readOnly, lockWait: wait });
   warnings.push(...agent.warnings);
-  return { settings, warnings, agent, agentKeys: agent.agentKeys, executorKeys: shared.executorKeys, about: agent.about, env, credentialNames, read: agent.read, content: shared.content, sealer: shared.sealer, formerKeys: shared.formerKeys };
+  return { settings, warnings, agent, agentKeys: agent.agentKeys, executorKeys: shared.executorKeys, about: agent.about, env, credentialNames, read: agent.read, content: shared.content, pins: shared.pins, sealer: shared.sealer, formerKeys: shared.formerKeys };
 }
 
 /** What "check" says where the settings name no recorder. */
@@ -817,7 +830,7 @@ export async function checkConfig(config, root) {
   try {
     const p = await prepare(config, root, { readOnly: true });
     if (!p.sealer) p.warnings.push(NO_RECORDER_WARNING);
-    return { problems: [], warnings: p.warnings, tools, program: p.settings.server.resolved, slip: describeSlip(p.about, p.content), credentials: p.credentialNames, contentRules: describeContentRules(p.settings, p.content, p.about), unfinished: unfinished(p.read).length, recorder: describeRecorder(p.settings, p.sealer) };
+    return { problems: [], warnings: p.warnings, tools, program: p.settings.server.resolved, slip: describeSlip(p.about, p.content), credentials: p.credentialNames, contentRules: describeContentRules(p.settings, p.content, p.about), pins: describePins(p.settings, p.pins), unfinished: unfinished(p.read).length, recorder: describeRecorder(p.settings, p.sealer) };
   } catch (e) {
     return { problems: [e.message], warnings, tools };
   }
@@ -893,6 +906,13 @@ export async function missingFiles(s, agents) {
   if (s.contentRules && !isPlaceholder(basename(s.contentRules))) {
     try {
       await loadRules(s.contentRules);
+    } catch (e) {
+      problems.push(e.message);
+    }
+  }
+  if (s.pins && !isPlaceholder(basename(s.pins))) {
+    try {
+      await loadPins(s.pins);
     } catch (e) {
       problems.push(e.message);
     }
@@ -1366,6 +1386,10 @@ export async function openAgent(prepared, { settings, executorKeys, now, log, na
     report,
     /** The calls that wait for the administrator, as the status shows them. */
     pending: () => pending.map(shownCall),
+    /** With "pins": for each ruled tool listed to this agent since the start, whether it was last listed with its approved definition (X544); held in memory only. */
+    listed: new Map(),
+    /** With "pins": for each ruled tool last seen changed, the fingerprint last logged ("tool-changed" once for each, X543). */
+    changeSeen: new Map(),
     /** Give up the lock on the book and its copy, once nothing more is to be written (lock.mjs). With a central sealer, first one last try to send it what it lacks; nothing more is sent after. */
     release: async () => {
       if (link) await link.end();
@@ -1661,18 +1685,28 @@ export function serverIds() {
  * no rule taken out and every number kept as the server wrote it, under the
  * client's id. Gives {text, hidden}, or null where the text is not such an
  * answer. "m" is the message as readMessage read it.
+ *
+ * With "pins" (pins.mjs), the ruled tools whose definition is not the
+ * approved one are taken out too, for "agent", whatever hideUnlisted says
+ * (X541, X542); with hideUnlisted false, the tools that have no rule stay.
  */
-export function filteredList(text, m, clientId, settings) {
+export function filteredList(text, m, clientId, settings, pins = null, agent = null) {
   if (!Object.hasOwn(m, 'result') || !isObject(m.result) || !Array.isArray(m.result.tools)) return null;
   // Read again with every number kept as the server wrote it, so that filtering changes nothing else.
   let exact;
   try {
-    exact = JSON.parse(text, (k, v, context) => (typeof v === 'number' ? JSON.rawJSON(context.source) : v));
+    exact = exactly(text);
   } catch {
     exact = m;
   }
+  // The pinned tools first, on the whole page, so that a ruled tool listed twice is seen twice (X542).
+  const listed = pins ? pinnedTools(exact.result.tools, settings, pins, agent) : exact.result.tools;
   // A tool with a second name in other capitals ("Name") is not shown, and a second list ("Tools") is left out: a client that ignores capitals would read those, and not what was filtered here (X241).
-  const shown = exact.result.tools.filter((t) => isObject(t) && typeof t.name === 'string' && settings.tools.has(t.name) && misspelt(t, ['name']) === null);
+  const shown = listed.filter((t) => {
+    if (isObject(t) && misspelt(t, ['name']) !== null) return false;
+    if (isObject(t) && typeof t.name === 'string' && settings.tools.has(t.name)) return true;
+    return !settings.hideUnlisted;
+  });
   const rest = Object.fromEntries(Object.entries(exact.result).filter(([name]) => name === 'tools' || foldName(name) !== 'tools'));
   return { text: JSON.stringify({ ...exact, id: clientId, result: { ...rest, tools: shown } }), hidden: exact.result.tools.length - shown.length };
 }
@@ -1695,7 +1729,7 @@ export function filteredList(text, m, clientId, settings) {
  * text, code}. "text" is the server's message as it wrote it, which goes to
  * the client under the client's id.
  */
-export function callCore({ settings, content, executorKeys, now }) {
+export function callCore({ settings, content, pins = null, executorKeys, now }) {
   // The rules file in force, named in every receipt and denial by its fingerprint.
   const rulesDocument = content ? { name: RULES_DOCUMENT, sha256: content.fingerprint } : null;
   const countersignWith = (stub) => countersign(stub, executorKeys.privateKeys, now());
@@ -1739,6 +1773,9 @@ export function callCore({ settings, content, executorKeys, now }) {
         { name: CALL_DOCUMENT, sha256: await identifierFingerprint(callId) },
         ...(rulesDocument ? [rulesDocument] : []),
       ];
+      // With "pins", a call to a ruled tool names the fingerprint of the tool's approved definition, where it has one (X545).
+      const pin = rule && pins ? pins.definitions.get(name) : undefined;
+      if (pin) details.push({ name: TOOL_PIN_DOCUMENT, sha256: pin.fingerprint });
       const trace = typeof params._meta?.traceparent === 'string' ? TRACEPARENT.exec(params._meta.traceparent) : null;
       if (trace) details.push({ name: 'provared.trace-id', sha256: await identifierFingerprint(trace[1]) });
       // What a denial names: what was asked for, without the identifier that was never sent.
@@ -1759,6 +1796,9 @@ export function callCore({ settings, content, executorKeys, now }) {
         link.answer(responseText(id, { result: { content: [{ type: 'text', text: `Not taken by the Provared executor: ${reason.message}` }], isError: true, _meta: { 'red.prova/refused': reason.code, ...(codes ? { 'red.prova/codes': codes } : {}), ...(ruleName ? { 'red.prova/rule': ruleName } : {}), ...(denial ? { 'red.prova/denial': denial } : {}) } } }));
       };
       if (!rule) return refuse({ code: 'unlisted', message: `No rule of the executor names the tool "${name}", so the call was not sent.` }, { action: UNLISTED_ACTION, with: settings.service, details: asked }, 'rule');
+      // With "pins": a ruled tool with no approved definition, or last listed to this agent with another, is refused before anything else is read (X540, X544, X550).
+      const changed = pins ? refusedAsChanged(pins, agent, name) : null;
+      if (changed) return refuse(changed, { action: TOOL_CHANGED_ACTION, with: settings.service, details: asked }, 'rule');
       if (agent.stopped()) {
         log({ event: 'refused', call: callId, tool: name, code: 'executor-stopped' });
         return answerError(CODES.notRecorded, `The executor takes no call: ${agent.stopped()}`);
@@ -1984,7 +2024,7 @@ export async function openExecutor(config, more = {}) {
     if (odd) throw new Error(`The copy ${p.agent.paths.copy} shows call ${odd.call} as sent (at ${odd.when}), and the book holds a receipt for it that does not settle it: ${odd.problem} The executor does not start until it has been set aside: run "provared-mcp-executor acknowledge --config <settings> --offline --set-aside ${odd.call}".`);
     throw new Error(`The copy ${p.agent.paths.copy} shows ${waiting.length} call(s) sent under a permission that is not the one in force (${about.fingerprint}), with no receipt in the book (the first: call ${waiting[0].call}, sent at ${waiting[0].when} under permission ${waiting[0].slip}). The executor does not start until each has been acknowledged or set aside: run "provared-mcp-executor acknowledge --config <settings> --offline", which writes each receipt under the permission its call was sent under (README, "A call sent under a permission no longer in force").`);
   }
-  const core = callCore({ settings, content, executorKeys: p.executorKeys, now });
+  const core = callCore({ settings, content, pins: p.pins, executorKeys: p.executorKeys, now });
   const timer = settings.recorder?.sealEvery ? sealTimer([agent], settings.recorder.sealEvery) : null;
 
   let attached = null;
@@ -2114,7 +2154,8 @@ export async function openExecutor(config, more = {}) {
               return;
             }
             // Every other request goes under an id of the executor's own too.
-            const list = m.method === 'tools/list' && settings.hideUnlisted;
+            // A tools/list answer is read and rebuilt where tools are to be hidden: those with no rule (hideUnlisted), or, with "pins", the ruled tools that changed (X542).
+            const list = m.method === 'tools/list' && (settings.hideUnlisted || p.pins !== null);
             if (list && [...mapped.values()].filter((e) => e.kind === 'list').length >= MAX_LISTS) {
               log({ event: 'refused', code: 'too-many-lists' });
               return answerError(m.id, CODES.notRecorded, `The executor already has ${MAX_LISTS} tools/list requests waiting for the server, the most it keeps; ask again when one has been answered.`);
@@ -2215,7 +2256,7 @@ export async function openExecutor(config, more = {}) {
             return;
           }
           if (entry?.kind === 'list') {
-            const filtered = filteredList(read.text, m, entry.id, settings);
+            const filtered = filteredList(read.text, m, entry.id, settings, p.pins, agent);
             if (filtered) {
               forget(m.id);
               if (filtered.hidden) log({ event: 'tools-hidden', hidden: filtered.hidden });
