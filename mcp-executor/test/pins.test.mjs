@@ -234,6 +234,22 @@ test('the command: same, changed, new and missing; --approve refuses an unruled 
   assert.equal(again.code, 1, 'nothing written: echo is approved already');
 });
 
+test('keys prints the pins file\'s own fingerprint, the SHA-256 of its parsed content in the one form of RFC 8785; and says where the file is not made yet', async () => {
+  const w = await pinWorld({ approved: null, open: false });
+  const none = await command(['keys', '--config', w.configPath], w.folder);
+  assert.equal(none.code, 0, none.err);
+  assert.match(none.err, /the pins file .*pins\.json is not made yet.*--approve-all/);
+  writeFileSync(w.pinsFile, `﻿{\n  "tools": ${JSON.stringify({ order: ORDER, echo: ECHO })},\n  "version": 1\n}\n`);
+  const made = await command(['keys', '--config', w.configPath], w.folder);
+  assert.equal(made.code, 0, made.err);
+  const expected = await argumentsFingerprint({ version: 1, tools: { echo: ECHO, order: ORDER } });
+  assert.ok(made.err.includes(`the fingerprint of the pins file ${w.pinsFile} is ${expected}`), made.err);
+  writeFileSync(w.pinsFile, '{"version": 2, "tools": {}}');
+  const bad = await command(['keys', '--config', w.configPath], w.folder);
+  assert.equal(bad.code, 2);
+  assert.match(bad.err, /version: must be 1\./);
+});
+
 test('the command: a number as the server wrote it is written so, and a whole number beyond 2^53 - 1 cannot be approved', async () => {
   const w = await pinWorld({ list: '[{"name":"echo","inputSchema":{"type":"object","maximum":1.50}},{"name":"order","inputSchema":{"type":"object"},"x":12345678901234567890}]', approved: null, open: false });
   const r = await command(['tools', '--config', w.configPath, '--approve-all'], w.folder);
