@@ -54,6 +54,8 @@
     "jsonrpc.mjs",
     "files.mjs",
     "rules.mjs",
+    "pins.mjs",
+    "tools-command.mjs",
     "sealing.mjs",
     "sealer-client.mjs",
     "lock.mjs",

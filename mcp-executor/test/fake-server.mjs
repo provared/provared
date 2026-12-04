@@ -5,7 +5,7 @@
 // the network. It writes what it saw to a file named by FAKE_LOG, one JSON
 // object to a line, so that a test can see what reached it.
 
-import { appendFileSync } from 'node:fs';
+import { appendFileSync, readFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 
 const log = (entry) => {
@@ -117,6 +117,14 @@ function onMessage(given) {
   if (method === 'tools/list' && process.env.FAKE_CAPITAL_LIST) {
     // A list with names in other capitals: a tool the executor shows under one name and a client that ignores capitals reads under another, and a second list.
     return process.stdout.write(`{"jsonrpc":"2.0","id":${JSON.stringify(id)},"result":{"tools":[{"name":"echo","inputSchema":{"type":"object"}},{"name":"order","Name":"hidden","inputSchema":{"type":"object"}},{"name":"slow","NAME":"hidden","inputSchema":{"type":"object"}}],"Tools":[{"name":"hidden","inputSchema":{"type":"object"}}],"TOOLS":[]}}\n`);
+  }
+  if (method === 'tools/list' && process.env.FAKE_TOOLS_FILE) {
+    // The tools as the file holds them at each list, as its text: a list of tools (one page), or a list of such lists (one page each). So a test can change a tool's definition between two lists.
+    const held = readFileSync(process.env.FAKE_TOOLS_FILE, 'utf8');
+    const pages = JSON.parse(held);
+    if (!Array.isArray(pages[0])) return process.stdout.write(`{"jsonrpc":"2.0","id":${JSON.stringify(id)},"result":{"tools":${held.trim()}}}\n`);
+    const at = params.cursor === undefined ? 0 : Number(params.cursor);
+    return result(id, { tools: pages[at], ...(at + 1 < pages.length ? { nextCursor: String(at + 1) } : {}) });
   }
   if (method === 'tools/list') {
     const page = params.cursor === 'page2' ? TOOLS.slice(5) : TOOLS.slice(0, 5);
