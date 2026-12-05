@@ -979,10 +979,11 @@ export async function openHttpExecutor(config, more = {}) {
    * the call had one; its _meta holds the call's protocol version and client
    * capabilities, where the call's has them. Through OAuth, with the agent's
    * own token, renewed once after a 401, as an exchange is (X479). The answer
-   * is read strictly, and goes to no agent. Gives {text, message} or
-   * {failed: words}.
+   * is read strictly, and goes to no agent. Within "ms" milliseconds, the
+   * renewal's second try included. Gives {text, message} or {failed: words}.
    */
-  const askUpstreamList = async (agent, headers, call, params) => {
+  const askUpstreamList = async (agent, headers, call, params, ms = settings.timeout) => {
+    const until = Date.now() + ms;
     const serverId = newServerId();
     const callMeta = isObject(call?.params?._meta) ? call.params._meta : {};
     const meta = Object.fromEntries([PROTOCOL_VERSION_META, CLIENT_CAPABILITIES].filter((k) => Object.hasOwn(callMeta, k)).map((k) => [k, callMeta[k]]));
@@ -1013,13 +1014,13 @@ export async function openHttpExecutor(config, more = {}) {
         const no = await token(null);
         if (no) return no;
       }
-      r = await upstreamOnce(upstream, settings.timeout, 'POST', sending, body, pick);
+      r = await upstreamOnce(upstream, Math.max(1, until - Date.now()), 'POST', sending, body, pick);
       if (r.status === 401 && upstreamOAuth && sentWith) {
         const next = await upstreamOAuth.refused(agent.name, sentWith.token, sentWith.connection);
         if (next) {
           const no = await token(next);
           if (no) return no;
-          r = await upstreamOnce(upstream, settings.timeout, 'POST', sending, body, pick);
+          r = await upstreamOnce(upstream, Math.max(1, until - Date.now()), 'POST', sending, body, pick);
         }
       }
     } catch (e) {
@@ -2061,10 +2062,11 @@ export async function openHttpExecutor(config, more = {}) {
     untrack: (call) => local.untrack(session, call),
     // With "pins": a page of the program's tools/list, asked under an id of the executor's own and answered to no agent (X582).
     listKey: `local\n${session.id}`,
-    askList: async (params) => {
+    stopping: () => stopping,
+    askList: async (params, message, ms = settings.timeout) => {
       const serverId = newServerId();
-      const got = await local.ask(session, JSON.stringify({ jsonrpc: '2.0', id: serverId, method: 'tools/list', params }), serverId, undefined);
-      if (got.failed) return { failed: got.failed === 'timeout' ? `the tool server gave no answer within ${settings.timeout} ms` : got.failed === 'not-reading' ? 'the tool server is not reading what it is sent' : 'the tool server has ended' };
+      const got = await local.ask(session, JSON.stringify({ jsonrpc: '2.0', id: serverId, method: 'tools/list', params }), serverId, undefined, { timeout: ms });
+      if (got.failed) return { failed: got.failed === 'timeout' ? `the tool server gave no answer within ${ms} ms` : got.failed === 'not-reading' ? 'the tool server is not reading what it is sent' : 'the tool server has ended' };
       if (got.unreadable || !got.message) return { failed: 'the tool server\'s answer to tools/list could not be read' };
       return { text: got.text, message: got.message };
     },
@@ -2377,7 +2379,8 @@ export async function openHttpExecutor(config, more = {}) {
           untrack: () => {},
           // With "pins": the upstream's list, on this call's session (X582).
           listKey: `upstream\n${sessionId ?? ''}`,
-          askList: (params, call) => askUpstreamList(agent, h.headers, call, params),
+          stopping: () => stopping,
+          askList: (params, call, ms) => askUpstreamList(agent, h.headers, call, params, ms),
         };
         // The call this request began, once handleCall has begun it (it does so before its first await); not one already in progress under the same id, which handleCall refuses.
         const key = link.key ? link.key(m.id) : idKey(m.id);
@@ -2537,6 +2540,8 @@ export async function openHttpExecutor(config, more = {}) {
             call.settle({ kind: 'error', text: EXECUTOR_STOPPED, code: CODES.noAnswer });
           }
         }
+        // With "pins": a list the executor is asking for itself ends now; the calls that wait for it are answered 1001, not judged, and nothing is written for them (X582).
+        for (const list of a.fetching.values()) list.end('the executor is stopping');
       }
       const deadline = Date.now() + STOP_WAIT;
       while ([...agents.values()].some((a) => a.calls.size > 0) && Date.now() < deadline) await new Promise((d) => setTimeout(d, 20));

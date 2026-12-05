@@ -1746,8 +1746,9 @@ export function exactAs(text, m) {
  *   cancel(call, reason)         on the executor's timeout: tell the server, or close the stream
  *   forward(id, serverId, text)  an unlisted call sent on unchecked ("unlisted": "forward")
  *   track(call), untrack(call)   hold a call while it is in flight
- *   askList(params, message)     with "pins": one page of the server's tools/list, asked under an id of the executor's own on the same session or connection as the call in "message", and never handed to the client: {text, message} as readServerMessage read it, or {failed: words} (X582)
+ *   askList(params, message, ms) with "pins": one page of the server's tools/list, asked under an id of the executor's own on the same session or connection as the call in "message", and never handed to the client, within "ms" milliseconds: {text, message} as readServerMessage read it, or {failed: words} (X582)
  *   listKey                      the server askList asks, as a key: calls that come while a list is asked of it wait for that one
+ *   stopping()                   where the transport has one: whether the executor is stopping (no list is followed further, and a call whose list ends then is not judged)
  * The transport settles the outcome with call.settle(outcome), once:
  * {kind: 'answer', text, message, result, unsafe}, {kind: 'server-error',
  * text, message, errorText}, {kind: 'unreadable'} or {kind: 'error', text,
@@ -1773,42 +1774,72 @@ export function callCore({ settings, content, pins = null, executorKeys, now }) 
    * agent. Gives {pages} or {failed: words}. One list at a time for each
    * server the link asks: a call that comes while one is under way waits for
    * it, and is judged by what it left in agent.listed.
+   *
+   * The pages are judged into a memory of the list's own, which goes into
+   * agent.listed only once the whole list has been read: a list that fails
+   * leaves nothing behind. The whole list has one limit of time, "timeout";
+   * it ends before its next page where every call waiting for it has been
+   * withdrawn or the link is stopping, and at once where "end" is called
+   * (the executor's stop). "call" is the call that waits.
    */
-  function listedFirst(agent, link, message) {
+  function listedFirst(agent, link, message, call) {
     const key = link.listKey ?? '';
     const under = agent.fetching.get(key);
-    if (under) return under;
-    const asked = (async () => {
+    if (under) {
+      under.waiting.add(call);
+      return under.done;
+    }
+    const deadline = Date.now() + settings.timeout;
+    let over = false;
+    let finish;
+    const ended = new Promise((done) => {
+      finish = (got) => {
+        over = true;
+        done(got);
+      };
+    });
+    const timer = setTimeout(() => finish({ failed: `the tool server gave no whole list within ${settings.timeout} ms` }), settings.timeout);
+    timer.unref?.();
+    const entry = { waiting: new Set([call]), end: (why) => finish({ failed: why }), done: null };
+    const asking = (async () => {
+      const seen = { listed: new Map(), changeSeen: agent.changeSeen, log: agent.log };
       let cursor;
       for (let pages = 0; ; pages++) {
         if (pages >= MAX_LIST_PAGES) return { failed: `the tool server gave more than ${MAX_LIST_PAGES} pages of tools` };
+        if ([...entry.waiting].every((c) => c.cancelled)) return { failed: 'every call that waited for it was withdrawn' };
+        if (link.stopping?.()) return { failed: 'the executor is stopping' };
         let got;
         try {
-          got = await link.askList(cursor === undefined ? {} : { cursor }, message);
+          got = await Promise.race([link.askList(cursor === undefined ? {} : { cursor }, message, Math.max(1, deadline - Date.now())), ended]);
         } catch (e) {
           got = { failed: e.message };
         }
         if (got.failed) return got;
+        if (over) return { failed: 'the list ended before it was read' };
         if (!Object.hasOwn(got.message, 'result')) return { failed: 'the tool server answered tools/list with an error' };
         let judged;
         try {
-          judged = filteredList(got.text, got.message, got.message.id, settings, pins, agent);
+          judged = filteredList(got.text, got.message, got.message.id, settings, pins, seen);
         } catch {
           judged = null;
         }
         if (judged === null) return { failed: 'the tool server\'s answer to tools/list could not be read as a list of tools' };
         const next = got.message.result.nextCursor;
         if (typeof next !== 'string') {
+          for (const [name, same] of seen.listed) agent.listed.set(name, same);
           agent.log({ event: 'tools-list-fetched', pages: pages + 1 });
           return { pages: pages + 1 };
         }
         cursor = next;
       }
-    })().finally(() => {
-      if (agent.fetching.get(key) === asked) agent.fetching.delete(key);
+    })();
+    entry.done = Promise.race([asking, ended]).finally(() => {
+      over = true;
+      clearTimeout(timer);
+      if (agent.fetching.get(key) === entry) agent.fetching.delete(key);
     });
-    agent.fetching.set(key, asked);
-    return asked;
+    agent.fetching.set(key, entry);
+    return entry.done;
   }
 
   async function handleCall(agent, link, id, message, text) {
@@ -1873,14 +1904,21 @@ export function callCore({ settings, content, pins = null, executorKeys, now }) 
         link.answer(responseText(id, { result: { content: [{ type: 'text', text: `Not taken by the Provared executor: ${reason.message}` }], isError: true, _meta: { 'red.prova/refused': reason.code, ...(codes ? { 'red.prova/codes': codes } : {}), ...(ruleName ? { 'red.prova/rule': ruleName } : {}), ...(denial ? { 'red.prova/denial': denial } : {}) } } }));
       };
       if (!rule) return refuse({ code: 'unlisted', message: `No rule of the executor names the tool "${name}", so the call was not sent.` }, { action: UNLISTED_ACTION, with: settings.service, details: asked }, 'rule');
-      // With "pins": a ruled tool with an approved definition and not listed to this agent since the start is first judged against the server's list, as the executor asks for it itself (X582). Where that list cannot be had or read, the call is not sent, and nothing is written.
-      if (pins && pins.definitions.has(name) && !agent.listed.has(name)) {
-        const fetched = await listedFirst(agent, link, message);
-        if (fetched.failed) {
-          log({ event: 'refused', call: callId, tool: name, code: 'tools-list-not-fetched', reason: fetched.failed });
-          return answerError(CODES.notRecorded, `The executor asks the tool server for its list of tools before the first call to "${name}", to check the tool's definition against the one the administrator approved, and could not have it (${fetched.failed}). So the call was not sent, and nothing was written.`);
+      // With "pins": a ruled tool with an approved definition and not listed to this agent since the start is first judged against the server's list, as the executor asks for it itself (X582). Where that list cannot be had or read, the call is not sent, and nothing is written. A call to a pinned tool that comes while such a list is under way for its server waits for it, even where its tool is known already.
+      if (pins && pins.definitions.has(name) && (!agent.listed.has(name) || agent.fetching.has(link.listKey ?? ''))) {
+        const fetched = await listedFirst(agent, link, message, call);
+        // The executor stopped while the list was asked for: the call is not judged, and nothing is written, since the files may be another program's by now.
+        if (link.stopping?.()) {
+          log({ event: 'refused', call: callId, tool: name, code: 'executor-stopped' });
+          return answerError(CODES.notRecorded, 'The executor is stopping, so this call was not sent, and nothing was written.');
         }
-        if (!agent.listed.has(name)) return refuse(unlistedAfterFetch(name), { action: TOOL_CHANGED_ACTION, with: settings.service, details: asked }, 'rule');
+        if (!agent.listed.has(name)) {
+          if (fetched.failed) {
+            log({ event: 'refused', call: callId, tool: name, code: 'tools-list-not-fetched', reason: fetched.failed });
+            return answerError(CODES.notRecorded, `The executor asks the tool server for its list of tools before the first call to "${name}", to check the tool's definition against the one the administrator approved, and could not have it (${fetched.failed}). So the call was not sent, and nothing was written.`);
+          }
+          return refuse(unlistedAfterFetch(name), { action: TOOL_CHANGED_ACTION, with: settings.service, details: asked }, 'rule');
+        }
       }
       // With "pins": a ruled tool with no approved definition, or last listed to this agent with another, is refused before anything else is read (X540, X544, X550).
       const changed = pins ? refusedAsChanged(pins, agent, name) : null;
@@ -2247,7 +2285,7 @@ export async function openExecutor(config, more = {}) {
       },
       // With "pins": a page of the server's tools/list under an id of the executor's own, held as "own" so that its answer goes to no client (X582).
       listKey: 'stdio',
-      askList: (params) => new Promise((done) => {
+      askList: (params, message, ms = settings.timeout) => new Promise((done) => {
         const serverId = newServerId();
         let timer = null;
         const entry = {
@@ -2262,9 +2300,9 @@ export async function openExecutor(config, more = {}) {
         };
         remember(serverId, entry);
         timer = setTimeout(() => {
-          toServer(notificationLine('notifications/cancelled', { requestId: serverId, reason: `The Provared executor gave this request ${settings.timeout} ms and got no answer.` }));
-          entry.done({ failed: `the tool server gave no answer within ${settings.timeout} ms` });
-        }, settings.timeout);
+          toServer(notificationLine('notifications/cancelled', { requestId: serverId, reason: `The Provared executor gave this request ${ms} ms and got no answer.` }));
+          entry.done({ failed: `the tool server gave no answer within ${ms} ms` });
+        }, ms);
         timer.unref?.();
         if (!toServer(Buffer.from(`${JSON.stringify({ jsonrpc: '2.0', id: serverId, method: 'tools/list', params })}\n`))) entry.done({ failed: 'the tool server has ended' });
       }),

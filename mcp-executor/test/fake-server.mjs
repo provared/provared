@@ -96,6 +96,7 @@ function onMessage(given) {
   if (method === 'initialize') return result(id, { protocolVersion: params.protocolVersion ?? '2025-11-25', capabilities: { tools: { listChanged: false } }, serverInfo: { name: 'fake-server', version: '0.0.1' } });
   if (method === 'ping') return result(id, {});
   if (method === 'never') return; // a request that is never answered
+  if (method === 'tools/list' && process.env.FAKE_LIST_NEVER) return; // a tools/list that is never answered
   if (method === 'tools/list' && params.cursor === 'page2' && process.env.FAKE_BIG_LIST) {
     // The answer written as raw text, so that the number is exact: a whole number beyond 2^53 - 1 in a tool's definition.
     return process.stdout.write(`{"jsonrpc":"2.0","id":${JSON.stringify(id)},"result":{"resultType":"complete","tools":[{"name":"error","description":"A protocol error.","inputSchema":{"type":"object"}},{"name":"hidden","description":"No rule.","inputSchema":{"type":"object"},"ordinal":1234567890123456789},{"name":"big","description":"A large answer.","inputSchema":{"type":"object"},"ordinal":1234567890123456789}]}}\n`);

@@ -440,14 +440,16 @@ export function openLocalSessions({ settings, env, credentialNames, log, serverS
      * "clientId" is the agent's id for it. At the timeout the program is
      * told that the request is cancelled, as the specification asks of the
      * sender, unless "cancel" is false ("initialize" is never cancelled).
+     * "timeout" is the settings' unless given (the list of X582 gives what
+     * is left of its own).
      */
-    ask(session, text, serverId, clientId, { cancel = true } = {}) {
+    ask(session, text, serverId, clientId, { cancel = true, timeout = settings.timeout } = {}) {
       return new Promise((done) => {
         const timer = setTimeout(() => {
           session.waiting.delete(serverId);
-          if (cancel) write(session, JSON.stringify({ jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId: serverId, reason: `The Provared executor gave this request ${settings.timeout} ms and got no answer.` } }));
+          if (cancel) write(session, JSON.stringify({ jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId: serverId, reason: `The Provared executor gave this request ${timeout} ms and got no answer.` } }));
           done({ failed: 'timeout' });
-        }, settings.timeout);
+        }, timeout);
         timer.unref();
         session.waiting.set(serverId, {
           kind: 'request',

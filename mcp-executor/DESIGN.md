@@ -5916,9 +5916,11 @@ so every checker reads it and nothing in the format changes. With the
 pins file, an auditor sees the approved description and schema in force
 at the executor when the call was made; without it, the fingerprint
 still shows whether two calls were made under the same definition. It
-does not show what the model held: a call made before any list went on
-under it (X544, until X582 judged it against a list of the executor's
-own), and the executor itself changes what it hands on (it
+does not show what the model held: the model works from what its client
+was last shown, which may be from before the start (a call made before
+any list goes on under it; X544), the list the executor asks for itself
+before such a call is shown to no agent and so says nothing of that
+(X582), and the executor itself changes what it hands on (it
 takes `execution.taskSupport` out where tasks are not allowed, and
 scrubs the upstream's credential). A denial for a tool with no approved
 definition names no `executor.tool`.
@@ -6494,32 +6496,72 @@ capabilities where the call's has them. It goes under an id of the
 executor's own, follows every page (at most 1,000, as the command reads,
 X555), and is answered to no agent. Each page is judged as a list handed
 to the agent is (X541, X542, X551: same, changed, listed twice, names in
-other capitals, numbers beyond 2^53 - 1), and the memory of X544 is left
-as that list would have left it; then the call goes on, or is refused
+other capitals, numbers beyond 2^53 - 1), into a memory of the list's
+own; once the whole list has been read, the memory of X544 is left as
+that list would have left it; then the call goes on, or is refused
 with `executor.tool-changed` as X544 says. A tool the list does not hold
 is refused so too, and nothing is remembered for it, so the next call asks
-again. Where the list cannot be had (no answer within `timeout`, the
-server ended, a redirection, a refused credential) or read (an error, an
-answer that is not a list of tools, one not read strictly), the call is
-not sent, nothing is written in the book, the agent is answered with the
-executor's own error 1001, and the log says `tools-list-not-fetched`.
-Calls that come while a list is being asked of the same server (the
-same session, for a local program or an upstream) wait for that one, and
-are each judged by what it left. Each list asked for and read is logged
+again. Where the list cannot be had (no whole list within `timeout`, the
+server ended, a redirection, a refused credential, every call waiting
+for it withdrawn, the executor stopping) or read (an error, an answer
+that is not a list of tools, one not read strictly), the call is not
+sent, nothing is written in the book, nothing of the list is
+remembered, the agent is answered with the executor's own error 1001,
+and the log says `tools-list-not-fetched`. A call to a pinned tool that
+comes while a list is being asked of its server (the same session, for
+a local program or an upstream) waits for that one, even where its tool
+was listed before, and is judged by what it left. Each list asked for and read is logged
 (`tools-list-fetched`). Why: claude.ai, a real client, calls tools straight
 after a reconnect, before it lists them again; so after every restart of
 the executor the first calls to a ruled tool skipped the check, and in
 the try a changed `echo` was taken with a receipt naming the approved
 fingerprint. The other way, refusing such a call until the agent lists:
 claude.ai's first calls after each restart would then fail. The cost: one
-more request to the server on the first call to a ruled tool for each
-agent after a start (and for each session, where calls in two sessions
-come at once), and for each call to a tool the server does not list.
+request to the server for each page, while the call waits, on the first
+call to a ruled tool for each agent after a start (and for each session,
+where calls in two sessions come at once), and a whole list again for
+each call to a tool the server does not list. The list is shown to no
+agent, so it says nothing of the definition the agent's client holds
+(X545; 16.4).
+
+Changed at the review of round 5, before any release. (1) The pages are
+judged into a memory of the list's own, put into the agent's only once
+the whole list has been read: as first built each page went into it as
+it was read, so a list that failed on a later page, or a page judged and
+then not read back, left its judgement behind, and the next call went
+on with no list. (2) A call to a pinned tool waits wherever a list is
+under way for its server, not only where its tool had no memory: as
+first built a call made while page 2 was awaited went on under what page
+1 said. (3) One limit of time for the whole list, the settings'
+`timeout`, the plainest figure, already the limit for one call: each
+page is given what is left of it, and the list ends at it. As first
+built each page had `timeout` and the list none, so a server that names
+a next page for ever, slowly, held the call for up to 1,000 times
+`timeout`. The list also ends before its next page where every call
+waiting for it has been withdrawn (the agent closed its stream or sent
+`notifications/cancelled`), and at once at the HTTP executor's stop
+(`close()`). A page already sent is not called back: its answer, if one
+comes within what was left of the limit, is not used. (4) A call whose
+list ends while the HTTP executor is stopping is answered 1001 and not
+judged, so nothing is written: as first built it was judged after the
+list, and its denial could be written after `close()` had given up the
+locks on the files. Also checked: through OAuth, a session begun under
+the agent's earlier connection is forgotten at the next request in it
+(answered 404), as for any request; the list's own check of the session
+answers 1001 only to a call whose connection changed while it was being
+handled (by reading; the window is not tested).
 
 ### 16.4 What it does not do
 
-- It checks what the agent is shown, not what the upstream does: an
-  upstream can behave differently under the same definition.
+- It checks the definitions the server lists, to the agent or to the
+  executor itself, not what the upstream does: an upstream can behave
+  differently under the same definition.
+- The list the executor asks for itself before a first call (X582) is
+  shown to no agent, so it says nothing of the definition the agent's
+  client already holds: a client that calls without listing again works
+  from what it was shown before the start, which may be a definition
+  listed before `pins` was set or before one was approved again.
+  `executor.tool` names the definition approved at the executor (X545).
 - A call made after the server changed a definition, and before the
   agent or the executor lists again, goes on to the ordinary checks under
   the last list the executor saw: the executor learns of a change only
