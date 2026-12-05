@@ -5813,6 +5813,10 @@ changes after it was approved should stop until someone approves it again.
 - Approving again: the same command shows what changed and, on the
   administrator's word, writes the new definition; the executor is then
   restarted.
+- Where a server lists a tool to the agent otherwise than to the
+  command, the executor keeps what it listed to the agent in a file
+  beside the pins file, and the command shows that and, on the
+  administrator's word, approves exactly that (X583, X584).
 
 The slip is not changed: no new member, no new meaning. Pins are the
 administrator's settings, as `tools` is.
@@ -6551,6 +6555,132 @@ the agent's earlier connection is forgotten at the next request in it
 answers 1001 only to a call whose connection changed while it was being
 handled (by reading; the window is not tested).
 
+Choices made after a second live try (5 December 2026), before any
+release; the founder approved the outline ("the guard would keep the
+description it last saw listed to each agent, and the approval command
+would show it member by member and approve exactly that"):
+
+**X583. The executor keeps, for each agent and ruled tool, the
+definition it last saw listed to that agent where it was not the
+approved one, in a file beside the pins file: the seen file.** Why: a
+server may describe one tool differently to different clients. In the
+try, the command (X546) approved a tool as the upstream listed it to the
+command's own session; the upstream listed the same tool to the agent's
+session, through claude.ai, with an `outputSchema` it left out for the
+command, and the agent's list hid it as changed. The command's
+`initialize` was tried with two protocol revisions and several sets of
+capabilities and was answered the same each time, so what made the
+difference is not known (the client's `clientInfo` or capabilities, as
+it sends them, are likely). So the administrator could not approve the
+definition the agent was in fact shown, and with that upstream pins
+could not be used. The guard failed closed. What the agent is shown is
+what pinning is about (16.1), so that is what is offered for approval.
+
+What the file holds: `{"version": 1, "entries": [...]}`, one entry to a
+line, each `{"agent", "tool", "fingerprint", "time", "definition"}`:
+the agent's name (`null` for the stdio executor's one agent), the
+tool's name, the fingerprint of the definition (X538), the time it was
+first seen in the form `2026-12-05T10:00:00.000Z`, and the definition as
+listed, every number as the server wrote it (X51). One entry for each
+agent and tool: a new definition takes the place of the earlier one and
+goes last. Where it is kept: for each ruled tool, in every list judged
+for an agent (a list to the agent, or the executor's own list of X582),
+whose definition is not the approved one, or has none, and could be
+fingerprinted, at the moment the log says `tool-changed` (X543: once for
+each fingerprint in a row). A tool listed twice, or a definition with a
+number beyond 2^53 - 1, is not kept: neither could be approved. A page
+of the executor's own list is kept as it is judged, even where the list
+later fails: it is what the server listed in the agent's session.
+
+How it is written: the file is read again, the entry put in, and the
+file written whole to a temporary file of a name of its own, mode 0600,
+flushed, then renamed over it; nothing is written where the entry
+already holds that fingerprint, so the time is when the agent was first
+listed it. One write at a time in one process, in the order seen;
+nothing waits for it. A failure is logged (`seen-not-written`, with the
+reason) and stops no list and no call. A file that cannot be read is
+written afresh, and the log says so (`seen-file-unreadable`): it is the
+executor's own record, and was not to be trusted.
+
+How it is read, by the executor before a write and by the command:
+strictly (as X539 and X566): within 16 MiB, strict UTF-8, no deeper and
+with no more elements than one message (X453: `MAX_DEPTH`,
+`MAX_ELEMENTS`), JSON, no member named twice, no number beyond 2^53 - 1,
+on a Node.js whose reader fails the start's test no member name written
+with an escape (X576), `version` 1, nothing else at the top, at most
+1,000 entries, each with exactly its five members, its definition an
+object whose `name` is the entry's `tool` with no second name in other
+capitals, one entry for each agent and tool. The command also works out
+each fingerprint again and refuses a file where one is not its
+definition's.
+
+Bounds: 1,000 entries (one for each agent and ruled tool; the figure of
+`MAX_RULES`), and the limits of one message the executor reads (16 MiB,
+nesting 256, 100,000 elements), so the file costs no more to read than a
+list does. A definition over 4 MiB is not kept, since the pins file
+could not hold it (X539). Past a bound the oldest entries are left out
+first, and the log says so (`seen-file-full`): the newest is what an
+administrator is about to approve. The executor never writes the pins
+file, and nothing in the seen file is approved by being there. The other
+ways: keep it in memory and serve it on a page (needs an owner, X546's
+reason); write the agent's definition into the pins file and mark it
+unapproved (one file the executor and the command would both write).
+
+**X584. The command approves a seen definition only when asked by name:
+`tools --config <settings> --seen [--agent <name>]` shows the seen file,
+and `--seen --approve <tool> [--agent <name>] [--fingerprint
+<fingerprint>]` writes that tool's seen definition into the pins file.**
+With `--seen` the command reaches no tool server and takes no lock (it
+reads the seen file and writes the pins file as X563 says), so it may run
+beside the executor and needs no `--agent` with `upstream.oauth`. For
+each entry, or each of the named agent's, it prints one line: `same`
+(approved since), `changed` or `new`, the tool, the agent it was listed
+to and when, and both fingerprints; then, for `changed`, each member
+that differs with both values in full, and for `new` every member, as
+X546 and X562 print them (control and unseen characters as `\u`
+escapes); an entry for a tool no rule names is shown and not approved.
+It ends with 0 where every entry is `same`. `--approve` with `--seen` is
+refused for a tool with no rule, with no entry, with entries of
+different fingerprints for different agents where `--agent` names none,
+and where `--fingerprint` names another fingerprint; one entry already
+approved is said so and not written again. `--fingerprint` goes only
+with `--seen` and one `--approve`; `--approve-all` does not go with
+`--seen`. A seen file that fails its reading stops the command (2)
+before anything of it is shown. Why approval stays a separate act: the
+upstream decides what goes into the file, as it decides what the
+command lists; the command shows the definition in full, and
+`--fingerprint` lets the administrator approve exactly the one read,
+not one kept after the reading. The names are the plainest: `--seen`
+for the file, the existing `--approve` and `--agent`, and `--fingerprint`
+for what the command prints as "seen". The other way: `--approve-all`
+with `--seen`; left out, since a seen definition should be read before
+it is approved.
+
+**X585. The `tool-changed` line names the members that differ.** Where
+the tool has an approved definition and the one seen could be read, the
+line holds `members`: the names of the top-level members whose values
+differ, or that one has and the other has not, in the order of the
+approved definition then the seen one; names only, never values, at most
+20, each cut to 100 characters, with `more` counting the names left out.
+Why: the administrator sees from the log why a tool is hidden (in the
+try, `outputSchema`) without running the command. Values stay out: the
+log is read by more people than the terminal, and the command shows
+them.
+
+**X586. Smaller choices in building X583 to X585.** The file's name is
+the pins file's with `.seen.json` added, since the executor has no
+state folder of its own over stdio. The seen file is written as
+`JSON.stringify` writes it, without the `\u` escapes of X562: on a
+Node.js whose reader fails, a name written with an escape would make
+the executor refuse its own file, and the command escapes what it shows.
+An entry stays after its definition is approved, shown as `same`; the
+executor does not take it out, which would cost a write at every list.
+`walkText` (`jsonrpc.mjs`) gives the number of elements it counted,
+used for the bound. Where two executors share one pins file and write
+at the same moment, one entry can be lost; it is kept again when the
+definition changes or after that executor's next start (X543's memory
+is lost at a restart).
+
 ### 16.4 What it does not do
 
 - It checks the definitions the server lists, to the agent or to the
@@ -6589,6 +6719,13 @@ handled (by reading; the window is not tested).
 - The pins file is protected only as the settings are: whoever can write
   it can approve a definition.
 - Approving needs a restart (X547).
+- The seen file holds what the upstream listed, unscrubbed (as X560),
+  and the upstream chooses it; whoever can write the file can put a
+  definition in front of the administrator's reading, though it
+  approves nothing by being there (X583, X584). Two executors that share
+  one pins file can lose an entry when they write at the same moment
+  (X586). The cause of the try's difference between the two sessions is
+  not known (X583).
 - On a Node.js whose JSON reader fails the start's test (every Node.js
   24 tried up to 24.22.0, and 25.9.0, do; X581),
   the reader can be set up by any text or object in the process (an
@@ -6710,3 +6847,25 @@ read as on any Node.js (this one fails against the code before the
 change). The child process of X537's memory test now has 120 seconds,
 not 50: it asserts memory, not time, and took 23 to 37 seconds on
 record.
+
+Added for X583 to X586 (`test/seen.test.mjs`, and
+`FAKE_COMMAND_TOOLS_FILE` of `test/fake-server.mjs`, which lists other
+tools to a session whose `clientInfo` is the command's): on stdio, a
+server that lists `echo` to the agent with an `outputSchema` and to the
+command without; the agent's list hides it, the seen file holds the
+agent's definition (mode 0600 off Windows), the log names
+`outputSchema`, the command alone says `same`, `--seen` shows the member,
+a wrong `--fingerprint` is refused, `--seen --approve` writes it, and
+after a restart the tool is listed and its call taken with a receipt
+naming the new fingerprint. Over HTTP the same through the executor's
+own list of X582, with `--seen` reaching no tool server; two agents
+listed different definitions (refused without `--agent`, written with
+it); a seen file that is not JSON, too large, with a fingerprint not its
+definition's, with two entries for one agent and tool, or with a member
+too many, refused whole; on a reader at fault (`refusingEscapedNames`),
+a file with a name written with an escape refused; a seen file that
+cannot be read written afresh, and one that cannot be written logged
+with the list and the call going on; the bound of 1,000 entries and of
+4 MiB for a definition. Each of the seven tests fails against the code
+before it: six on an assertion or a wait for the seen file, the test of
+the bounds because the functions it calls were not there.
