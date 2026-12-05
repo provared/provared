@@ -1293,12 +1293,14 @@ GitHub. The rest is tested against the stand-ins only.
   denial.
 - `pins`: optional; the path of the file of approved tool definitions
   (see "Pinned tools" below). With it, a tool that has a rule in `tools`
-  is shown only as approved, and its calls are refused once it has been
-  listed to that agent otherwise, until it is listed as approved again.
-  Before the first call to such a tool that the agent was not listed, the
-  executor asks the tool server for the list itself. A call made after
-  the tool server changed and before the agent or the executor lists
-  again is not stopped. Without it, nothing changes.
+  is shown only as approved, and its calls are refused once the executor
+  has seen it listed otherwise (in a list to that agent, or in the one
+  the executor asks for itself before a first call), until it is listed
+  as approved again. Before the first call to such a tool not yet listed
+  to that agent since the start, the executor asks the tool server for
+  the list itself. A call made after the tool server changed and before
+  the agent or the executor lists again is not stopped. Without it,
+  nothing changes.
 - `unlisted`: `refuse` (default) refuses a call to a tool no rule names and
   writes a denial named `executor.unlisted`; `forward` sends it on with no
   receipt and no denial, and the record then leaves those calls out. With
@@ -1536,7 +1538,9 @@ the permission still lets it through.
 
 With pinned tools, the administrator approves each ruled tool's
 definition once. From then on, a tool whose definition is not the
-approved one is hidden from every list, and its calls are refused, until
+approved one is hidden from every list, and its calls are refused once
+the executor has seen it listed otherwise (in a list to that agent, or
+in the one the executor asks for itself before a first call), until
 someone approves it again or the tool server lists the approved one. The
 executor hands the agent only
 messages it read strictly and wrote again itself, and a response only as
@@ -1588,18 +1592,26 @@ What it does:
   under its own id, to the server the call would go to: the stdio
   server, the session's local program, or the upstream with the call's
   session, protocol version and credential (through OAuth, the agent's
-  own token). It follows every page, judges each as a list to the agent
-  is judged, and remembers what that list would have left; then the
-  call goes on or is refused as above, as is a call to a tool the list
-  does not hold. The list goes to no agent. Where it cannot be had or
-  read, the call is not sent, nothing is written, the agent gets the
-  error 1001, and the log says `"code":"tools-list-not-fetched"`. Calls
-  that come while such a list is under way wait for it. The cost is one
-  more request on the first call to a ruled tool for each agent after a
-  start.
+  own token). It follows every page, up to 1,000, and judges each as a
+  list to the agent is judged; once the whole list has been read, it
+  remembers what that list would have left. Then the call goes on or is
+  refused as above, as is a call to a tool the list does not hold. The
+  list goes to no agent. Where it cannot be had or read, the call is not
+  sent, nothing is written, nothing of the list is remembered, the agent
+  gets the error 1001, and the log says
+  `"code":"tools-list-not-fetched"`. The whole list has one limit of
+  time, `timeout`. It stops before its next page where every call
+  waiting for it has been withdrawn, and at once where the HTTP executor
+  stops; a call that waited for it is then answered 1001, and nothing is
+  written. A call to a pinned tool that comes while such a list is under
+  way for its server waits for it, even where its tool was listed
+  before. The cost: one request for each page, while the call waits; one
+  list for each session where calls in two sessions come at once; and a
+  whole list again for every call to a tool the server does not list.
 - Every receipt and every denial of a call to a ruled tool names
-  `executor.tool`: the fingerprint of the tool's approved definition. A
-  denial for a tool with no approved definition names none.
+  `executor.tool`: the fingerprint of the tool's approved definition,
+  which is not always the one the model held (see "What it does not do"
+  below). A denial for a tool with no approved definition names none.
 - At start, a ruled tool with no approved definition is warned about, with
   the command that approves it. An entry for a tool that `tools` does not
   name is warned about and ignored. A pins file that is missing, not
@@ -1652,8 +1664,18 @@ restart it after approving.
 
 What it does not do:
 
-- It checks what the agent is shown, not what the tool server does: a
-  server can behave differently under the same definition.
+- It checks the definitions the tool server lists, to the agent or to
+  the executor itself, not what the tool server does: a server can
+  behave differently under the same definition.
+- The list the executor asks for itself before a first call is shown to
+  no agent, so that check says nothing of the definition the agent's
+  client already holds. A client that calls without listing again works
+  from what it was shown before the start: a definition listed before
+  `pins` was set, or before a definition was approved again. The
+  receipt's `executor.tool` names the definition approved at the
+  executor, not the one the model held. After setting `pins` or
+  approving, have each client list its tools again before it calls
+  them; the executor cannot make it.
 - A call made after the tool server changed a definition, and before
   the agent or the executor lists the tools again, goes on to the
   ordinary checks under the last list the executor saw; its receipt
