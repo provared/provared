@@ -98,9 +98,11 @@ import { keySetFingerprint } from 'provared';
 import { loadCopyKey } from './copy.mjs';
 import { compareCopyWithBook } from './compare.mjs';
 import { checkConfig, loadRules, loadSigningKeys, openExecutor, readSettings, softwareEntry, statusFromFiles } from './executor.mjs';
+import { jsonReaderFault } from './jsonrpc.mjs';
 import { makeKeyFile, readIfThere } from './files.mjs';
 import { PUBLIC_KEYS_ABOUT, checkIdentity, plainAddress, readPublicKeys } from './identity.mjs';
 import { lockState } from './lock.mjs';
+import { loadPins } from './pins.mjs';
 import { makeRecorderKeyFile, plainText, readRecorderKeyFile } from './sealing.mjs';
 
 // http.mjs and oauth.mjs are loaded here, and not in the lines above: loading them holds the library's passkey checks against what the executor uses (owner.mjs, X281). Where the library lacks them, no command runs, as before; what is new is that the command then prints the executor's own message, and nothing round it, and ends with 1 (see the last lines). Any other error in loading them is thrown on as it is.
@@ -141,6 +143,8 @@ const USAGE = `provared-mcp-executor ${VERSION}: an executor for MCP tool server
   provared-mcp-executor upstream --discover (--config <settings> | --url <address> [--issuer <issuer>])
   provared-mcp-executor upstream --forget [<agent>] --config <settings>
   provared-mcp-executor upstream --new-key <file>
+  provared-mcp-executor tools   --config <settings> [--agent <name>] [--approve <tool> ... | --approve-all]
+  provared-mcp-executor tools   --config <settings> --seen [--agent <name>] [--approve <tool> --fingerprint <fingerprint>]
   provared-mcp-executor --version
 
 Over HTTP, "seal", "acknowledge" and "status" ask the running executor, with the administrator's secret in
@@ -165,6 +169,16 @@ no browser. --forget takes one agent's tokens, or every agent's, out of the toke
 registrations; with no key, or one that does not open the file, it takes the file away whole where no agent
 is named, and does nothing where one is. --new-key
 writes a new key for the tokens file to a new file.
+
+"tools" is for settings with "pins". It lists the tool server's tools as the executor reaches them (with
+--agent, through that agent's connection; required with "upstream.oauth", and then refused while the
+executor runs) and compares each tool that has a rule with the pins file: same, changed, new or missing.
+--approve writes the listed definition of the tool it names into the pins file (it may be given more than
+once); --approve-all, of every tool that is new or changed. With --seen it reaches no tool server: it shows the
+definitions the executor last listed to its agents that were not the approved ones (the seen file beside the
+pins file), and --approve writes the one seen, with --fingerprint, which refuses it unless it has that
+fingerprint (--fingerprint=<fingerprint> is taken too); --agent is needed where agents were listed different
+ones. The executor reads the pins file at start only.
 
 Exit codes: 0 done, or all is well; 1 not done, or something to look at (status: a book that fails its check,
 a call waiting, an agent stopped; compare: a disagreement; acknowledge: a call still waits; http, at its stop:
@@ -225,6 +239,21 @@ function option(args, name) {
   if (args.indexOf(name, at + 1) !== -1) throw new Error(`${name} is given twice.`);
   const value = args[at + 1];
   if (value === undefined || value.startsWith('--')) throw new Error(`${name} needs a value.`);
+  return value;
+}
+
+/**
+ * The value of "tools --fingerprint", or null (X587). A fingerprint is 43
+ * characters of base64url, and one in 4,096 begins with "--": such a value
+ * is taken as the fingerprint, not as an option. "--fingerprint=<value>"
+ * is taken too (the caller splits it).
+ */
+function fingerprintOption(args) {
+  const at = args.indexOf('--fingerprint');
+  if (at === -1) return null;
+  if (args.indexOf('--fingerprint', at + 1) !== -1) throw new Error('--fingerprint is given twice.');
+  const value = args[at + 1];
+  if (value === undefined || value === '' || (value.startsWith('--') && !/^[A-Za-z0-9_-]{43}$/.test(value))) throw new Error('--fingerprint needs a value: the fingerprint "tools --seen" prints after "seen".');
   return value;
 }
 
@@ -520,6 +549,9 @@ async function main(args) {
   if (command === 'check') {
     const { config, root } = readConfig(args);
     const report = isHttp(config) ? await checkHttpConfig(config, root) : await checkConfig(config, root);
+    // The start's test of the JSON reader, here too: a warning, not a problem, since a start goes on as it says (X577).
+    const readerFault = jsonReaderFault();
+    if (readerFault) report.warnings.push(readerFault);
     process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
     return report.problems.length ? 1 : 0;
   }
@@ -541,6 +573,8 @@ async function main(args) {
     // that exists is a folder, not a file). A write can still fail after
     // that (a full disk, a folder it may not write in).
     const software = settings.contentRules ? [softwareEntry(settings.name, (await loadRules(settings.contentRules)).fingerprint)] : undefined;
+    // The pins file's own fingerprint, where the settings name one and it is there: read strictly first, as the rules file is (X548). One not made yet is said so.
+    const pins = settings.pins && existsSync(settings.pins) && statSync(settings.pins).size > 0 ? await loadPins(settings.pins) : null;
     const agents = http ? [...settings.agents].map(([name, paths]) => [name, paths.keys]) : [[null, settings.agent.keys]];
     const keyPaths = [settings.executor.keys, ...agents.map(([, path]) => path)];
     for (const path of keyPaths) {
@@ -599,6 +633,8 @@ async function main(args) {
       const fingerprint = await keySetFingerprint(await makeRecorderKeyFile(recorderAt));
       process.stderr.write(`provared-mcp-executor: the recorder's keys, with which the books are sealed, are in ${recorderAt}. The fingerprint of its key set is ${fingerprint}: whoever checks a book names it as the recorder they expect (the checker's --sealer).\n`);
     }
+    if (pins) process.stderr.write(`provared-mcp-executor: the fingerprint of the pins file ${pins.path} is ${pins.fingerprint} (the SHA-256 of its content in the one form of RFC 8785): write it down beside the agent's keys. It goes into no permission.\n`);
+    else if (settings.pins) process.stderr.write(`provared-mcp-executor: the pins file ${settings.pins} is not made yet, so it has no fingerprint to write down. Make it with "provared-mcp-executor tools --config <settings> --approve-all", and run "keys" again to print it.\n`);
     return 0;
   }
   if (command === 'compare') {
@@ -751,6 +787,23 @@ async function main(args) {
     return 0;
   }
   if (command === 'upstream') return upstreamCommand(args);
+  if (command === 'tools') {
+    // "--fingerprint=<value>" is taken as "--fingerprint <value>" (X587).
+    const words = args.flatMap((a) => (a.startsWith('--fingerprint=') ? ['--fingerprint', a.slice('--fingerprint='.length)] : [a]));
+    onlyOptions(command, words, ['--approve-all', '--seen'], ['--config', '--agent', '--approve', '--fingerprint']);
+    // --approve may be given once for each tool.
+    const approve = [];
+    for (let i = 1; i < words.length; i++) {
+      if (words[i] !== '--approve' || words[i - 1] === '--fingerprint') continue;
+      const name = words[i + 1];
+      if (name === undefined || name.startsWith('--')) throw new Error('--approve needs the name of a tool. Nothing was done.');
+      approve.push(name);
+    }
+    if (approve.length && words.includes('--approve-all')) throw new Error('tools takes --approve <tool> or --approve-all, not both. Nothing was done.');
+    const { config, root } = readConfig(words);
+    const { toolsCommand } = await import('./tools-command.mjs');
+    return toolsCommand({ config, root, isHttp: isHttp(config), agent: option(words, '--agent') ?? null, approve, approveAll: words.includes('--approve-all'), seen: words.includes('--seen'), fingerprint: fingerprintOption(words), version: VERSION, out: process.stdout, err: process.stderr });
+  }
   throw new Error(`Unknown command "${command}".\n\n${USAGE}`);
 }
 

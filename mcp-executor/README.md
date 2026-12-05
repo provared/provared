@@ -10,7 +10,7 @@ the agent cannot read the guard's files or reach the server another way
 
 ## Quick start
 
-With Node.js 24.7 or later:
+With Node.js 24.22.1 or a later 24, or 26 or later:
 
 ```
 npm install -g provared-mcp-executor
@@ -88,9 +88,13 @@ of its own (see "Over HTTP, for several agents"). Either way, for every
    writes a signed denial.
 
 Every other message (`server/discover`, `initialize`, `ping`, resources,
-prompts, notifications, a legacy server's own requests to the client) passes
-through unchanged. `tools/list` comes back without the tools that have no
-rule.
+prompts, notifications, a legacy server's own requests to the client) goes
+on; but what the tool server sends reaches the agent only as the executor
+read it strictly and wrote it again itself, and a message it cannot read so,
+or a response to nothing it asked, is dropped (see "What the tool server
+sends that answers nothing asked"). `tools/list` comes back without the
+tools that have no rule (where `hideUnlisted` is true) and, with pinned
+tools, without a ruled tool whose definition is not the approved one.
 
 The executor holds the agent's keys and the server's credential. The agent
 holds neither, so it cannot write, change or skip a receipt, as long as it
@@ -124,19 +128,48 @@ npm install -g provared-mcp-executor
 ```
 
 Or from a copy of the repository: in `mcp-executor`, `npm pack`, then
-`npm install -g ./provared-mcp-executor-0.6.0.tgz`.
+`npm install -g ./provared-mcp-executor-0.7.0.tgz`.
 
-Use version 0.4.2 or later. Every version from 0.1.0 to 0.4.1 has two
-weaknesses: in front of a tool server whose JSON reader ignores capitals
-in names, or, over stdio, one that ends a line at a bare carriage return,
-an agent could have a tool run that the executor never checked, with no
-receipt or with a receipt that names a different tool, or get a call past
-a rule on its content. npm marks those versions as deprecated. The security advisory,
+Use version 0.7.0 or later. Each earlier version has at least one
+weakness that a later version fixed, each with a security advisory that
+`CHANGELOG.md` in the repository links: up to 0.6.0, a tool server could
+answer under an id the executor did not give, and so show the agent tools
+the list's filter hides, or a result its receipt does not name (fixed in
+0.7.0); in 0.3.0 to 0.5.3, a tool server could make the executor hold far
+more memory than needed (fixed in 0.6.0); in 0.3.0 to 0.5.1, over HTTP,
+one agent could reach another agent's tasks (fixed in 0.5.2). And every
+version from 0.1.0 to 0.4.1 has two weaknesses: in front of a tool server
+whose JSON reader ignores capitals in names, or, over stdio, one that ends
+a line at a bare carriage return, an agent could have a tool run that the
+executor never checked, with no receipt or with a receipt that names a
+different tool, or get a call past a rule on its content. npm marks those
+versions as deprecated. The security advisory,
 https://github.com/provared/provared/security/advisories/GHSA-q53c-6wvv-gfj8,
 says which servers are affected and what to check; `CHANGELOG.md` in the
 repository has the details.
 
-It needs Node.js 24.7 or later. It depends only on the `provared` library,
+It needs Node.js 24.22.1 or a later 24, or 26 or later (`engines`:
+`^24.22.1 || >=26`); npm warns on an older Node.js, and refuses to
+install under `engine-strict`. The reason is a fault in the JSON reader
+of older versions: it can read a member name written with an escape (`\u00fc` for `ü`, say) as a
+name it read before. Tried with the official Node.js images on 5
+December 2026, the fault was found in every Node.js 24 tried from
+24.0.2 to 24.22.0 (the newest image of each of 24.0 to 24.21, and
+24.22.0) and in 25.9.0; it was not found in 24.22.1, 24.22.2, 24.22.3,
+24.23.0, 22.23.5 or 26.14.0. Other versions were not tried. The
+executor tests its reader at each start, whatever the version, and
+`check` reports the result. Where the test fails, the executor warns in
+its log, starts, and reads no message, the agent's or the server's, in
+which a member name is written with an escape: an agent's such call is
+refused, a server's such answer to a call gets error 1002 and a receipt
+that names no result, and its other such messages are dropped (what
+that costs is under "What the tool server sends that answers nothing
+asked"). Version 0.6.0 of the executor does
+not do this, and on a Node.js with the fault can read such a name
+wrongly: run on 24.19.0 after an agent's call that set the reader up,
+its receipt named arguments the agent did not write and a result other
+than the one the agent was handed (see "What the tool server sends that
+answers nothing asked"). It depends only on the `provared` library,
 at exactly version 0.9.0: its receipts name
 `provared.tool-name` and `provared.tool-result`, which the format reserved
 in 0.7.0 and which a checker of 0.5.0 or 0.6.0 refuses (0.4.0 and
@@ -310,10 +343,12 @@ What the executor does with each request:
   only in capitals (see `tools` under "The settings"). A request's method
   sent with no id, such as a `tools/call` sent as a notification, is not
   sent on and is refused (400).
-- The upstream's answer comes back as it came: a JSON body, or a stream of
-  events forwarded one by one as they arrive. The response under the call's
+- The upstream's answer comes back as a JSON body, or a stream of events
+  forwarded one by one as they arrive, each message written again by the
+  executor (see "What the tool server sends that answers nothing asked"). The response under the call's
   id is the outcome and ends the call; a response under another id is never
-  taken as the outcome. The stream to the upstream is closed once the
+  taken as the outcome, and is not handed on (see "What the tool server
+  sends that answers nothing asked"). The stream to the upstream is closed once the
   outcome is in. An upstream that refuses a call with a 4xx status and a
   JSON-RPC error under the call's id (the specification's way: 400 for a
   header mismatch or an unsupported protocol version, 404 for a method it
@@ -321,8 +356,8 @@ What the executor does with each request:
   its status, under the agent's id; a non-2xx with no such body is
   recorded as "outcome not known", and its body is not relayed.
 - Legacy sessions pass through: the `Mcp-Session-Id` the upstream gives
-  comes back as it is, the GET stream of server messages and `initialize`
-  pass through, and a session belongs to the agent that opened it and, for
+  comes back as it is, the GET stream of server messages (each written
+  again, as below) and `initialize` pass through, and a session belongs to the agent that opened it and, for
   an agent that connects through OAuth, to the connection it was begun
   under. Another agent's request under it, a request under it from another
   connection (the session is then forgotten), or an unknown id (after a
@@ -397,10 +432,10 @@ What the executor does with each request:
   refused (400) before it is read, on stdio as over HTTP (the number is
   fixed: no setting changes it, so a call whose arguments hold more, such
   as 34,000 rows of three fields, is refused wherever it is sent); a message of the
-  tool server's of more than 100,000 elements is not read either: a call's
-  answer is handed on as it came and its receipt says the answer could not
-  be read (no fingerprint of the result), another answer is handed on as
-  it came, and a `tools/list` that is to be filtered is answered with an
+  tool server's of more than 100,000 elements is not read either, nor
+  handed on: a call is answered with the executor's own error and its
+  receipt says the answer could not be read (no fingerprint of the
+  result), and another request is answered with the executor's own
   error; an answer of the upstream over 16 MiB, or an event of its stream
   over 16 Mi characters, is cut off (an event is counted as each piece of
   the stream comes in, so one that ends in the piece that takes it over
@@ -473,8 +508,10 @@ The settings (`executor-http.example.json` is a start): `name`, `service`,
   tool in a `tools/list` loses
   `execution.taskSupport`. A tool the upstream marks as one that must be
   called as a task may then fail when called. An answer that holds no
-  result (a JSON-RPC error, an empty body, or a page that is not JSON) is
-  handed on as it came, with its status.
+  result keeps its status: an empty body goes on as it came, the
+  upstream's JSON-RPC error under the request's id goes on, and anything
+  else (a page that is not JSON, an error under another id or a null one)
+  is replaced by the executor's own error -32603 under the agent's id.
 - `server`, in place of `upstream` and never beside it: a local program,
   with `shutdownWait` and `sessions` (below).
 - `agents`: one member for each agent, by name (1 to 64 lower-case letters,
@@ -505,8 +542,9 @@ The settings (`executor-http.example.json` is a start): `name`, `service`,
   closed. What is counted is bytes as they came: one agent's bodies and
   answers together count at most about twice `waitingBytes`. The memory
   they take is more, since a message read takes several times its bytes
-  (measured in the review of this release, with the default 32 MiB and
-  bodies of 1 MiB: the whole 32 MiB of bodies held took about 470 MiB
+  (measured in the review of version 0.5.2, in November 2026, with the
+  default 32 MiB and bodies of 1 MiB: the whole 32 MiB of bodies held took
+  about 470 MiB
   more of the executor's memory, 542 MiB at its peak). Lower
   `waitingBytes` and `bodyLimit` where memory is short, as the claude.ai
   recipe does with `bodyLimit`. One agent's messages are read one at a
@@ -1266,6 +1304,16 @@ GitHub. The rest is tested against the stand-ins only.
   a change, tested before a call is let through (see "Rules on the content
   of a change" below). Its fingerprint is named in every receipt and
   denial.
+- `pins`: optional; the path of the file of approved tool definitions
+  (see "Pinned tools" below). With it, a tool that has a rule in `tools`
+  is shown only as approved, and its calls are refused once the executor
+  has seen it listed otherwise (in a list to that agent, or in the one
+  the executor asks for itself before a first call), until it is listed
+  as approved again. Before the first call to such a tool not yet listed
+  to that agent since the start, the executor asks the tool server for
+  the list itself. A call made after the tool server changed and before
+  the agent or the executor lists again is not stopped. Without it,
+  nothing changes.
 - `unlisted`: `refuse` (default) refuses a call to a tool no rule names and
   writes a denial named `executor.unlisted`; `forward` sends it on with no
   receipt and no denial, and the record then leaves those calls out. With
@@ -1275,10 +1323,11 @@ GitHub. The rest is tested against the stand-ins only.
   Default true. Where the executor cannot read the server's answer to
   `tools/list` so as to leave them out, it does not hand the answer on:
   the request is answered with the error -32603 under its id. The
-  server's own error goes on as it is, over HTTP with its status. An
-  answer the executor cannot match to the request (on stdio a line with
-  an id given twice, no id, a list of messages or a byte order mark; over
-  HTTP an event with no id or another's) is handed on as it was.
+  server's own error under the request's id goes on, over HTTP with its
+  status. An answer the executor cannot match to the request (on stdio a
+  line with an id given twice, no id, a list of messages or a byte order
+  mark; over HTTP an event with no id or another's) is not handed on (see
+  "What the tool server sends that answers nothing asked").
 - `timeout`: how long the server is given to answer a call, in
   milliseconds (default 300,000; from 1,000 to 86,400,000). After it the
   executor cancels the call and writes the receipt with an error.
@@ -1491,6 +1540,462 @@ The rule writer has to know the tool: which argument carries the whole new
 content, under which name the path is given, and which other tools reach
 the same file.
 
+## Pinned tools
+
+The executor lets a call through by the tool's name. What the agent's
+model is told about a tool, its description and the form of its
+arguments, comes from the tool server's answer to `tools/list`. The
+server can change that at any time: after an update, or on purpose, to
+steer the model. A changed tool keeps its name, so it keeps its rule, and
+the permission still lets it through.
+
+With pinned tools, the administrator approves each ruled tool's
+definition once. From then on, a tool whose definition is not the
+approved one is hidden from every list, and its calls are refused once
+the executor has seen it listed otherwise (in a list to that agent, or
+in the one the executor asks for itself before a first call), until
+someone approves it again or the tool server lists the approved one. The
+executor hands the agent only
+messages it read strictly and wrote again itself, and a response only as
+the answer to a request it sent and is still waiting on (see "What the
+tool server sends that answers nothing asked"). The tests show that a
+list sent under an id the server guesses, as a second message on one
+line, behind a carriage return or behind byte-order marks, does not reach
+the agent past it.
+
+What it does:
+
+- The approved definitions are kept in a file of their own, named by
+  `pins` in the settings: `{"version": 1, "tools": {"<name>":
+  <definition>}}`, each definition exactly as the tool server listed it.
+- A tool's fingerprint is the SHA-256 of its whole definition, every
+  member included (`title`, `description`, `inputSchema`, `outputSchema`,
+  `annotations`, `icons`, `execution`, `_meta` and any other), written in
+  the one form of the JSON Canonicalization Scheme (RFC 8785). It is the
+  same form and digest as the fingerprint of the rules on content. The
+  file holds the definitions, not their fingerprints.
+- In every `tools/list` answer, page by page, a ruled tool whose
+  definition is not the approved one is left out. So is one with no
+  approved definition, and one listed twice in one page, under one name
+  or under two names that differ only in capitals. This holds whatever
+  `hideUnlisted` says: with `hideUnlisted: false`, tools that have no rule
+  are still shown, save one that carries both `name` and `Name` (or
+  another spelling in other capitals), which is dropped, since a client
+  that ignores capitals could take it for a ruled tool. An answer the executor cannot read is not handed on;
+  the agent is answered with the error -32603.
+- The log says `"event":"tool-changed"` with the tool, the approved
+  fingerprint and the fingerprint seen (`approved` is `null` for a tool
+  with no approved definition; `seen` is `null` for one listed twice, or
+  holding a number beyond 9,007,199,254,740,991, whole or not). It says so once,
+  and again when another fingerprint is seen, or when the tool was listed
+  as approved in between. Over HTTP the line
+  names the agent. Where there is an approved definition, `members` names
+  the members that differ from it, such as `["outputSchema"]`: names
+  only, not values, at most 20 (`more` counts the rest), each of at most
+  100 characters as written. A name is the tool server's text: its
+  control and unseen characters are written as `\u` escapes, as the
+  command prints them (see below).
+  Nothing is written to the book for a list.
+- For each agent and ruled tool, the executor keeps the definition last
+  listed in that agent's session where it was not the approved one, in
+  the seen file beside the pins file: its name with `.seen.json` added
+  (`pins.json.seen.json`). This holds for a list to the agent and for the
+  list the executor asks for itself before a first call. When the tool is
+  next listed in that session as approved, its entry is taken out. Each
+  entry holds the agent (`null` on stdio), the tool, the fingerprint, the
+  time it was first seen and the definition as listed. There is one entry
+  for each agent and tool, the latest. The file holds at most 1,000
+  entries, and no more than one message the executor reads (16 MiB,
+  100,000 elements); past that the oldest entries are left out first, and
+  the log says so. A definition over 4 MiB is not kept, since a pins file
+  could not hold it. The executor never writes the pins file and approves
+  nothing by itself.
+- The executor reads the seen file once, strictly, at the first list
+  after its start that holds a ruled tool, and then holds the entries in
+  memory. Where a list (each page of it) changes an entry, the executor
+  writes the whole file once, from memory, after the list's answer has
+  gone: through a temporary file, readable by its owner only (mode 0600),
+  flushed to the disk and renamed. The executor goes on answering while
+  the disk works. The cost:
+  the entries, up to 16 MiB, held in memory; the first reading, which
+  holds the executor while it reads; and one write of the whole file
+  for each list that changes an entry. Where the seen file cannot be
+  written, the log says `"event":"seen-not-written"`, the list and the
+  calls go on as before, and the next change writes it again. Where it
+  cannot be read, it is written afresh at the next change and every
+  entry it held is lost; the log says so (`seen-file-unreadable`). The
+  executor waits for a write under way before it gives up its files.
+- The seen file is made in the pins file's folder, so the user the
+  executor runs as must be able to write in that folder; where it
+  cannot, the file is not written and the log says `seen-not-written`. Whoever
+  can write in that folder can also replace the pins file. Mode 0600
+  means that an administrator who runs `tools --seen` as another user,
+  not root, cannot read the file. On Windows the mode does nothing: the
+  folder's permissions decide who may read it. The file holds the tool
+  server's text as it was listed, control characters and all: read it
+  with `tools --seen`, which escapes them, not by opening the file.
+- The executor remembers, for each agent, whether each ruled tool was
+  last listed to it with its approved definition. A call to a tool last
+  listed otherwise, or to a ruled tool with no approved definition, is
+  refused before it reaches the tool server. The denial is named
+  `executor.tool-changed` (its action, as `executor.unlisted` is for a
+  tool no rule names), with the source `rule`. The model is told, as for
+  other refusals, with `red.prova/refused` set to `tool-changed`. The
+  memory is lost at a restart.
+- A call to a ruled tool that has an approved definition and was not
+  listed to that agent since the start (a client may call straight
+  after it reconnects, before it lists again) is judged against a list
+  the executor asks for itself. It sends a `tools/list` of its own,
+  under its own id, to the server the call would go to: the stdio
+  server, the session's local program, or the upstream with the call's
+  session, protocol version and credential (through OAuth, the agent's
+  own token). It follows every page, up to 1,000, and judges each as a
+  list to the agent is judged; once the whole list has been read, it
+  remembers what that list would have left. Then the call goes on or is
+  refused as above, as is a call to a tool the list does not hold. The
+  list goes to no agent. Where it cannot be had or read, the call is not
+  sent, nothing is written to the book, nothing of the list is
+  remembered, the agent gets the error 1001, and the log says
+  `"code":"tools-list-not-fetched"`. The whole list has one limit of
+  time, `timeout`. It stops before its next page where every call
+  waiting for it has been withdrawn, and at once where the HTTP executor
+  stops; a call that waited for it is then answered 1001, and nothing is
+  written to the book. A call to a pinned tool that comes while such a list is under
+  way for its server waits for it, even where its tool was listed
+  before. The cost: one request for each page, while the call waits; one
+  list for each session where calls in two sessions come at once; and a
+  whole list again for every call to a tool the server does not list.
+- Every receipt and every denial of a call to a ruled tool names
+  `executor.tool`: the fingerprint of the tool's approved definition,
+  which is not always the one the model held (see "What it does not do"
+  below). A denial for a tool with no approved definition names none.
+- At start, a ruled tool with no approved definition is warned about, with
+  the command that approves it. An entry for a tool that `tools` does not
+  name is warned about and ignored. A pins file that is missing, not
+  UTF-8 or not JSON, names a member twice, holds a number beyond
+  9,007,199,254,740,991 (whole, or with a fraction or an exponent, such as
+  `9007199254740992.0` or `1e300`), is not `version` 1, has another member at its top
+  level, or is over 4 MiB, stops the start.
+- `check` reports `pins`: the path, how many definitions are approved
+  (`approved`), the ruled tools with none (`notApproved`) and the entries
+  for tools that `tools` does not name (`notRuled`). `keys` prints the
+  pins file's own fingerprint, to write down beside the agent's keys.
+
+To approve, run:
+
+```sh
+provared-mcp-executor tools --config executor.json
+provared-mcp-executor tools --config executor.json --approve read_file
+provared-mcp-executor tools --config executor.json --approve-all
+```
+
+The command lists the tool server's tools as the executor reaches them:
+it starts the stdio executor's program, or an HTTP executor's local
+program, with its environment; or it asks the HTTP upstream with
+`upstream.credential`. Where the settings name `upstream.oauth`, it needs
+`--agent <name>` and uses that agent's own tokens, renewed as the
+executor renews them. Then it takes the state file's lock, so it is
+refused while the executor runs. For each ruled tool it prints one line:
+`same`, `changed`, `new` (no approved definition) or `missing` (not
+listed by the tool server), with both fingerprints. For each `changed`
+tool it then prints each member that differs, with the approved and the
+listed value in full; for each `new` tool, every member as listed, in
+full. Each member's name is printed in quotation marks, as JSON writes
+it, so that no name can pass for a line of its own. Control characters
+(C0, DEL and C1) are printed as `\u` escapes, and so is each character a
+terminal may show as nothing, or that changes how it shows the text
+around it: format characters (such as U+00AD, U+200B, U+202E and the tag
+characters), line and paragraph separators, half of a surrogate pair
+alone, marks drawn on the character before them (such as the variation
+selectors and U+034F), spaces other than the plain space U+0020 (such as
+U+00A0 and U+3000), the code points Unicode marks to be shown as nothing
+(such as the fillers U+115F and U+3164), and the blank braille pattern
+U+2800. An accent written as a mark of its own, apart from its letter,
+is printed as an escape too.
+
+Without `--approve` it changes nothing, and ends with 0 where every ruled
+tool is `same` and listed once, and 1 otherwise. `--approve <name>` (it may be given more
+than once) writes the listed definition of that tool into the pins file;
+`--approve-all` writes every `new` or `changed` one. It refuses a
+name that has no rule in `tools`, one that is not listed, one listed
+twice in one page or on more than one page, and one holding a number
+beyond 9,007,199,254,740,991. It
+ends with 1 where nothing was written. Numbers are written as the tool
+server wrote them; the characters above, but for the C0 controls, which
+JSON escapes itself, are written as `\u` escapes, which changes no
+fingerprint. It keeps every other entry,
+and writes to a temporary file of a name of its own, flushed to the
+disk and with the old file's mode, then renamed over the old file. Where
+the pins file changed while the command ran, nothing is written and it
+says so. The executor reads the pins file at start only:
+restart it after approving.
+
+A tool server may describe a tool differently to different clients: in
+a try with a real client and server, the server listed a tool to the
+agent with an `outputSchema` it left out for the command. The command
+then says `same` while the agent's list hides the tool. To approve the
+definition the server listed in the agent's session (the executor hid
+it from the agent):
+
+1. Have the agent list its tools, or call the tool, through the
+   executor. The log says `tool-changed`, with `members` naming what
+   differs, and the executor keeps that definition in the seen file.
+2. Run `provared-mcp-executor tools --config executor.json --seen`. It
+   reaches no tool server, and may run while the executor runs. For each
+   definition kept it prints `changed`, `new` (the tool has no approved
+   definition), `same` (approved since; the executor takes the entry out
+   once it lists the tool to that agent as approved) or `unruled` (no
+   rule in `tools` names the tool, so it is not approved); then the
+   tool, the agent it was listed to, when, and both fingerprints; then
+   each member that differs, with the approved and the seen value in
+   full, escaped as above. It ends with 0 where nothing kept differs
+   from the approved definitions, and 1 otherwise. It reads the seen
+   file as strictly as the pins file, and checks each fingerprint
+   against its definition; a file that fails is refused whole, and
+   nothing of it is shown or approved.
+3. Read those members. If the definition is one to approve, run
+   `provared-mcp-executor tools --config executor.json --seen --approve
+   <tool> --fingerprint <seen fingerprint>`; `--fingerprint=<seen
+   fingerprint>` is taken too. `--fingerprint` must be given. It writes
+   exactly that definition into the pins file, as `--approve` does. It
+   refuses where the fingerprint is not the one kept, so a definition
+   kept after you read the list is not approved unseen. Where agents
+   were listed different definitions of the tool, it refuses unless
+   `--agent <name>` names the one to approve; `--agent` also limits the
+   list to that agent's.
+
+   Once you have approved it, the server still lists the tool another
+   way to the command's own session. So plain `tools` (without
+   `--seen`) says `changed` for that tool, and `--approve-all` would
+   write the command's definition back over the one you approved, and
+   the agent's list would hide the tool again; so would plain `tools
+   --approve` with its name. With such a server, approve that tool only
+   with `--seen`, and do not use `--approve-all`. Where two agents, or two
+   clients of one agent, are listed different definitions, only one can
+   be approved: the tool stays hidden from the others, and their calls
+   to it are refused (for two clients of one agent, while the last list
+   to that agent hid it: the executor remembers lists for each agent,
+   not each session).
+4. Restart the executor, then have the agent list its tools again: a
+   client that keeps its own copy of the list shows the tool only once
+   it lists again.
+
+What it does not do:
+
+- It checks the definitions the tool server lists, to the agent or to
+  the executor itself, not what the tool server does: a server can
+  behave differently under the same definition.
+- The list the executor asks for itself before a first call is shown to
+  no agent, so that check says nothing of the definition the agent's
+  client already holds. A client that calls without listing again works
+  from what it was shown before the start: a definition listed before
+  `pins` was set, or before a definition was approved again. The
+  receipt's `executor.tool` names the definition approved at the
+  executor, not the one the model held. After setting `pins` or
+  approving, have each client list its tools again before it calls
+  them; the executor cannot make a client do so.
+- A call made after the tool server changed a definition, and before
+  the agent or the executor lists the tools again, goes on to the
+  ordinary checks under the last list the executor saw; its receipt
+  still names `executor.tool`. The executor learns of a change only from
+  a list. The one it asks for itself before a first call helps only up
+  to that list: a change made after it is missed until the next list.
+- The executor remembers what was last listed for each agent, not for
+  each session. Over HTTP an agent can hold several sessions, each with
+  its own local program or upstream session; a list in one decides the
+  calls in the others.
+- Resources and prompts are not pinned, nor are tools passed on with
+  `unlisted: "forward"`. Nor is anything else the tool server says to the
+  model: the `instructions` in its answer to `initialize`, the requests
+  it sends the client (to ask the model for text, say), and, with
+  `hideUnlisted: false`, the descriptions of the tools that have no rule.
+  Each can steer the model without changing a pinned definition.
+- The pins file is protected only as the settings are: whoever can write
+  it can approve a definition. The command keeps the file's mode, not
+  its owner: the file it writes is owned by whoever runs it.
+- Where one tool is listed on two pages, the executor judges each page
+  and keeps what the last page listed for the calls; the command does
+  not approve such a tool.
+- Approving needs a restart.
+- The permission does not state the pins: the person signs which actions
+  the agent may take, and the pins are the administrator's settings, as
+  `tools` is.
+- The command shows and writes the definitions as the tool server lists
+  them, and shows the tool server's error as it sent it. It does not take
+  the upstream's credential or tokens out of either. The same holds for
+  the seen file, which keeps what the tool server listed.
+- The tool server decides what goes into the seen file. Approving from
+  it is a separate act of the administrator's, after reading what it
+  shows; whoever can write the seen file can put a definition in front
+  of that reading, but approves nothing by it.
+- Nothing is kept in the seen file for a tool listed twice, or for a
+  definition with a number beyond 9,007,199,254,740,991: neither can be
+  approved. An entry stays after it is approved, shown as `same`, until
+  the restarted executor lists the tool to that agent as approved.
+- An entry left out at a bound, or lost with a seen file that could not
+  be read, is kept again only when the tool is listed to that agent with
+  another definition, or as approved and then otherwise again, or after
+  a restart: the executor logs, and keeps, each definition once in a
+  row.
+- The executor writes the seen file from what it holds in memory. Where
+  several executors share one pins file (stdio executors started from
+  the same settings), the file holds only the entries of the one that
+  wrote it last.
+  A seen file changed or moved away by hand while the executor runs is
+  written over at its next write: stop the executor first.
+
+## What the tool server sends that answers nothing asked
+
+The executor sends each of the agent's requests to the tool server under
+an id of its own, and gives the answer back under the agent's id. So a
+response under any other id answers nothing the agent asked through the
+executor. A client matches answers by its own ids, which are small numbers
+and easy to guess: a server could otherwise answer `tools/list` under such
+an id before its real answer, and the agent's client would take that for
+the list, unfiltered and unpinned.
+
+In every configuration, the executor hands the agent no message body it
+did not write itself (over HTTP, three of the upstream's headers and its
+status code still go on as they came: see below). A message from the tool server reaches the agent only where
+the executor reads it strictly (UTF-8, one JSON object, only the members
+`jsonrpc`, `id`, `method`, `params`, `result` and `error`, no name given
+twice) as a request, a notification, or the response to a request it
+sent and is still waiting on; it then writes the message again itself,
+with the same members and values, in the same order but for names that
+look like whole numbers (those are put in number order), and every
+number as the server wrote it, on one line on stdio, and over HTTP as the one `data:` line of an
+event of its own, keeping only the event's `id`, `event` and `retry`
+lines, and only where their values are plain. Byte-order marks at the
+start of an event stream are all taken away.
+
+Before a message goes to the agent, what the executor wrote is checked
+against what it read: the value written is compared with the value read
+first (the one a receipt names), and the text is read back and compared
+again. Where the two differ, or anything in writing or reading fails, the
+message is one the executor could not read (below): for a call, error
+1002 and a receipt that names no result; the log line has `"reason"`
+(or `"code"`) `read-differently`. An error thrown while handling one of
+the server's lines, bodies or events does not end the executor: it is
+logged (`server-line-failed`, `server-event-failed`,
+`server-answer-failed`) and that message goes no further; over HTTP a
+call is then answered 1002, and another request gets the executor's own
+error, or the end of its stream where events had begun.
+
+The check is needed because the JSON reader of some Node.js releases
+(found in every Node.js 24 tried up to 24.22.0, and in 25.9.0; see
+"Install") reads one text in two ways: it can read a member name
+written with an escape as a name it read before in that place, so that
+the first and second readings of one answer differ; Node.js 24.22.1 and
+later 24 releases tried, and 26.14.0, do not. What sets the reader up can be any text or object in the executor's
+process: an earlier part of the same answer, an earlier message of the
+server's, the agent's own call, or, over HTTP, another agent's call. The
+first reading can then be wrong too, and the comparison cannot see that,
+since both readings are wrong in the same way: the receipt and the agent
+would agree on a result, or on arguments, that no one wrote.
+
+So at each start the executor tests its reader: it reads two cases (an
+object read after another that sets the reader up, and one text read
+twice), and where either gives a wrong value it writes a warning to the
+log (`"event":"warning"`, `"code":"json-reader-fault"`, with the Node.js
+version), and `check` gives the same warning. It starts all the same,
+and from then on reads no message, the agent's or the server's, in
+which a member name is written with an escape (a backslash between the
+quotes of a name, at any depth). An agent's such message is refused
+(-32600, logged `client-line-refused` or `client-message-refused` with
+`"code":"name-escaped"`) and sent nowhere; a server's such answer to a
+call gets 1002 and a receipt that names no result; a server's such
+answer to another request gets the executor's own error; its other such
+messages are dropped. Each is logged with `name-escaped` as the
+`"code"` or `"reason"`. Every name the fault has been seen to misread
+was written with an escape, so what the executor reads is then what was
+written, as far as the fault is known (a reader at fault in another way
+would not be seen). What this costs, on such a Node.js:
+
+- The messages of a server whose JSON writer writes names with escapes
+  (some write letters beyond ASCII so by default) are not read.
+- A name that holds a quote mark, a backslash or a control character
+  cannot be written without an escape by any writer, so a message with
+  such a name (a JSON Schema `patternProperties` pattern such as
+  `^\d+$`, say) cannot be sent at all, by the agent or the server. One
+  such name in one tool's definition makes the whole answer to
+  `tools/list` unreadable, so the agent gets the executor's own error and
+  no tools.
+- A writer that writes `/` as `\/` loses every message with a name that
+  holds a slash, such as `io.modelcontextprotocol/related-task` under
+  `_meta`.
+- A server's message with U+2028, U+2029 or U+0085 in a member name,
+  written as itself, is not handed on either, though no name in it is
+  written with an escape: the executor writes those characters as
+  escapes on the one line it sends, and reads that line back by the same
+  rule, so it is taken as a message read in two ways (for a call, 1002
+  and a receipt that names no result), and logged `read-differently`,
+  not `name-escaped`.
+
+On a Node.js whose reader passes the test, nothing of this applies. Use
+a Node.js whose reader passes the test.
+
+Any other response, an
+error answer under an id the executor did not give (or none) included,
+is dropped, with one log line that names the reason and none of its
+content: `"event":"server-answer-dropped"` with `"reason"`
+`not-in-flight`, `not-read`, `name-escaped` or `read-differently` (on
+stdio and from a local program, an unreadable line's
+`"event":"server-line-not-read"` with `"dropped": true`).
+
+A server's request or notification with `"params": null` is taken as one
+with no params, and goes on without them. Other messages an honest
+server may send that are not strict are dropped and logged: `params`
+that is a list, text or a number, and a member beyond the six (an
+`"extra": true` beside `method`, say). A request of the server's dropped
+so gets no answer from the client. Two forms of response a loose but
+honest server may send are not read either: a `result` with
+`"error": null` beside it, and a response with no `jsonrpc` member. Up
+to version 0.6.0 they reached the agent as they came; now a call so
+answered gets 1002 and a receipt that names no result, though the tool
+ran.
+
+- On stdio, each line.
+- Over HTTP, in a stream of events that answers a request, every event
+  but the response to that request; on the stream the agent opens with
+  GET, every response and every unreadable event.
+- Over HTTP, a JSON body that answers a request and is not its response:
+  the agent is given the executor's own error -32603 under its id instead.
+- Over HTTP, a body that answers a notification or the agent's response:
+  the status alone goes on.
+- A local program's sessions already dropped such responses; they now
+  write every message again too.
+
+A line, body or event that cannot be read strictly, but whose id is that
+of a request in flight, is not handed on either: the agent gets the
+executor's own error under its id instead. For a call, that error is
+1002 with the words of `UNREADABLE_NOT_HANDED`, and its receipt names the
+same text and no result; for a list of tools to be filtered, -32603 with
+the words of `LIST_NOT_READ`; for any other request, -32603 with the
+words of `NOT_ITS_ANSWER`.
+
+This is a change: up to version 0.6.0, such a response or line was handed
+on as it came, and messages the executor read went on as the server
+wrote them. A client now gets the same members and values, in the same
+order but for names that look like whole numbers, but not the server's
+own white space or escapes, nor an event's comments or other lines.
+
+An upstream's comment lines (those that begin with a colon), which a
+server sends to keep a quiet stream from being taken for a dead one, do
+not reach the agent. Where an upstream sends one, the executor sends the
+agent its own in its place: the line `: keep-alive` and a blank line, at
+most one a second on one stream, so that comments the upstream sends a
+second or more apart each give one, and the quiet time it chose goes
+through. It sends none on a timer of its own. An event with no data whose other lines the executor does not keep
+(a field it does not know, say) goes no further and is logged as
+`"event":"server-event-dropped"`, `"reason":"no-data"`.
+
+Over HTTP the rule is about message bodies. The upstream's status code
+and three of its headers, `mcp-session-id`, `mcp-protocol-version` and
+`cache-control`, still go to the agent as the upstream sent them, within
+what Node.js accepts in a header (where the body is the executor's own
+error, `cache-control` is its own `no-store`); the status text is not copied, and the
+`content-type` of a body or stream the executor wrote is its own.
+
 ## What the executor does with each call
 
 1. **The line.** Read strictly: UTF-8, one JSON object with
@@ -1543,7 +2048,8 @@ the same file.
    write, a whole number beyond 9,007,199,254,740,991) gets
    `provared.error` with a fixed text saying so; so does an answer the
    executor could not read as a message at all (not JSON, a member name
-   given twice), which still reaches the client as it was. The
+   given twice), which does not reach the client: the client gets the
+   executor's own error 1002 with that same text. The
    `inputResponses` and `requestState` of a retried multi round-trip call
    are not bound: only `arguments` are.
 7. **A call that was sent always gets its stub**, whatever happened: the
@@ -1557,26 +2063,33 @@ the same file.
    what the executor knew of the outcome instead; the call stays
    unfinished, the executor takes no more calls, and the next start writes
    the receipt from the copy with that outcome.
-8. **The answer to the client** is the server's own bytes, with the
-   client's id spliced in place of the executor's and nothing else
-   changed: numbers keep their digits and spellings, however large. (The
-   one answer the executor rebuilds is a filtered `tools/list`, in which
-   each number is still written as the server wrote it.) Where there is
-   none,
+8. **The answer to the client** is the server's answer as the executor
+   read it, written again by the executor on one line under the client's
+   id: the same members and values, in the same order but for names that
+   look like whole numbers (put in number order), and numbers keep their
+   digits and spellings, however large; white space and escapes are the
+   executor's. It is checked against the result the receipt names before
+   the receipt is finished; where they differ, the answer is one the
+   executor could not read (1002, and a receipt that names no result).
+   (A filtered `tools/list` is rebuilt the same way, less the tools it
+   leaves out.) Where there is none,
    the client gets a JSON-RPC error of the executor's own: code 1002 (no
    answer: the time ran out, the agent cancelled, or the server ended) with
    the stub's fingerprint in `data`. A line from the server that is not one
    JSON object (a batch, a bare value), or that names `id` twice at its
-   top level, is not a message: it is handed on to the client as it is,
-   matched with no call, and the call ends by the timeout with a "no
-   answer" receipt. Code 1001 means the call was not taken: the executor
-   could not record it, is stopped, or has too many calls waiting. The
+   top level, is not a message: it is dropped and logged, matched with no
+   call, and the call ends by the timeout with a "no answer" receipt. The
    same holds for a line the executor cannot read as a message for another
    reason (not UTF-8, not JSON) whose top-level `id` it cannot find; a
-   server line over 16 MiB is dropped. A request other than a tool call that the server never
+   server line over 16 MiB is dropped. Code 1001 means the call was not
+   sent: the executor could not record it, is stopped, or has too many
+   calls waiting. A call that was sent is not answered 1001: where its
+   receipt cannot be written, or anything else fails after it was sent
+   (on stdio, in the last catch too), the client gets the server's answer,
+   or 1002. A request other than a tool call that the server never
    answers is forgotten after 1,000 such requests have piled up, the
-   oldest first; its answer, if it ever comes, is handed on under the
-   executor's id, which the client does not know and ignores.
+   oldest first; its answer, if it ever comes, is dropped and logged
+   (`server-answer-dropped`, `not-in-flight`).
 
 One tool call goes through the stub writer at a time; other messages pass
 through at once. A long tool call delays the next tool call.
@@ -2235,6 +2748,16 @@ again once no call waits.
   name; the arguments and the result are fingerprinted, not understood. A
   tool that does more than its name says is recorded under the rule's
   action.
+- **A Node.js whose JSON reader is at fault.** A receipt's result is the
+  server's answer as the executor's reader read it, and its arguments
+  the agent's call as that reader read it. On a Node.js that fails the
+  start's test of the reader (24.19.0 does), the executor reads no
+  message in which a member name is written with an escape, the only
+  names the fault is known to misread; such messages are refused or
+  dropped, not recorded. That rests on what the fault is known to do (in
+  the tests and in a re-check's 88,368 made-up messages, every misread
+  name held a backslash); a reader at fault in some other way would not
+  be seen. Use a Node.js whose reader passes.
 - **Retries.** Each `tools/call` is one receipt, including each retry of a
   call that asked for more input (`resultType: "input_required"`), and
   each counts against totals and counts.

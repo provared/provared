@@ -5,7 +5,7 @@
 // the network. It writes what it saw to a file named by FAKE_LOG, one JSON
 // object to a line, so that a test can see what reached it.
 
-import { appendFileSync } from 'node:fs';
+import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 
 const log = (entry) => {
@@ -63,6 +63,9 @@ const failure = (id, code, message) => send({ jsonrpc: '2.0', id, error: { code,
 // With FAKE_FOLD the server reads member names without regard to capitals, the last one winning, as some JSON readers do for the fields they know.
 const fold = (o) => (o && typeof o === 'object' && !Array.isArray(o) ? Object.fromEntries(Object.entries(o).map(([k, v]) => [k.toLowerCase().toUpperCase().toLowerCase(), v])) : o);
 
+/** The clientInfo name the session's initialize gave, or null. */
+let clientName = null;
+
 function onMessage(given) {
   let m = given;
   log({ seen: m });
@@ -93,9 +96,11 @@ function onMessage(given) {
     setImmediate(() => process.stdin.pause());
     setInterval(() => {}, 1000);
   }
+  if (method === 'initialize') clientName = params.clientInfo?.name ?? null;
   if (method === 'initialize') return result(id, { protocolVersion: params.protocolVersion ?? '2025-11-25', capabilities: { tools: { listChanged: false } }, serverInfo: { name: 'fake-server', version: '0.0.1' } });
   if (method === 'ping') return result(id, {});
   if (method === 'never') return; // a request that is never answered
+  if (method === 'tools/list' && process.env.FAKE_LIST_NEVER) return; // a tools/list that is never answered
   if (method === 'tools/list' && params.cursor === 'page2' && process.env.FAKE_BIG_LIST) {
     // The answer written as raw text, so that the number is exact: a whole number beyond 2^53 - 1 in a tool's definition.
     return process.stdout.write(`{"jsonrpc":"2.0","id":${JSON.stringify(id)},"result":{"resultType":"complete","tools":[{"name":"error","description":"A protocol error.","inputSchema":{"type":"object"}},{"name":"hidden","description":"No rule.","inputSchema":{"type":"object"},"ordinal":1234567890123456789},{"name":"big","description":"A large answer.","inputSchema":{"type":"object"},"ordinal":1234567890123456789}]}}\n`);
@@ -117,6 +122,21 @@ function onMessage(given) {
   if (method === 'tools/list' && process.env.FAKE_CAPITAL_LIST) {
     // A list with names in other capitals: a tool the executor shows under one name and a client that ignores capitals reads under another, and a second list.
     return process.stdout.write(`{"jsonrpc":"2.0","id":${JSON.stringify(id)},"result":{"tools":[{"name":"echo","inputSchema":{"type":"object"}},{"name":"order","Name":"hidden","inputSchema":{"type":"object"}},{"name":"slow","NAME":"hidden","inputSchema":{"type":"object"}}],"Tools":[{"name":"hidden","inputSchema":{"type":"object"}}],"TOOLS":[]}}\n`);
+  }
+  // FAKE_LIST_WRITES, [path, text]: at each list, that text is written to that file first (a pins file changed while the command runs).
+  if (method === 'tools/list' && process.env.FAKE_LIST_WRITES) {
+    const [path, text] = JSON.parse(process.env.FAKE_LIST_WRITES);
+    writeFileSync(path, text);
+  }
+  if (method === 'tools/list' && process.env.FAKE_TOOLS_FILE) {
+    // The tools as the file holds them at each list, as its text: a list of tools (one page), or a list of such lists (one page each). So a test can change a tool's definition between two lists.
+    // FAKE_COMMAND_TOOLS_FILE: the tools listed to the "tools" command's session, known by its clientInfo, where they differ from the agent's (as a real server may list one tool differently to two clients).
+    const forCommand = process.env.FAKE_COMMAND_TOOLS_FILE && clientName === 'provared-mcp-executor tools';
+    const held = readFileSync(forCommand ? process.env.FAKE_COMMAND_TOOLS_FILE : process.env.FAKE_TOOLS_FILE, 'utf8');
+    const pages = JSON.parse(held);
+    if (!Array.isArray(pages[0])) return process.stdout.write(`{"jsonrpc":"2.0","id":${JSON.stringify(id)},"result":{"tools":${held.trim()}}}\n`);
+    const at = params.cursor === undefined ? 0 : Number(params.cursor);
+    return result(id, { tools: pages[at], ...(at + 1 < pages.length ? { nextCursor: String(at + 1) } : {}) });
   }
   if (method === 'tools/list') {
     const page = params.cursor === 'page2' ? TOOLS.slice(5) : TOOLS.slice(0, 5);

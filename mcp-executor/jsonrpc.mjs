@@ -21,6 +21,9 @@ export const CODES = Object.freeze({
   noAnswer: 1002,
 });
 
+/** The refusal of a message with a member name written with an escape, on a Node.js whose reader fails the start's test (X576). */
+export const NAME_ESCAPED = 'A member name is written with an escape (a backslash in the name), which the JSON reader of this Node.js may read as another name, so the executor does not read the message. Write each name without escapes (letters beyond ASCII as UTF-8); a name that holds a quote mark, a backslash or a control character cannot be written so, and for it the executor must run on a Node.js whose JSON reader passes its test.';
+
 /**
  * Split a readable stream into lines. Each whole line (without its line
  * feed, and without one carriage return before it) is handed to "onLine"
@@ -305,13 +308,49 @@ export const MAX_DEPTH = 256;
 export const MAX_ELEMENTS = 100_000;
 
 /**
+ * The characters a terminal may show as nothing, or that change how it
+ * shows the text around them (X523, widened by X587): a format character
+ * (Cf: U+00AD, U+200B to U+200F, U+202A to U+202E, U+2066 to U+2069,
+ * U+FEFF, the tag characters and the like), a line or paragraph separator
+ * (Zl, Zp), half of a surrogate pair alone (Cs), a mark drawn on the
+ * character before it (Mn, Me: the variation selectors U+FE00 to U+FE0F
+ * and U+E0100 to U+E01EF, and U+034F, among them), a space other than
+ * U+0020 (Zs: U+00A0 and U+3000 among them), a code point Unicode marks as
+ * shown as nothing (Default_Ignorable_Code_Point: the fillers U+115F,
+ * U+1160, U+3164 and U+FFA0 among them), and the blank braille pattern
+ * U+2800. Each matches one character. With DEL and the C1 controls, as
+ * escapeUnseen writes them.
+ */
+const UNSEEN = /[\x7f-\x9f\p{Cf}\p{Zl}\p{Zp}\p{Cs}\p{Mn}\p{Me}\p{Default_Ignorable_Code_Point}\u{2800}]|(?! )\p{Zs}/gu;
+const escapeOne = (c) => [...Array(c.length).keys()].map((k) => `\\u${c.charCodeAt(k).toString(16).padStart(4, '0')}`).join('');
+
+/** A text for the terminal or the log: each control character (C0, DEL, C1) and each character UNSEEN names written as \u and four hex digits, as JSON would (X517, X523, X587). */
+export function printable(text) {
+  let out = '';
+  for (const c of String(text)) out += c.codePointAt(0) < 0x20 ? escapeOne(c) : c;
+  return out.replace(UNSEEN, escapeOne);
+}
+
+/**
+ * A JSON text with each character UNSEEN names written as \u escapes (X562,
+ * X587). They can stand only inside strings, so the parsed value, and with
+ * it every fingerprint, is the same; a person who opens the file sees them.
+ * The C0 controls are left as they are: JSON escapes those inside strings,
+ * and the line ends between members are its own.
+ */
+export function escapeUnseen(text) {
+  return text.replace(UNSEEN, escapeOne);
+}
+
+/**
  * One walk of a text: whether it is nested more than "depth" levels deep,
  * and whether it holds more than "elements" elements (each item of a list
  * and each member name of an object, at every depth), {deep, many}: it
  * stops at the first of the two limits it passes. It calls nothing
  * that calls itself, and stops at the end of the text whatever the text
  * is, so it may be given a text not yet known to be JSON; the answer is
- * then of no meaning, but it comes.
+ * then of no meaning, but it comes. Where it passes both limits it also
+ * gives "elements", the number it counted.
  */
 export function walkText(text, { depth: maxDepth = Infinity, elements: maxElements = Infinity } = {}) {
   let depth = 0;
@@ -335,7 +374,7 @@ export function walkText(text, { depth: maxDepth = Infinity, elements: maxElemen
     else if (c === ',' && depth > 0) elements += 1;
     if (elements > maxElements) return { deep: false, many: true };
   }
-  return { deep: false, many: false };
+  return { deep: false, many: false, elements };
 }
 
 /** Whether a JSON text is nested more than "limit" levels deep. It walks the text and calls nothing that calls itself. */
@@ -350,7 +389,215 @@ function answerableId(text) {
   return at.value;
 }
 
-function readStrictly(line, { strictNumbers = true, elements = MAX_ELEMENTS } = {}) {
+/**
+ * A message from the tool server, read as strictly as readMessage reads
+ * one, save that a whole number beyond 2^53 - 1 is taken (a result may hold
+ * one; X51) and that a request or a notification with "params": null is
+ * read as one with no params (X566). Every message of the server's that
+ * reaches the agent is read here first, and then written afresh
+ * (writtenAgain).
+ */
+export function readServerMessage(line) {
+  return readMessage(line, { strictNumbers: false, nullParams: true });
+}
+
+/**
+ * The executor's own text of a message it read strictly: written afresh
+ * from what was read, every number as the sender wrote it (JSON.rawJSON, as
+ * X51), with "id" put in place of the sender's where it is given, without a
+ * "params" of null, and one line (oneLine). "text" is the text readMessage
+ * or readServerMessage gave. So no byte the server wrote goes on as it was
+ * written: what is not JSON's one way of writing the value it read (white
+ * space, a carriage return between values, a second value after the first)
+ * is not in it (X566).
+ */
+export function writtenAgain(text, id) {
+  return oneLine(JSON.stringify(valueAgain(text, id)));
+}
+
+/** The value writtenAgain writes: "text" read again with every number as written, "id" put in, a "params" of null left out. Throws as JSON.parse does. */
+function valueAgain(text, id) {
+  const value = exactValue(text);
+  if (id !== undefined) value.id = id;
+  if (Object.hasOwn(value, 'method') && value.params === null) delete value.params;
+  return value;
+}
+
+/** A JSON text read with every number kept as written (JSON.rawJSON, X51). Throws as JSON.parse does. */
+export function exactValue(text) {
+  return JSON.parse(text, (k, v, context) => (typeof v === 'number' ? JSON.rawJSON(context.source) : v));
+}
+
+/**
+ * Whether two JSON values are the same value, as RFC 8785 would write them
+ * (X567): the same type; numbers equal as numbers (a number kept as written
+ * with JSON.rawJSON counts as the number it reads as, and -0 as 0); texts
+ * equal; lists of the same length, item by item; objects with the same set
+ * of names, the order not counting, name by name. It walks with a list of
+ * its own and calls nothing that calls itself.
+ */
+export function sameJson(a, b) {
+  const plain = (v) => (v !== null && typeof v === 'object' && JSON.isRawJSON(v) ? Number(v.rawJSON) : v);
+  const pairs = [[a, b]];
+  while (pairs.length > 0) {
+    const [first, second] = pairs.pop();
+    const x = plain(first);
+    const y = plain(second);
+    if (x === null || y === null || typeof x !== 'object' || typeof y !== 'object') {
+      if (x !== y) return false;
+      continue;
+    }
+    if (Array.isArray(x) !== Array.isArray(y)) return false;
+    if (Array.isArray(x)) {
+      if (x.length !== y.length) return false;
+      for (let i = 0; i < x.length; i++) pairs.push([x[i], y[i]]);
+      continue;
+    }
+    const names = Object.keys(x);
+    if (names.length !== Object.keys(y).length) return false;
+    for (const name of names) {
+      if (!Object.hasOwn(y, name)) return false;
+      pairs.push([x[name], y[name]]);
+    }
+  }
+  return true;
+}
+
+/**
+ * The executor's own text of a message for the agent, checked (X567):
+ * "value" written on one line, then read back with the strict reader of the
+ * server's messages, and given only where what is read back is the same
+ * value as "expected" (by default "value" itself: the value the receipt, or
+ * the filter, used). Null where it is not, where the reader refuses it, or
+ * where anything throws: the message is then one the executor could not
+ * read. "value" itself is compared with "expected" first, with no reading
+ * between, so that a reader at fault cannot make a difference look like
+ * none. A sound JSON reader always reads back what JSON.stringify wrote;
+ * this holds the executor to it on a reader that does not.
+ */
+export function agentText(value, expected = value) {
+  try {
+    if (expected !== value && !sameJson(value, expected)) return null;
+    const out = oneLine(JSON.stringify(value));
+    const again = readServerMessage(Buffer.from(out));
+    return !again.refused && sameJson(again.message, expected) ? out : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * writtenAgain, checked (X567): the message "read" (as readServerMessage
+ * gave it: its text and the value read from it, which a receipt or a filter
+ * uses) written again under "id" where it is given, and read back; its text
+ * where that is the value read, with "id" in place of the sender's, and
+ * null otherwise, or where anything throws.
+ */
+export function writtenChecked(read, id) {
+  try {
+    return agentText(valueAgain(read.text, id), id === undefined ? read.message : { ...read.message, id });
+  } catch {
+    return null;
+  }
+}
+
+let readerChecks = 0;
+
+/**
+ * The start's test of the JSON reader (X571), the second re-check's cases 1
+ * and 8. Node.js 24.19.0 reads a member name written with an escape as a
+ * name it saw before in that place, so that one text read twice can give
+ * two values; 24.22.3 does not. Case 1: an object whose second name is one
+ * backslash, then one with the same first name whose second name is "b"
+ * written as an escape, which must come back as "b". Case 8: one text,
+ * read twice, must give the value it holds both times. Gives null where
+ * the reader passes, or the warning to log. Each case uses a first name
+ * of its own, so that no earlier reading has set the reader up for it.
+ */
+export function jsonReaderFault() {
+  const fresh = () => `provared-reader-test-${process.pid}-${readerChecks++}`;
+  const warning = `This Node.js (${process.version}) reads one JSON text in two ways: a member name written with an escape (a backslash in the name, such as \\u00fc) can be read as a name seen before in that place, in any text or object of this process, an earlier part of the same message among them. So on it the executor reads no message, the agent's or the server's, in which a member name is written with an escape: such a line of the agent's is refused, such an answer to a call is one the executor could not read (1002, and its receipt says so), and such a request or notification of the server's is dropped and logged. A message of the server's with U+2028, U+2029 or U+0085 in a member name is not handed on either: the executor writes those characters as escapes and reads its own text back, so it is taken as one read in two ways. A name that holds a quote mark, a backslash or a control character cannot be written without an escape, so a message with such a name cannot be sent at all. Other messages are read as on a Node.js without the fault, as far as the fault is known. Use a Node.js that passes this test.`;
+  try {
+    const one = fresh();
+    JSON.parse(`{"${one}":1,"\\\\":2}`);
+    const caseOne = JSON.stringify(JSON.parse(`{"${one}":1,"\\u0062":2}`)) === JSON.stringify({ [one]: 1, b: 2 });
+    const eight = fresh();
+    const text = `[{"${eight}":1,"\\u0062":2},{"${eight}":1,"\\\\":2}]`;
+    const want = JSON.stringify([{ [eight]: 1, b: 2 }, { [eight]: 1, '\\': 2 }]);
+    const first = JSON.stringify(JSON.parse(text));
+    const second = JSON.stringify(JSON.parse(text));
+    return caseOne && first === want && second === want ? null : warning;
+  } catch (e) {
+    return `${warning} (The test itself failed: ${e.message}.)`;
+  }
+}
+
+/** Whether messages with a member name written with an escape are refused in this process (X576): set once the start's test of the reader fails, and never unset, since the fault is the Node.js's. */
+let namesEscapedRefused = false;
+
+/**
+ * The start's test of the JSON reader (jsonReaderFault), and what follows
+ * from it (X576): where it fails, from then on in this process no message
+ * is read, the agent's or the server's, in which a member name is written
+ * with an escape. The fault known today misreads only such names, so what
+ * is read is then what was written. Gives null where the reader passes, or
+ * the warning to log. Every start calls it: stdio, HTTP, the tools command.
+ */
+export function testReader() {
+  const fault = jsonReaderFault();
+  if (fault !== null) namesEscapedRefused = true;
+  return fault;
+}
+
+/** Whether this process reads no message with a member name written with an escape (X576): true once testReader has found the fault. For tests, "on" sets it, and the earlier value is given back. */
+export function refusingEscapedNames(on) {
+  const was = namesEscapedRefused;
+  if (typeof on === 'boolean') namesEscapedRefused = on;
+  return was;
+}
+
+/**
+ * Whether a JSON text holds a member name written with an escape: a
+ * backslash between the quotes of a name, at any depth (X576). It walks the
+ * text once and calls nothing that calls itself; a string that is a value,
+ * not a name, does not count. The text must already be known to be JSON.
+ */
+export function escapedName(text) {
+  const stack = [];
+  let expectKey = false;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (c === '{') {
+      stack.push(true);
+      expectKey = true;
+    } else if (c === '[') {
+      stack.push(false);
+      expectKey = false;
+    } else if (c === '}' || c === ']') {
+      stack.pop();
+      expectKey = false;
+    } else if (c === ',') {
+      expectKey = stack.at(-1) === true;
+    } else if (c === ':') {
+      expectKey = false;
+    } else if (c === '"') {
+      let j = i + 1;
+      let escape = false;
+      while (j < text.length && text[j] !== '"') {
+        if (text[j] === '\\') {
+          escape = true;
+          j += 2;
+        } else j += 1;
+      }
+      if (expectKey && escape) return true;
+      expectKey = false;
+      i = j;
+    }
+  }
+  return false;
+}
+
+function readStrictly(line, { strictNumbers = true, elements = MAX_ELEMENTS, nullParams = false } = {}) {
   let text;
   try {
     text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(line);
@@ -369,6 +616,8 @@ function readStrictly(line, { strictNumbers = true, elements = MAX_ELEMENTS } = 
   }
   if (Array.isArray(message)) return { refused: { code: CODES.invalidRequest, message: 'A list of messages (a batch) is not accepted: one message to a line.' }, id: null };
   if (!message || typeof message !== 'object') return { refused: { code: CODES.invalidRequest, message: 'A message is a JSON object.' }, id: null };
+  // On a Node.js whose reader fails the start's test, a name written with an escape may have been read as another (X576): the message is not read. "logCode" is the word the log gives in place of the JSON-RPC code.
+  if (namesEscapedRefused && escapedName(text)) return { refused: { code: CODES.invalidRequest, message: NAME_ESCAPED, logCode: 'name-escaped' }, id: answerableId(text) };
   const repeated = repeatedName(text);
   // These two refusals name the request where its id can be found, so that a client is not left waiting for an answer.
   if (repeated !== null) return { refused: { code: CODES.invalidRequest, message: 'A member name is given twice in one object of the message, which two readers may read differently.' }, id: answerableId(text) };
@@ -391,6 +640,8 @@ function readStrictly(line, { strictNumbers = true, elements = MAX_ELEMENTS } = 
     if (typeof message.method !== 'string') return { refused: { code: CODES.invalidRequest, message: 'The method must be text.' }, id: knownId };
     if (hasResult || hasError) return { refused: { code: CODES.invalidRequest, message: 'A message with a method carries no result or error.' }, id: knownId };
     if (strictNumbers && misspelt({ [message.method]: true }, READ_METHODS) !== null) return { refused: { code: CODES.invalidRequest, message: `The method differs only in capitals, or in letters that some readers take as the same, from one the executor acts on (${READ_METHODS.join(', ')}), which two readers may read differently.` }, id: knownId };
+    // A server's "params": null is read as no params (X566); an agent's is refused.
+    if (nullParams && message.params === null) delete message.params;
     if (Object.hasOwn(message, 'params') && (message.params === null || typeof message.params !== 'object' || Array.isArray(message.params))) {
       return { refused: { code: CODES.invalidRequest, message: 'The params must be an object.' }, id: knownId };
     }
@@ -398,31 +649,6 @@ function readStrictly(line, { strictNumbers = true, elements = MAX_ELEMENTS } = 
   }
   if (id === undefined || hasResult === hasError) return { refused: { code: CODES.invalidRequest, message: 'A message is a request, a notification or a response.' }, id: knownId };
   return { kind: 'response', message, text };
-}
-
-/**
- * Whether a text is a JSON-RPC error answer and nothing more: one object
- * whose members are "jsonrpc" ("2.0"), "id" (text, a whole number or null)
- * and "error" (an object with a whole number "code" and a text "message"),
- * each once and written exactly so, nested no deeper than MAX_DEPTH and
- * with no member name given twice at any depth. Such a text has no
- * "result", under any spelling, for any reader. readMessage refuses the
- * null id, which a server uses to refuse a request it could not read.
- */
-export function errorAnswer(text) {
-  try {
-    if (typeof text !== 'string') return false;
-    const message = JSON.parse(text);
-    if (!message || typeof message !== 'object' || Array.isArray(message)) return false;
-    if (deeperThan(text, MAX_DEPTH) || repeatedName(text) !== null) return false;
-    const names = Object.keys(message);
-    if (names.length !== 3 || !['jsonrpc', 'id', 'error'].every((name) => Object.hasOwn(message, name))) return false;
-    if (message.jsonrpc !== '2.0' || !(message.id === null || isId(message.id))) return false;
-    const error = message.error;
-    return error !== null && typeof error === 'object' && !Array.isArray(error) && Number.isInteger(error.code) && typeof error.message === 'string';
-  } catch {
-    return false;
-  }
 }
 
 /**

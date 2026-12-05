@@ -13,8 +13,8 @@
 
 import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { KILL_WAIT, OUTPUT_WAIT, OWN_GROUP, SERVER_ENDED, UNREADABLE_ANSWER, groupLeft, isObject, signalProgram } from './executor.mjs';
-import { CODES, MAX_LINE_BYTES, idKey, oneLine, readLines, readMessage, topLevelId, unsafeInteger } from './jsonrpc.mjs';
+import { KILL_WAIT, OUTPUT_WAIT, OWN_GROUP, SERVER_ENDED, groupLeft, isObject, signalProgram } from './executor.mjs';
+import { CODES, MAX_LINE_BYTES, idKey, oneLine, readLines, readServerMessage, topLevelId, unsafeInteger, writtenChecked } from './jsonrpc.mjs';
 
 /** The most sessions, each with a program of its own, one agent may have at once, unless the settings say otherwise ("sessions.max"). */
 export const SESSIONS_MAX = 8;
@@ -197,9 +197,9 @@ export function openLocalSessions({ settings, env, credentialNames, log, serverS
   function fromProgram(session, line) {
     // An ended session with no call in flight: nothing the program writes has anywhere to go.
     if (session.ended && session.waiting.size === 0) return;
-    const read = readMessage(line, { strictNumbers: false });
+    const read = readServerMessage(line);
     if (read.refused) {
-      // Not a message the executor can read strictly. Where its top-level id names a request in flight, that request is answered with the line as it is, and a tool call gets a receipt that says the answer could not be read, as on stdio. Otherwise there is no request it could answer, and it goes no further.
+      // Not a message the executor can read strictly: nothing of it goes to the agent (X566). Where its top-level id names a request in flight, that request is answered with the executor's own error, and a tool call gets a receipt that says the answer could not be read, as on stdio. Otherwise there is no request it could answer, and it goes no further.
       let text = null;
       try {
         text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(line);
@@ -209,17 +209,17 @@ export function openLocalSessions({ settings, env, credentialNames, log, serverS
       const found = text === null ? null : topLevelId(text);
       const entry = found && typeof found.value === 'string' ? session.waiting.get(found.value) : undefined;
       if (entry?.kind === 'call') {
-        log({ event: 'server-line-not-read', agent: session.agent, code: read.refused.code, matched: entry.kind });
-        if (entry.call.state === 'sent' && entry.call.settle) entry.call.settle({ kind: 'unreadable', text, errorText: UNREADABLE_ANSWER });
+        log({ event: 'server-line-not-read', agent: session.agent, code: read.refused.logCode ?? read.refused.code, matched: entry.kind });
+        if (entry.call.state === 'sent' && entry.call.settle) entry.call.settle({ kind: 'unreadable' });
         return;
       }
       if (entry) {
-        log({ event: 'server-line-not-read', agent: session.agent, code: read.refused.code, matched: entry.kind });
+        log({ event: 'server-line-not-read', agent: session.agent, code: read.refused.logCode ?? read.refused.code, matched: entry.kind });
         session.waiting.delete(found.value);
-        entry.done({ text, message: null });
+        entry.done({ unreadable: true });
         return;
       }
-      if (!counted(session)) dropped(session, 'server-line-not-read', { code: read.refused.code });
+      if (!counted(session)) dropped(session, 'server-line-not-read', { code: read.refused.logCode ?? read.refused.code });
       return;
     }
     const m = read.message;
@@ -228,8 +228,8 @@ export function openLocalSessions({ settings, env, credentialNames, log, serverS
       if (entry?.kind === 'call') {
         const call = entry.call;
         if (call.state !== 'sent' || !call.settle) return dropped(session, 'late-answer-dropped');
-        if (Object.hasOwn(m, 'result')) return call.settle({ kind: 'answer', text: read.text, result: m.result, unsafe: unsafeInteger(read.text) !== null });
-        return call.settle({ kind: 'server-error', text: read.text, errorText: `The tool server answered with an error: ${JSON.stringify(m.error)}` });
+        if (Object.hasOwn(m, 'result')) return call.settle({ kind: 'answer', text: read.text, message: m, result: m.result, unsafe: unsafeInteger(read.text) !== null });
+        return call.settle({ kind: 'server-error', text: read.text, message: m, errorText: `The tool server answered with an error: ${JSON.stringify(m.error)}` });
       }
       if (entry) {
         session.waiting.delete(m.id);
@@ -241,7 +241,10 @@ export function openLocalSessions({ settings, env, credentialNames, log, serverS
     }
     // A request or a notification of the program's own goes on the session's stream, where the agent has one open.
     if (counted(session)) return;
-    if (!session.toStream?.(read.text)) dropped(session, 'server-message-dropped', { method: String(m.method).slice(0, 80) });
+    // Written again and read back (X567): one that does not read back as what was read is dropped as one not read.
+    const written = writtenChecked(read);
+    if (written === null) return dropped(session, 'server-line-not-read', { code: 'read-differently' });
+    if (!session.toStream?.(written)) dropped(session, 'server-message-dropped', { method: String(m.method).slice(0, 80) });
   }
 
   /** Start a session's program. */
@@ -291,7 +294,14 @@ export function openLocalSessions({ settings, env, credentialNames, log, serverS
     }
     child.stdin.on('error', (e) => log({ event: 'server-stdin-error', agent, error: e.code ?? e.message }));
     readLines(child.stdout, {
-      onLine: (line) => fromProgram(session, line),
+      // No line of the program's ends the executor: what throws in handling one is logged, and the line goes no further (X567).
+      onLine: (line) => {
+        try {
+          fromProgram(session, line);
+        } catch (e) {
+          log({ event: 'server-line-failed', agent: session.agent, error: String(e?.message ?? e).slice(0, 200) });
+        }
+      },
       onTooLong: (length) => dropped(session, 'server-line-dropped', { code: 'too-long', length }),
       onEnd: () => {},
     });
@@ -430,14 +440,16 @@ export function openLocalSessions({ settings, env, credentialNames, log, serverS
      * "clientId" is the agent's id for it. At the timeout the program is
      * told that the request is cancelled, as the specification asks of the
      * sender, unless "cancel" is false ("initialize" is never cancelled).
+     * "timeout" is the settings' unless given (the list of X582 gives what
+     * is left of its own).
      */
-    ask(session, text, serverId, clientId, { cancel = true } = {}) {
+    ask(session, text, serverId, clientId, { cancel = true, timeout = settings.timeout } = {}) {
       return new Promise((done) => {
         const timer = setTimeout(() => {
           session.waiting.delete(serverId);
-          if (cancel) write(session, JSON.stringify({ jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId: serverId, reason: `The Provared executor gave this request ${settings.timeout} ms and got no answer.` } }));
+          if (cancel) write(session, JSON.stringify({ jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId: serverId, reason: `The Provared executor gave this request ${timeout} ms and got no answer.` } }));
           done({ failed: 'timeout' });
-        }, settings.timeout);
+        }, timeout);
         timer.unref();
         session.waiting.set(serverId, {
           kind: 'request',

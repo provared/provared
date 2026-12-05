@@ -15,7 +15,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 
 const { checkBook, identifierFingerprint } = await import('provared');
-const { CALL_META, RESULT_DOCUMENT, UNREADABLE_ANSWER } = await import('../executor.mjs');
+const { CALL_META, RESULT_DOCUMENT, UNREADABLE_NOT_HANDED } = await import('../executor.mjs');
 const { CODES, misspelt, readMessage } = await import('../jsonrpc.mjs');
 const { httpWorld, openHttpWorld, post, call } = await import('./http-world.mjs');
 const { FAKE_SERVER, TOOLS, world } = await import('./world.mjs');
@@ -156,11 +156,14 @@ test('stdio: no message with two readings reaches a server that ignores capitals
 test('stdio: an answer of the server with a second result or id in other capitals is not read as a result, and a list with such names is not shown', async () => {
   const w = await world({ config: { tools: { ...TOOLS, capresult: { action: 'tool.run' }, capid: { action: 'tool.run' } } }, env: { FAKE_CAPITAL_LIST: { value: '1' } } });
   try {
-    for (const tool of ['capresult', 'capid']) await w.client.call(tool, {});
+    for (const tool of ['capresult', 'capid']) {
+      const got = await w.client.call(tool, {});
+      assert.deepEqual([got.result, got.error?.message], [undefined, UNREADABLE_NOT_HANDED], `${tool}: the agent gets the executor's own error, not the line (X566)`);
+    }
     const stubs = stubsOf(await checkBook(w.executor.writer.book(), { issuerKeys: w.settings.agent.issuerKeys }));
     assert.equal(stubs.length, 2);
     for (const stub of stubs) {
-      assert.equal(docs(stub)['provared.error'], await identifierFingerprint(UNREADABLE_ANSWER), 'the receipt says the answer could not be read');
+      assert.equal(docs(stub)['provared.error'], await identifierFingerprint(UNREADABLE_NOT_HANDED), 'the receipt says the answer could not be read');
       assert.equal(docs(stub)[RESULT_DOCUMENT], undefined, 'and names no result');
     }
     const list = await w.client.request('tools/list', {});
@@ -191,11 +194,11 @@ test('HTTP, in front of an upstream: no message with two readings reaches a serv
     const stubs = stubsOf(await checkBook(w.executor.agent('alpha').writer.book(), { issuerKeys: w.settings.agents.alpha.issuerKeys }));
     assert.deepEqual(stubs.map((s) => s.content.action), ['provared.data.read']);
     // An answer of the upstream with a second result or id in other capitals.
-    for (const how of ['capital-result', 'capital-id']) await call(w, 'alpha', 'odd', { how });
+    for (const how of ['capital-result', 'capital-id']) assert.equal((await call(w, 'alpha', 'odd', { how })).json?.error?.message, UNREADABLE_NOT_HANDED, how);
     const after = stubsOf(await checkBook(w.executor.agent('alpha').writer.book(), { issuerKeys: w.settings.agents.alpha.issuerKeys })).slice(1);
     assert.equal(after.length, 2);
     for (const stub of after) {
-      assert.equal(docs(stub)['provared.error'], await identifierFingerprint(UNREADABLE_ANSWER), 'the receipt says the answer could not be read');
+      assert.equal(docs(stub)['provared.error'], await identifierFingerprint(UNREADABLE_NOT_HANDED), 'the receipt says the answer could not be read');
       assert.equal(docs(stub)[RESULT_DOCUMENT], undefined);
     }
   } finally {
@@ -228,11 +231,11 @@ test('HTTP, in front of a local program: no message with two readings reaches a 
     const book = () => checkBook(w.executor.agent('alpha').writer.book(), { issuerKeys: w.settings.agents.alpha.issuerKeys });
     assert.deepEqual(stubsOf(await book()).map((s) => s.content.action), ['provared.data.read']);
     // An answer of the program with a second result or id in other capitals.
-    for (const tool of ['capresult', 'capid']) await post(w, 'alpha', { jsonrpc: '2.0', id: id++, method: 'tools/call', params: { name: tool, arguments: {} } }, { headers });
+    for (const tool of ['capresult', 'capid']) assert.equal((await post(w, 'alpha', { jsonrpc: '2.0', id: id++, method: 'tools/call', params: { name: tool, arguments: {} } }, { headers })).json?.error?.message, UNREADABLE_NOT_HANDED, tool);
     const after = stubsOf(await book()).slice(1);
     assert.equal(after.length, 2);
     for (const stub of after) {
-      assert.equal(docs(stub)['provared.error'], await identifierFingerprint(UNREADABLE_ANSWER), 'the receipt says the answer could not be read');
+      assert.equal(docs(stub)['provared.error'], await identifierFingerprint(UNREADABLE_NOT_HANDED), 'the receipt says the answer could not be read');
       assert.equal(docs(stub)[RESULT_DOCUMENT], undefined);
     }
   } finally {

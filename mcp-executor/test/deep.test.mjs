@@ -12,7 +12,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 const { checkBook, identifierFingerprint } = await import('provared');
-const { RESULT_DOCUMENT, UNREADABLE_ANSWER } = await import('../executor.mjs');
+const { RESULT_DOCUMENT, UNREADABLE_NOT_HANDED } = await import('../executor.mjs');
 const { CODES, MAX_DEPTH, deeperThan, foldedInParams, readMessage } = await import('../jsonrpc.mjs');
 const { httpWorld, post, call, request } = await import('./http-world.mjs');
 const { TOOLS, until, world } = await import('./world.mjs');
@@ -98,23 +98,26 @@ test('stdio: the agent\'s lines nested 200,000 levels deep are refused, a cancel
 
 test('stdio: the server\'s answers nested 200,000 levels deep (a result, an error, a list of tools, a notification) do not end the executor: a call\'s receipt says its answer could not be read', async () => {
   const w = await world({ config: { tools: { ...TOOLS, deep: { action: 'tool.run' }, deeperror: { action: 'tool.run' }, deepnote: { action: 'tool.run' } } }, env: { FAKE_DEEP_LIST: { value: String(DEPTH) } } });
-  const unreadable = await identifierFingerprint(UNREADABLE_ANSWER);
+  const unreadable = await identifierFingerprint(UNREADABLE_NOT_HANDED);
   try {
+    // A line the executor cannot read strictly is never handed on (X566): the agent gets the executor's own error.
     const result = await w.client.call('deep', { depth: DEPTH });
-    assert.equal(result.result?.content[0].text, 'deep', 'the line is handed to the agent as it was');
+    assert.deepEqual([result.error?.code, result.error?.message], [CODES.noAnswer, UNREADABLE_NOT_HANDED]);
     const error = await w.client.call('deeperror', { depth: DEPTH });
-    assert.equal(error.error?.message, 'deep');
+    assert.deepEqual([error.error?.code, error.error?.message], [CODES.noAnswer, UNREADABLE_NOT_HANDED]);
+    assert.ok(!w.client.rawText.includes('"deep"'), 'nothing of either line reached the agent');
     const list = await w.client.request('tools/list', {});
     assert.equal(list.error?.code, CODES.internal, 'a list the executor is to filter and cannot read is not handed on (test/list.test.mjs)');
     assert.ok(!w.client.rawText.includes('"hidden"'));
     const noted = await w.client.call('deepnote', { depth: DEPTH });
     assert.equal(noted.result?.content[0].text, 'After a deep notification.');
-    assert.ok(w.client.others.some((m) => m.method === 'notifications/message'), 'the notification is handed on as it was');
+    // A notification that cannot be read strictly answers nothing in flight: it is dropped, and the log says so (X561).
+    assert.ok(!w.client.others.some((m) => m.method === 'notifications/message' || m.unreadable !== undefined), 'the notification is not handed on');
     // Within the limit, a result is read and fingerprinted.
     const within = await w.client.call('deep', { depth: 50 });
     assert.equal(within.result?.content[0].text, 'deep');
     assert.equal((await w.client.call('echo', { a: 1 })).result?.isError, undefined, 'the executor is still there');
-    assert.deepEqual(w.logs.filter((e) => e.event === 'server-line-not-read').map((e) => e.matched ?? null), ['call', 'call', 'list', null]);
+    assert.deepEqual(w.logs.filter((e) => e.event === 'server-line-not-read').map((e) => [e.matched ?? null, e.dropped ?? false]), [['call', true], ['call', true], ['list', true], [null, true]]);
     const stubs = stubsOf(await checkBook(w.executor.writer.book(), { issuerKeys: w.settings.agent.issuerKeys }));
     assert.deepEqual(stubs.map((s) => (docs(s)[RESULT_DOCUMENT] ? 'result' : docs(s)['provared.error'] === unreadable ? 'unreadable' : 'other')), ['unreadable', 'unreadable', 'result', 'result', 'result']);
   } finally {
@@ -124,7 +127,7 @@ test('stdio: the server\'s answers nested 200,000 levels deep (a result, an erro
 
 test('HTTP: the agent\'s bodies nested 200,000 levels deep are refused, and the upstream\'s answers nested as deeply do not end the executor: a call\'s receipt says its answer could not be read', async () => {
   const w = await httpWorld();
-  const unreadable = await identifierFingerprint(UNREADABLE_ANSWER);
+  const unreadable = await identifierFingerprint(UNREADABLE_NOT_HANDED);
   try {
     for (const [id, body] of [[1, ping(1, '1')], [2, echo(2, '1')], [3, ping(3, '{"total":1,"TOTAL":2}')], [4, ping(4, '{"total":1,"total":2}')]]) {
       const refused = await post(w, 'alpha', null, { raw: body });

@@ -26,7 +26,7 @@ import { existsSync, openSync, closeSync, readFileSync, rmSync, writeSync, fsync
 import { dirname, join, relative, isAbsolute } from 'node:path';
 import { readCredentialFile } from './executor.mjs';
 import { untilFree } from './files.mjs';
-import { MAX_LINE_BYTES } from './jsonrpc.mjs';
+import { MAX_LINE_BYTES, printable } from './jsonrpc.mjs';
 import { fetchJson, writeState } from './oauth.mjs';
 
 /** The executor's addresses for the upstream's connection, under its issuer. */
@@ -398,7 +398,7 @@ function scrubLevel(text, find, mark, level) {
       if (clean !== value) {
         // Counted before it is written: a text longer than SCRUB_LIMIT characters is not written (X535). A character is never less than a byte, so it would be longer in bytes too.
         if (built.length + (i - from) + writtenLength(clean) > SCRUB_LIMIT) throw tooLong();
-        built += out.slice(from, i) + JSON.stringify(clean);
+        built += out.slice(from, i) + jsonString(clean);
         from = Math.min(end + 1, out.length);
       }
     }
@@ -407,13 +407,32 @@ function scrubLevel(text, find, mark, level) {
   return from === 0 ? out : foundAsWritten(built + out.slice(from), find, mark);
 }
 
-/** The length JSON.stringify(s) would have, without writing it: each character it writes as an escape counted as its escape (X535). */
+/**
+ * JSON.stringify of a text, with U+0085, U+2028 and U+2029 written as
+ * escapes too, so that a reader that ends a line at one of them does not
+ * split what the scrub wrote again (X570).
+ */
+function jsonString(s) {
+  const plain = JSON.stringify(s);
+  let out = '';
+  let from = 0;
+  for (let i = 0; i < plain.length; i++) {
+    const c = plain.charCodeAt(i);
+    if (c === 0x85 || c === 0x2028 || c === 0x2029) {
+      out += `${plain.slice(from, i)}\\u${c.toString(16).padStart(4, '0')}`;
+      from = i + 1;
+    }
+  }
+  return from === 0 ? plain : out + plain.slice(from);
+}
+
+/** The length jsonString(s) would have, without writing it: each character it writes as an escape counted as its escape (X535, X570). */
 function writtenLength(s) {
   let n = s.length + 2;
   for (let i = 0; i < s.length; i++) {
     const c = s.charCodeAt(i);
     if (c === 0x22 || c === 0x5c || c === 0x08 || c === 0x09 || c === 0x0a || c === 0x0c || c === 0x0d) n += 1;
-    else if (c < 0x20) n += 5;
+    else if (c < 0x20 || c === 0x85 || c === 0x2028 || c === 0x2029) n += 5;
     else if (c >= 0xd800 && c <= 0xdbff) {
       const d = s.charCodeAt(i + 1);
       if (d >= 0xdc00 && d <= 0xdfff) i += 1;
@@ -994,20 +1013,8 @@ export function describeFound(found) {
   return lines.map((l) => `  ${l}\n`).join('');
 }
 
-/** A character that changes how a terminal shows the text around it, or shows nothing: a format character (U+200B to U+200F, U+202A to U+202E, U+2066 to U+2069, U+FEFF and the like), a line or paragraph separator, or half of a surrogate pair alone (X523). */
-const UNSEEN = /^[\p{Cf}\p{Zl}\p{Zp}\p{Cs}]$/u;
-
-/** A text for the terminal: each control character (C0, DEL, C1) and each character UNSEEN names written as \u and four hex digits, as JSON would (X517, X523). */
-export function printable(text) {
-  let out = '';
-  for (const c of String(text)) {
-    const n = c.codePointAt(0);
-    if (n < 0x20 || (n >= 0x7f && n < 0xa0) || UNSEEN.test(c)) {
-      for (let k = 0; k < c.length; k++) out += `\\u${c.charCodeAt(k).toString(16).padStart(4, '0')}`;
-    } else out += c;
-  }
-  return out;
-}
+/** A text for the terminal (X517, X523, X587): written in jsonrpc.mjs, which the "tools" command and the "tool-changed" log line use too. */
+export { printable };
 
 /**
  * The scope to ask for (X474): the agent's, the settings', the 401's, the
