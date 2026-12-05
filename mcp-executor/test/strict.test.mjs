@@ -48,13 +48,17 @@ async function strictWorld(mode) {
   return w;
 }
 
-/** An HTTP world in front of the made-up upstream, with pins. */
+/** The made-up upstream's answer to tools/list that lists the approved definition, as a JSON body. */
+const approvedList = () => ({ status: 200, headers: { 'content-type': 'application/json' }, body: (id) => JSON.stringify({ jsonrpc: '2.0', id, result: { tools: [APPROVED] } }) });
+
+/** An HTTP world in front of the made-up upstream, with pins; the upstream lists the approved definition, so that a first call, judged against the list the executor asks for (X582), goes on. */
 async function pinnedHttpWorld() {
   const w = await httpWorld({ agents: ['alpha'], open: false });
   Object.assign(w.settings, { tools: RULES, pins: 'pins.json' });
   writeFileSync(join(w.folder, 'pins.json'), JSON.stringify({ version: 1, tools: { echo: APPROVED } }));
   writeFileSync(w.configPath, JSON.stringify(w.settings));
   await openHttpWorld(w);
+  w.upstream.rawList(approvedList());
   return w;
 }
 
@@ -262,7 +266,7 @@ test('C and G: HTTP: an answer under the executor\'s id that cannot be read stri
       assert.ok(!got.body.includes('secret file'), name);
       assert.deepEqual(got.json, { jsonrpc: '2.0', id: LIST_ID, error: { code: CODES.internal, message: LIST_NOT_READ } }, name);
     }
-    w.upstream.rawList(null);
+    w.upstream.rawList(approvedList());
     for (const [id, answer] of [[42, asJson(capital)], [43, asEvents(capital)]]) {
       w.logs.splice(0);
       w.upstream.rawAnswer('tools/call', answer);

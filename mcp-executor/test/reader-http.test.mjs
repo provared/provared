@@ -36,13 +36,14 @@ function readerAtFault() {
 }
 const FAULTY = readerAtFault();
 
-/** An HTTP world in front of the made-up upstream, with pins. */
+/** An HTTP world in front of the made-up upstream, with pins; the upstream lists the approved definition, so that a first call, judged against the list the executor asks for (X582), goes on. */
 async function pinnedHttpWorld() {
   const w = await httpWorld({ agents: ['alpha'], open: false });
   Object.assign(w.settings, { tools: RULES, pins: 'pins.json' });
   writeFileSync(join(w.folder, 'pins.json'), JSON.stringify({ version: 1, tools: { echo: APPROVED } }));
   writeFileSync(w.configPath, JSON.stringify(w.settings));
   await openHttpWorld(w);
+  w.upstream.rawList({ status: 200, headers: { 'content-type': 'application/json' }, body: (id) => JSON.stringify({ jsonrpc: '2.0', id, result: { tools: [APPROVED] } }) });
   return w;
 }
 

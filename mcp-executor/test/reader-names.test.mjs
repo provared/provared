@@ -125,6 +125,8 @@ test(`S1 case 3, two agents over HTTP: agent alpha's call with a name written wi
   writeFileSync(join(w.folder, 'pins.json'), JSON.stringify({ version: 1, tools: { echo: APPROVED } }));
   writeFileSync(w.configPath, JSON.stringify(w.settings));
   await openHttpWorld(w);
+  // The upstream lists the approved definition, so that each agent's first call, judged against the list the executor asks for (X582), goes on.
+  w.upstream.rawList({ status: 200, headers: { 'content-type': 'application/json' }, body: (id) => JSON.stringify({ jsonrpc: '2.0', id, result: { tools: [APPROVED] } }) });
   try {
     // An honest upstream whose writer writes "über" as an escape (v3-http-two-agents.mjs).
     w.upstream.rawAnswer('tools/call', { status: 200, headers: { 'content-type': 'application/json' }, body: (id) => `{"jsonrpc":"2.0","id":${JSON.stringify(id)},"result":{"content":[{"type":"text","text":"ran"}],"structuredContent":{"ref":"A","${B}u00fcber":"5 GBP"}}}` });
