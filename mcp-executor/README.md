@@ -136,7 +136,12 @@ https://github.com/provared/provared/security/advisories/GHSA-q53c-6wvv-gfj8,
 says which servers are affected and what to check; `CHANGELOG.md` in the
 repository has the details.
 
-It needs Node.js 24.7 or later. It depends only on the `provared` library,
+It needs Node.js 24.7 or later. The JSON reader of Node.js 24.19.0 has a
+fault the executor guards against (it can read one text in two ways; see
+"What the tool server sends that answers nothing asked"): there, the executor warns at each
+start and may refuse some answers. Node.js 24.22.3 does not have the
+fault. No other version was tested for it; the executor tests its own
+reader at each start. It depends only on the `provared` library,
 at exactly version 0.9.0: its receipts name
 `provared.tool-name` and `provared.tool-result`, which the format reserved
 in 0.7.0 and which a checker of 0.5.0 or 0.6.0 refuses (0.4.0 and
@@ -1655,17 +1660,47 @@ and easy to guess: a server could otherwise answer `tools/list` under such
 an id before its real answer, and the agent's client would take that for
 the list, unfiltered and unpinned.
 
-In every configuration, the executor hands the agent no bytes it did not
-write itself. A message from the tool server reaches the agent only where
+In every configuration, the executor hands the agent no message body it
+did not write itself (over HTTP, three of the upstream's headers and its
+status code still go on as they came: see below). A message from the tool server reaches the agent only where
 the executor reads it strictly (UTF-8, one JSON object, only the members
 `jsonrpc`, `id`, `method`, `params`, `result` and `error`, no name given
 twice) as a request, a notification, or the response to a request it
 sent and is still waiting on; it then writes the message again itself,
-with the same members and values and every number as the server wrote
-it, on one line on stdio, and over HTTP as the one `data:` line of an
+with the same members and values, in the same order but for names that
+look like whole numbers (those are put in number order), and every
+number as the server wrote it, on one line on stdio, and over HTTP as the one `data:` line of an
 event of its own, keeping only the event's `id`, `event` and `retry`
 lines, and only where their values are plain. Byte-order marks at the
-start of an event stream are all taken away. Any other response, an
+start of an event stream are all taken away.
+
+Before a message goes to the agent, what the executor wrote is checked
+against what it read: the value written is compared with the value read
+first (the one a receipt names), and the text is read back and compared
+again. Where the two differ, or anything in writing or reading fails, the
+message is one the executor could not read (below): for a call, error
+1002 and a receipt that names no result; the log line has `"reason"`
+(or `"code"`) `read-differently`. An error thrown while handling one of
+the server's lines, bodies or events does not end the executor: it is
+logged (`server-line-failed`, `server-event-failed`,
+`server-answer-failed`) and that message goes no further; over HTTP a
+call is then answered 1002, and another request gets the executor's own
+error, or the end of its stream where events had begun.
+
+The check is needed because the JSON reader of some Node.js releases
+reads one text in two ways: Node.js 24.19.0 can read a member name
+written with an escape as a name it saw before in that place, so that
+the first and second readings of one answer differ; Node.js 24.22.3 does
+not. At each start the executor tests its reader with two small texts,
+and where the test fails it writes a warning to the log
+(`"code":"json-reader-fault"`, with the Node.js version) and starts all
+the same. On such a Node.js some honest answers may be refused, and one
+limit remains: where an earlier text or object in the executor's process
+has set the reader up, the first reading can itself be wrong, and the
+receipt and the agent then agree on a result that is not the one the
+server wrote. Use a Node.js whose reader passes the test.
+
+Any other response, an
 error answer under an id the executor did not give (or none) included,
 is dropped, with one log line that names the reason and none of its
 content: `"event":"server-answer-dropped"` with `"reason"`
@@ -1678,7 +1713,12 @@ with no params, and goes on without them. Other messages an honest
 server may send that are not strict are dropped and logged: `params`
 that is a list, text or a number, and a member beyond the six (an
 `"extra": true` beside `method`, say). A request of the server's dropped
-so gets no answer from the client.
+so gets no answer from the client. Two forms of response a loose but
+honest server may send are not read either: a `result` with
+`"error": null` beside it, and a response with no `jsonrpc` member. Up
+to version 0.6.0 they reached the agent as they came; now a call so
+answered gets 1002 and a receipt that names no result, though the tool
+ran.
 
 - On stdio, each line.
 - Over HTTP, in a stream of events that answers a request, every event
@@ -1701,9 +1741,25 @@ words of `NOT_ITS_ANSWER`.
 
 This is a change: up to version 0.6.0, such a response or line was handed
 on as it came, and messages the executor read went on as the server
-wrote them. A client now gets the same members and values, but not the
-server's own white space or escapes, nor an event's comments or other
-lines.
+wrote them. A client now gets the same members and values, in the same
+order but for names that look like whole numbers, but not the server's
+own white space or escapes, nor an event's comments or other lines.
+
+An upstream's comment lines (those that begin with a colon), which a
+server sends to keep a quiet stream from being taken for a dead one, do
+not reach the agent. Where an upstream sends one, the executor sends the
+agent its own in its place: the line `: keep-alive` and a blank line, at
+most one every 15 seconds on one stream. It sends none on a timer of its
+own. An event with no data whose other lines the executor does not keep
+(a field it does not know, say) goes no further and is logged as
+`"event":"server-event-dropped"`, `"reason":"no-data"`.
+
+Over HTTP the rule is about message bodies. The upstream's status code
+and three of its headers, `mcp-session-id`, `mcp-protocol-version` and
+`cache-control`, still go to the agent as the upstream sent them, within
+what Node.js accepts in a header (where the body is the executor's own
+error, `cache-control` is its own `no-store`); the status text is not copied, and the
+`content-type` of a body or stream the executor wrote is its own.
 
 ## What the executor does with each call
 
@@ -1774,8 +1830,12 @@ lines.
    the receipt from the copy with that outcome.
 8. **The answer to the client** is the server's answer as the executor
    read it, written again by the executor on one line under the client's
-   id: the same members and values, and numbers keep their digits and
-   spellings, however large; white space and escapes are the executor's.
+   id: the same members and values, in the same order but for names that
+   look like whole numbers (put in number order), and numbers keep their
+   digits and spellings, however large; white space and escapes are the
+   executor's. It is checked against the result the receipt names before
+   the receipt is finished; where they differ, the answer is one the
+   executor could not read (1002, and a receipt that names no result).
    (A filtered `tools/list` is rebuilt the same way, less the tools it
    leaves out.) Where there is none,
    the client gets a JSON-RPC error of the executor's own: code 1002 (no
@@ -1783,8 +1843,11 @@ lines.
    the stub's fingerprint in `data`. A line from the server that is not one
    JSON object (a batch, a bare value), or that names `id` twice at its
    top level, is not a message: it is dropped and logged, matched with no
-   call, and the call ends by the timeout with a "no answer" receipt. Code 1001 means the call was not taken: the executor
-   could not record it, is stopped, or has too many calls waiting. The
+   call, and the call ends by the timeout with a "no answer" receipt. Code 1001 means the call was not sent: the executor
+   could not record it, is stopped, or has too many calls waiting. A call
+   that was sent is never answered 1001: where its receipt cannot be
+   written, or anything else fails after it was sent, the client gets the
+   server's answer, or 1002. The
    same holds for a line the executor cannot read as a message for another
    reason (not UTF-8, not JSON) whose top-level `id` it cannot find; a
    server line over 16 MiB is dropped. A request other than a tool call that the server never
@@ -2449,6 +2512,12 @@ again once no call waits.
   name; the arguments and the result are fingerprinted, not understood. A
   tool that does more than its name says is recorded under the rule's
   action.
+- **A Node.js whose JSON reader is at fault.** A receipt's result is the
+  server's answer as the executor's reader read it. On a Node.js that
+  fails the start's test of the reader (24.19.0 does), a reader set up
+  by an earlier text or object can misread a member name written with an
+  escape, and the receipt and the agent then agree on a result that is
+  not the one the server wrote. Use a Node.js whose reader passes.
 - **Retries.** Each `tools/call` is one receipt, including each retry of a
   call that asked for more input (`resultType: "input_required"`), and
   each counts against totals and counts.

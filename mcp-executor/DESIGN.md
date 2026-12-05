@@ -6174,7 +6174,8 @@ lines it knows and whose values it checked (an id of 1 to 512 visible
 ASCII characters, a type of 1 to 128 letters, digits and `_.:-`, a retry
 of 1 to 9 digits). Every U+FEFF at the start of an event stream is taken
 away before it is read, not one. An event with no data goes on as its
-checked lines alone, or not at all. So:
+checked lines alone, or not at all (X569 logs the second case; X568
+puts the executor's own comment where the upstream sent one). So:
 
 - A response goes to the agent only under an id of the executor's that is
   in flight, written again under the agent's id. Any other response, an
@@ -6221,7 +6222,13 @@ under a guessed id, stood in for the answer to a call (D). An event
 stream that began with three byte-order marks gave the agent an event the
 executor had not read, which a standard reader then read as a response
 under the agent's id (A). Writing every message out again closes the
-class, not each case: what the agent reads is what the executor read.
+class, not each case: what the agent reads is what the executor wrote
+from what it read. (Note, after the second re-check: on a Node.js whose
+JSON reader reads one text in two ways, the reading written for the agent
+could differ from the reading the receipt named; X567 now checks that
+they are one value, and X571 states what is left. The rule is about
+message bodies: three headers and the status code still come from the
+upstream, X574.)
 What changes for a client: it no longer receives an error under an id it
 did not ask with, a message the executor cannot read strictly, comments
 or unknown fields of an event, or the server's own layout of a message
@@ -6230,6 +6237,135 @@ requests, notifications, progress and answers still reach it. The other
 way: keep the exception of X561 and check each case (a carriage return,
 a folded name, text after the object, a byte-order mark); each was found
 only after the last was closed.
+
+Choices made after the second re-check of X566 (5 December 2026):
+
+**X567. Each message written for the agent is checked against what was
+read.** Before a message goes to the agent, the value the executor wrote
+it from is compared with the value its strict reader read first (the one
+a receipt names, or a filter judged), and the text it wrote is read back
+with that reader and compared again. The comparison is by value as RFC
+8785 would write it: the same type; numbers equal as numbers (`1.50` and
+`1.5` are one); texts equal; lists item by item; objects with the same
+set of names, their order not counting (`sameJson`, which walks with a
+list of its own and calls nothing that calls itself). Where the two
+differ, or anything in writing, reading or comparing throws, the message
+is one the executor could not read: for a call, before its receipt is
+finished, 1002 with `UNREADABLE_NOT_HANDED` and a receipt that names it;
+for an answer to be filtered, the error its filter gives where it cannot
+read one (X566); for another request, -32603 with `NOT_ITS_ANSWER`;
+anything else is dropped. Each logs `read-differently`
+(`server-answer-dropped` with `"reason"`, or `server-line-not-read` with
+`"code"`). A filter works on the second reading, with numbers as written,
+only where it is the value read first (`exactAs`); where it is not, the
+list is one the executor could not read. Why: the second re-check showed
+that on Node.js 24.19.0 one text can be read in two ways, so that the
+receipt named a result with `"isError": true` and the agent was handed one
+without it, and every checker passed the book. On a sound reader the
+check never refuses: what `JSON.stringify` writes reads back as itself.
+The other way: one reading for both, with numbers as written. The
+receipt's fingerprint reads numbers as doubles, and the agent's text
+keeps them as written, so two readings were needed or the fingerprint
+would have to change; the check is the smaller change. This changes
+behaviour only on a Node.js whose reader is at fault; X566 is not yet in
+a release.
+
+**X568. The executor's own keep-alive in place of the upstream's
+comments.** An upstream's comment line is not handed on (X566). Where an
+upstream's event holds one, the executor sends the agent, before that
+event's lines, a fixed comment of its own: `: keep-alive` and a blank
+line, which a reader of events takes for no event, at most one every 15
+seconds (`KEEP_ALIVE_MS`) on one stream. It sends none on a timer of its
+own. Why: a server sends comments so that a quiet stream is not cut by a
+proxy or a client that ends idle connections; with X566 the agent's side
+saw no bytes at all until a message came, and a cut stream loses the
+answer to a call that ran. Sending one only where the upstream sent one
+keeps the timing the upstream chose and adds no timer to each stream.
+Up to 0.6.0 the upstream's comments reached the agent as they came.
+
+**X569. An event that gives the agent nothing is logged.** An event with
+no data (or empty data) whose lines include one that is not a comment and
+that the executor does not keep (a field it does not know, ` data` with a
+space before it, `DATA`) writes one log line, `server-event-dropped` with
+`"reason":"no-data"`, whether or not a comment stands beside it. A
+comment alone writes none: X568 answers it. Why: the second re-check
+found five events that carried a whole unapproved response under odd
+spellings of `data`, not handed on and leaving no trace; a server
+probing a reader's weak points this way is now seen.
+
+**X570. Over HTTP too, everything for the agent is on one line.** The
+filtered list, every JSON body and the answer to a call through a local
+program go through `oneLine`, and the scrub writes U+0085, U+2028 and
+U+2029 as escapes where it writes a text again (`jsonString`, counted by
+`writtenLength`). Why: the second re-check found those three characters
+raw in a filtered list's `nextCursor` and in a text the scrub had
+written again; a reader that ends a line at one of them got a spoilt
+message. Stdio already went through `oneLine`.
+
+**X571. The JSON reader is tested at each start; a fault is warned of,
+and the start goes on.** At every start, on stdio and over HTTP (and so
+in front of a local program), the executor runs the second re-check's
+cases 1 and 8 on its own reader: an object whose second name is one
+backslash, then one with the same first name whose second name is `b`
+written as an escape, which must come back as `b`; and one text read
+twice, which must give the value it holds both times. Each case uses a
+first name of its own. Where either fails, one log line:
+`"event":"warning"`, `"code":"json-reader-fault"`, `"node"` (the
+version) and a message that says the executor compares every message
+twice, treats a disagreement as a message it could not read, so answers
+may be refused, and that where an earlier text or object has set the
+reader up, the first reading can itself be wrong. Why warn and not stop:
+X567 is the protection either way, and the plainest safe option keeps the
+executor running on a Node.js its `engines` accept, where stopping would
+refuse every user of such a Node.js at once, this project's own test
+runs on Windows among them. What is left, and stated: the fault is set
+up by any earlier text or object in the process with the same names in
+that place (a test showed an object written in the code doing it), and
+then the first reading is wrong too, so the receipt and the agent agree
+on a result that is not the one the server wrote. X567 cannot see that
+case, since both its readings are wrong in the same way. Node.js 24.19.0
+has the fault and 24.22.3 does not; no other version was tested.
+
+**X572. A call that was sent is never answered 1001. This changes
+released behaviour.** 1001 says the call was not sent. Where a call was
+sent and something then fails before the agent is answered (its receipt
+cannot be written, or an error no one foresaw), the agent gets the
+server's answer where the executor holds one written and checked, and
+otherwise 1002, whose words say its outcome is not known: in
+`callCore`, and over HTTP in the last catch of each request where the
+message had been sent on (`sentOn`). Up to 0.6.0 both answered 1001
+(over HTTP with a text that said the outcome was not known).
+
+**X573. No message of the server's ends the executor.** An error thrown
+while handling one of the server's lines (stdio, a local program), bodies
+or events (HTTP) is caught there and logged with its message, cut to 200
+characters: `server-line-failed`, `server-answer-failed`,
+`server-event-failed`. The line goes no further. A body: a call is
+settled as one whose outcome is not known (1002), another request gets
+-32603 with `NOT_ITS_ANSWER`, and anything else a bare 502. An event: the
+stream is ended as where a scrub fails, and a call it answered is
+settled as 1002. Why: on Node.js 24.19.0 one notification ended the
+executor for every agent (the reviver was given no source for a number
+under a misread name, and `JSON.rawJSON` threw). X567 already catches
+that throw; this catches the next one.
+
+**X574. Three headers and the status code stay the upstream's: a limit,
+stated.** Over HTTP, `mcp-session-id`, `mcp-protocol-version` and
+`cache-control` (where the body is not the executor's own error) and the
+status code go to the agent as the upstream sent them, within what
+Node.js accepts in a header. The rule of X566 is about message bodies,
+and the README and X566 now say so. Not built: checking each header
+against a pattern. Header values cannot be made into a message of the
+agent's client, and checking them is a change of its own.
+
+**X575. Two loose forms of a response are not read: a limit, stated.**
+A `result` with `"error": null` beside it, and a response with no
+`jsonrpc` member, are not read strictly, so a call answered so gets 1002
+and a receipt that names no result, though the tool ran. Up to 0.6.0 they
+reached the agent as they came. The README now names them. Not built:
+reading `"error": null` as no error, as X566 reads `"params": null`; a
+server that sends either is outside the JSON-RPC it claims, and the
+strict reader stays as it is.
 
 ### 16.4 What it does not do
 
@@ -6261,6 +6397,13 @@ only after the last was closed.
 - The pins file is protected only as the settings are: whoever can write
   it can approve a definition.
 - Approving needs a restart (X547).
+- On a Node.js whose JSON reader fails the start's test (24.19.0 does),
+  a reader set up by an earlier text or object can read a server's answer
+  wrongly the first time too; the receipt and the agent then agree on a
+  result that is not the one the server wrote (X571).
+- Over HTTP, three headers and the status code are the upstream's (X574);
+  two loose forms of a response are not read (X575); the executor sends a
+  keep-alive only where the upstream sent a comment (X568).
 
 ### 16.5 How it is tested
 
@@ -6306,3 +6449,23 @@ an event's comment and unknown lines; `"params": null`, params as a list
 and a member beyond the six; numbers written `1.50`, `1e3`, `-0.0` and
 beyond 2^53 - 1 in notifications and answers. Each of the cases of a
 server that means harm fails against the code before X566.
+
+Added after the second re-check, for X567 to X573, with the re-check's
+own inputs (`test/reader-stdio.test.mjs`, `test/reader-http.test.mjs`,
+with the made-up stdio server `test/reader-server.mjs`): a call's result
+whose `isError` is written with an escape, with `params` beside it; a
+name in a list of objects written so; a number under such a name in a
+notification and in a call's result; on stdio, over HTTP as a body and as
+an event, on the stream the agent opens with GET, and in front of a local
+program; a call whose receipt cannot be written after it was sent, on
+stdio, and one whose answer's scrub throws, in front of a local program.
+Each test says which path it expects from the reader of the Node.js it
+runs on: on 24.19.0 the answer is refused as one the executor could not
+read, on 24.22.3 it reaches the agent whole; on both the receipt names
+what the agent was handed, no call is answered 1001, and the executor
+runs on. Each fails against the code before X567 on Node.js 24.19.0. In
+`test/strict.test.mjs`: the start's test of the reader (its answer, and
+the warning on stdio and over HTTP), the keep-alive and the log of an
+event of unknown lines beside a comment (X568, X569), and U+2028, U+2029
+and U+0085 in a filtered list and in a text the scrub wrote again
+(X570).
