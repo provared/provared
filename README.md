@@ -25,10 +25,11 @@ with the free checker.
 
 **What it does not do yet.** One guard stands in front of one tool
 server, and over the network the credential it holds is a bearer token
-read from a file. Over HTTP it has been tried with the official MCP
-software on protocol version 2025-11-25 only, with every program on one
-computer; on the newer 2026-07-28 it has met only a test server of its
-own. The agents' secrets travel in the clear unless something else
+read from a file or, from version 0.6.0, each agent's own sign-in to the
+tool server through OAuth. Over HTTP it has been tried with the official
+MCP software on protocol version 2025-11-25 only, with every program on
+one computer; on the newer 2026-07-28 it has met only a test server of
+its own. The agents' secrets travel in the clear unless something else
 encrypts the connection to the guard, and so does the tool server's
 credential if the tool server is reached by plain HTTP. Keys held in a
 key service are designed but not built. Sealing the record is built, in
@@ -57,9 +58,14 @@ keys. People decide what it means.
 npm install -g provared-mcp-executor   # Node.js 24.22.1 or a later 24, or 26 or later
 ```
 
-**Use version 0.4.2 or later.** Every earlier version, 0.1.0 to 0.4.1,
-has two weaknesses: in front of some tool servers, an agent could have a
-tool run that the guard never checked. Version 0.4.2, published on
+**Use version 0.7.0 or later.** Every version up to 0.6.0 has a weakness
+fixed in 0.7.0: a tool server could answer under an id the guard did not
+give, and so show the agent tools the guard hides, or a result its
+receipt does not name ([the security advisory](<advisory link>)).
+Versions 0.3.0 to 0.5.3 also have weaknesses fixed in 0.5.2 and 0.6.0,
+which the change log lists. And versions 0.1.0 to 0.4.1 have two more:
+in front of some tool servers, an agent could have a tool run that the
+guard never checked. Version 0.4.2, published on
 15 November 2026, fixes both, and npm marks the earlier versions as
 deprecated. [The security advisory](https://github.com/provared/provared/security/advisories/GHSA-q53c-6wvv-gfj8)
 says which servers are affected and what to check.

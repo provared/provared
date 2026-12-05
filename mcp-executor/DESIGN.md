@@ -1552,9 +1552,9 @@ the format: the executor writes ordinary stubs, countersignatures,
 denials and, from 0.5.0, seals.
 
 **X1. A package of its own, `mcp-executor/`, named `provared-mcp-executor`,
-depending on `provared` 0.7.0 (exactly, from 0.5.0: X281; it was `^0.7.0`
-before that, `>0.6.0 <0.8.0` until 0.7.0 was cut, and `^0.6.0` until the
-reserved names of X12 came).** It
+depending on `provared` at one exact version, now 0.9.0 (X309; exactly,
+from 0.5.0: X281; it was `^0.7.0` before that, `>0.6.0 <0.8.0` until
+0.7.0 was cut, and `^0.6.0` until the reserved names of X12 came).** It
 has no other runtime dependency: the owner's check over OAuth (section
 14.1) uses the library's own check of a passkey's signature (X270). Two
 files are copies of the gateway's

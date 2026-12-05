@@ -98,7 +98,7 @@ tag's signature before using it. The repository's release tags are named
 `v` and the version of the Provared library, such as `v0.8.0`; the guard
 has no tags of its own. Use the newest release tag whose
 `mcp-executor/recipes/claude-ai/compose/package.json` names the guard's
-version you want: `v0.9.1` names 0.5.0, and 0.7.0 comes with the next release tag. `v0.9.0` also names 0.5.0, but its lockfile was made before 0.5.0 was on npm, so `npm ci` stops on it. On the server,
+version you want: `v0.9.1` names 0.5.0 and `v0.9.2` names 0.5.3; no release tag names 0.6.0, and 0.7.0 comes with the next release tag. `v0.9.0` also names 0.5.0, but its lockfile was made before 0.5.0 was on npm, so `npm ci` stops on it. On the server,
 with git, for the tag `<tag>`:
 
 ```
@@ -452,7 +452,7 @@ passed 45 checks of 45.
 Not tried: a real server, a publicly signed certificate, DNS, a firewall,
 a reboot of the server or a restart of Docker itself (and so the order in
 which Docker starts the two then), the boot unit under systemd, the
-weekly timer, `npm ci` against 0.5.0, 0.5.1, 0.5.2, 0.5.3 or 0.6.0 on npm (published on 21, 22, 23 and 28 November and 4 December 2026), a shallow clone of a tag (the `git tag -v` command
+weekly timer, `npm ci` against 0.5.0, 0.5.1, 0.5.2, 0.5.3, 0.6.0 or 0.7.0 on npm (published on 21, 22, 23 and 28 November and 4 December and <date>), a shallow clone of a tag (the `git tag -v` command
 was run on a full clone, against `v0.8.0`), and claude.ai with this
 recipe (the guard on its own was tried with claude.ai; see the start of
 this README).

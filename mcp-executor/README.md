@@ -88,9 +88,13 @@ of its own (see "Over HTTP, for several agents"). Either way, for every
    writes a signed denial.
 
 Every other message (`server/discover`, `initialize`, `ping`, resources,
-prompts, notifications, a legacy server's own requests to the client) passes
-through unchanged. `tools/list` comes back without the tools that have no
-rule.
+prompts, notifications, a legacy server's own requests to the client) goes
+on; but what the tool server sends reaches the agent only as the executor
+read it strictly and wrote it again itself, and a message it cannot read so,
+or a response to nothing it asked, is dropped (see "What the tool server
+sends that answers nothing asked"). `tools/list` comes back without the
+tools that have no rule (where `hideUnlisted` is true) and, with pinned
+tools, without a ruled tool whose definition is not the approved one.
 
 The executor holds the agent's keys and the server's credential. The agent
 holds neither, so it cannot write, change or skip a receipt, as long as it
@@ -126,12 +130,20 @@ npm install -g provared-mcp-executor
 Or from a copy of the repository: in `mcp-executor`, `npm pack`, then
 `npm install -g ./provared-mcp-executor-0.7.0.tgz`.
 
-Use version 0.4.2 or later. Every version from 0.1.0 to 0.4.1 has two
-weaknesses: in front of a tool server whose JSON reader ignores capitals
-in names, or, over stdio, one that ends a line at a bare carriage return,
-an agent could have a tool run that the executor never checked, with no
-receipt or with a receipt that names a different tool, or get a call past
-a rule on its content. npm marks those versions as deprecated. The security advisory,
+Use version 0.7.0 or later. Each earlier version has at least one
+weakness that a later version fixed, each with a security advisory that
+`CHANGELOG.md` in the repository links: up to 0.6.0, a tool server could
+answer under an id the executor did not give, and so show the agent tools
+the list's filter hides, or a result its receipt does not name (fixed in
+0.7.0); in 0.3.0 to 0.5.3, a tool server could make the executor hold far
+more memory than needed (fixed in 0.6.0); in 0.3.0 to 0.5.1, over HTTP,
+one agent could reach another agent's tasks (fixed in 0.5.2). And every
+version from 0.1.0 to 0.4.1 has two weaknesses: in front of a tool server
+whose JSON reader ignores capitals in names, or, over stdio, one that ends
+a line at a bare carriage return, an agent could have a tool run that the
+executor never checked, with no receipt or with a receipt that names a
+different tool, or get a call past a rule on its content. npm marks those
+versions as deprecated. The security advisory,
 https://github.com/provared/provared/security/advisories/GHSA-q53c-6wvv-gfj8,
 says which servers are affected and what to check; `CHANGELOG.md` in the
 repository has the details.
@@ -530,8 +542,9 @@ The settings (`executor-http.example.json` is a start): `name`, `service`,
   closed. What is counted is bytes as they came: one agent's bodies and
   answers together count at most about twice `waitingBytes`. The memory
   they take is more, since a message read takes several times its bytes
-  (measured in the review of this release, with the default 32 MiB and
-  bodies of 1 MiB: the whole 32 MiB of bodies held took about 470 MiB
+  (measured in the review of version 0.5.2, in November 2026, with the
+  default 32 MiB and bodies of 1 MiB: the whole 32 MiB of bodies held took
+  about 470 MiB
   more of the executor's memory, 542 MiB at its peak). Lower
   `waitingBytes` and `bodyLimit` where memory is short, as the claude.ai
   recipe does with `bodyLimit`. One agent's messages are read one at a
