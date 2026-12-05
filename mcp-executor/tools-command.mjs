@@ -13,22 +13,20 @@
 
 import { randomBytes } from 'node:crypto';
 import { chmodSync, closeSync, existsSync, fsyncSync, openSync, readFileSync, renameSync, rmSync, statSync, writeSync } from 'node:fs';
-import http from 'node:http';
-import https from 'node:https';
 import { readProgramEnvironment, readSettings, resolveProgram } from './executor.mjs';
 import { untilFree } from './files.mjs';
-import { ANSWER_LIMIT, readHttpSettings, readUpstreamCredential, sseReader } from './http.mjs';
+import { readHttpSettings, readUpstreamCredential, upstreamOnce } from './http.mjs';
 import { foldName, misspelt, readMessage, testReader } from './jsonrpc.mjs';
 import { SESSION_IDLE, openLocalSessions } from './local.mjs';
 import { lockState } from './lock.mjs';
-import { MAX_PINS_BYTES, definitionFingerprint, exactly, readPins, unsafeNumber } from './pins.mjs';
+import { MAX_LIST_PAGES, MAX_PINS_BYTES, definitionFingerprint, exactly, readPins, unsafeNumber } from './pins.mjs';
 import { sameJson } from './rules.mjs';
 import { openUpstreamOAuth, printable } from './upstream-oauth.mjs';
 
 /** The revision of the protocol the command asks for in its "initialize" (X555). */
 export const TOOLS_PROTOCOL_VERSION = '2025-11-25';
 /** The most pages of tools/list the command reads (X555). */
-export const MAX_PAGES = 1000;
+export const MAX_PAGES = MAX_LIST_PAGES;
 const SESSION_ID = /^[\x21-\x7e]{1,512}$/;
 
 function isObject(v) {
@@ -81,83 +79,11 @@ async function localLink(settings, log, agent) {
 
 /** One request to an HTTP upstream: {status, headers, found: {text, message} or null}, the response under "id" taken from a JSON body or from the events of a stream. */
 function httpOnce(url, settings, method, headers, body, id) {
-  const lib = url.protocol === 'https:' ? https : http;
-  return new Promise((done, failed) => {
-    let req;
-    let over = false;
-    const finish = (f, v) => {
-      if (over) return;
-      over = true;
-      clearTimeout(timer);
-      f(v);
-    };
-    const timer = setTimeout(() => {
-      req?.destroy();
-      finish(failed, new Error(`The upstream gave no whole answer within ${settings.timeout} ms.`));
-    }, settings.timeout);
-    const read = (text) => {
-      const r = readMessage(Buffer.from(text), { strictNumbers: false });
-      return !r.refused && r.kind === 'response' && r.message.id === id ? { text: r.text, message: r.message } : null;
-    };
-    try {
-      req = lib.request(url, { method, headers: body === undefined ? headers : { ...headers, 'content-length': Buffer.byteLength(body) }, agent: false });
-    } catch (e) {
-      return finish(failed, new Error(`The executor could not send the message to the upstream (${e.code ?? 'error'}).`));
-    }
-    req.on('error', (e) => finish(failed, new Error(`The message to the upstream failed before a whole answer came (${e.code ?? 'error'}).`)));
-    req.on('response', (up) => {
-      const status = up.statusCode ?? 0;
-      const type = String(up.headers['content-type'] ?? '').toLowerCase();
-      up.on('aborted', () => finish(failed, new Error('The upstream closed the connection before its answer was complete.')));
-      up.on('error', () => finish(failed, new Error('The upstream closed the connection before its answer was complete.')));
-      if (type.startsWith('text/event-stream') && status >= 200 && status < 300) {
-        const decoder = new TextDecoder();
-        const reader = sseReader({
-          onTooLong: () => {
-            req.destroy();
-            finish(failed, new Error(`The upstream sent an event longer than ${ANSWER_LIMIT} characters, which the executor does not read.`));
-          },
-          onEvent: (event) => {
-            const found = event.data === null ? null : read(event.data);
-            if (!found) return;
-            req.destroy();
-            finish(done, { status, headers: up.headers, found });
-          },
-        });
-        up.on('data', (chunk) => reader.feed(decoder.decode(chunk, { stream: true })));
-        up.on('end', () => {
-          reader.feed(decoder.decode());
-          reader.end();
-          finish(done, { status, headers: up.headers, found: null });
-        });
-        return;
-      }
-      const chunks = [];
-      let size = 0;
-      up.on('data', (chunk) => {
-        size += chunk.length;
-        if (size > ANSWER_LIMIT) {
-          req.destroy();
-          return finish(failed, new Error(`The upstream's answer was larger than ${ANSWER_LIMIT} bytes, the most the executor takes.`));
-        }
-        chunks.push(chunk);
-      });
-      up.on('end', () => {
-        const bytes = Buffer.concat(chunks);
-        let found = null;
-        if (bytes.length > 0) {
-          try {
-            found = read(new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes));
-          } catch {
-            found = null;
-          }
-        }
-        finish(done, { status, headers: up.headers, found });
-      });
-    });
-    if (body !== undefined) req.end(body);
-    else req.end();
-  });
+  const read = (text) => {
+    const r = readMessage(Buffer.from(text), { strictNumbers: false });
+    return !r.refused && r.kind === 'response' && r.message.id === id ? { text: r.text, message: r.message } : null;
+  };
+  return upstreamOnce(url, settings.timeout, method, headers, body, read);
 }
 
 /** An HTTP upstream, with the upstream's credential or, through OAuth, the agent's own tokens, renewed as the executor renews them, and once more after a 401 (X479). */

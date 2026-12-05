@@ -1294,10 +1294,11 @@ GitHub. The rest is tested against the stand-ins only.
 - `pins`: optional; the path of the file of approved tool definitions
   (see "Pinned tools" below). With it, a tool that has a rule in `tools`
   is shown only as approved, and its calls are refused once it has been
-  listed to that agent otherwise, until it is listed as approved again. A
-  call made before the agent's first list, or after the tool server
-  changed and before the agent lists again, is not stopped. Without it,
-  nothing changes.
+  listed to that agent otherwise, until it is listed as approved again.
+  Before the first call to such a tool that the agent was not listed, the
+  executor asks the tool server for the list itself. A call made after
+  the tool server changed and before the agent or the executor lists
+  again is not stopped. Without it, nothing changes.
 - `unlisted`: `refuse` (default) refuses a call to a tool no rule names and
   writes a denial named `executor.unlisted`; `forward` sends it on with no
   receipt and no denial, and the record then leaves those calls out. With
@@ -1535,9 +1536,9 @@ the permission still lets it through.
 
 With pinned tools, the administrator approves each ruled tool's
 definition once. From then on, a tool whose definition is not the
-approved one is hidden from every list, and its calls are refused once it
-has been listed otherwise, until someone approves it again or the tool
-server lists the approved one. The executor hands the agent only
+approved one is hidden from every list, and its calls are refused, until
+someone approves it again or the tool server lists the approved one. The
+executor hands the agent only
 messages it read strictly and wrote again itself, and a response only as
 the answer to a request it sent and is still waiting on (see "What the
 tool server sends that answers nothing asked"). The tests show that a
@@ -1580,6 +1581,22 @@ What it does:
   tool no rule names), with the source `rule`. The model is told, as for
   other refusals, with `red.prova/refused` set to `tool-changed`. The
   memory is lost at a restart.
+- A call to a ruled tool that has an approved definition and was not
+  listed to that agent since the start (a client may call straight
+  after it reconnects, before it lists again) is judged against a list
+  the executor asks for itself. It sends a `tools/list` of its own,
+  under its own id, to the server the call would go to: the stdio
+  server, the session's local program, or the upstream with the call's
+  session, protocol version and credential (through OAuth, the agent's
+  own token). It follows every page, judges each as a list to the agent
+  is judged, and remembers what that list would have left; then the
+  call goes on or is refused as above, as is a call to a tool the list
+  does not hold. The list goes to no agent. Where it cannot be had or
+  read, the call is not sent, nothing is written, the agent gets the
+  error 1001, and the log says `"code":"tools-list-not-fetched"`. Calls
+  that come while such a list is under way wait for it. The cost is one
+  more request on the first call to a ruled tool for each agent after a
+  start.
 - Every receipt and every denial of a call to a ruled tool names
   `executor.tool`: the fingerprint of the tool's approved definition. A
   denial for a tool with no approved definition names none.
@@ -1637,11 +1654,12 @@ What it does not do:
 
 - It checks what the agent is shown, not what the tool server does: a
   server can behave differently under the same definition.
-- A call to a ruled tool that was not listed to that agent since the
-  start goes on to the ordinary checks; its receipt still names
-  `executor.tool`. So does a call made after the tool server changed a
-  definition and before the agent listed its tools again: the executor
-  learns of a change only from a list.
+- A call made after the tool server changed a definition, and before
+  the agent or the executor lists the tools again, goes on to the
+  ordinary checks under the last list the executor saw; its receipt
+  still names `executor.tool`. The executor learns of a change only from
+  a list: the one it asks for itself before a first call narrows this to
+  changes made after the last list, not to none.
 - The executor remembers what was last listed for each agent, not for
   each session. Over HTTP an agent can hold several sessions, each with
   its own local program or upstream session; a list in one decides the

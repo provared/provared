@@ -5805,7 +5805,9 @@ changes after it was approved should stop until someone approves it again.
   log says so.
 - A call to a ruled tool whose definition, as last listed to that agent,
   is not the approved one is refused before it reaches the upstream, with
-  a denial named `executor.tool-changed`.
+  a denial named `executor.tool-changed`. Where the tool was not listed to
+  that agent since the start, the executor first asks the upstream for
+  the list itself (X582).
 - Every receipt and denial of a call to a ruled tool names
   `executor.tool`, the fingerprint of the approved definition.
 - Approving again: the same command shows what changed and, on the
@@ -5904,7 +5906,8 @@ names `executor.tool` as for any other call, and the limit is stated
 tool it listed before the change, and a model can name a tool it was
 never shown. The other way: before such a call, list the tools from the
 upstream on the agent's behalf; more machinery for a case a client does
-not normally make, left until someone asks.
+not normally make, left until someone asks. (X582 changes this: a real
+client does make that call, and the executor now lists first.)
 
 **X545. Every receipt and every denial of a call to a ruled tool names
 `executor.tool`, the fingerprint of that tool's approved definition,
@@ -5913,8 +5916,9 @@ so every checker reads it and nothing in the format changes. With the
 pins file, an auditor sees the approved description and schema in force
 at the executor when the call was made; without it, the fingerprint
 still shows whether two calls were made under the same definition. It
-does not show what the model held: a call made before any list goes on
-under it (X544), and the executor itself changes what it hands on (it
+does not show what the model held: a call made before any list went on
+under it (X544, until X582 judged it against a list of the executor's
+own), and the executor itself changes what it hands on (it
 takes `execution.taskSupport` out where tasks are not allowed, and
 scrubs the upstream's credential). A denial for a tool with no approved
 definition names no `executor.tool`.
@@ -6472,14 +6476,55 @@ The other way, keeping `>=24.7` and relying on the start's test alone,
 lets a person install the executor on a Node.js known to be faulty with
 no word from npm.
 
+Choice made after a live try through claude.ai (5 December 2026):
+
+**X582. A call to a ruled tool that has an approved definition and was
+not listed to that agent since the start is judged against a list the
+executor asks the tool server for itself, before the call goes on. This
+changes what X544 and X545 stated (X538 to X549 left such a call to the
+ordinary checks); none of it was yet in a release.** The executor sends
+a `tools/list` of its own to the server the call would go to: on stdio,
+the server; in front of a local program, the session's program; in front
+of an upstream, with the headers the call goes with (the agent's
+session, its protocol version, the credential or, through OAuth, the
+agent's own token, renewed once after a 401 as X479 says), its mirrored
+headers left out and `Mcp-Method` given as `tools/list` where the call
+had one, and in its `_meta` the call's protocol version and client
+capabilities where the call's has them. It goes under an id of the
+executor's own, follows every page (at most 1,000, as the command reads,
+X555), and is answered to no agent. Each page is judged as a list handed
+to the agent is (X541, X542, X551: same, changed, listed twice, names in
+other capitals, numbers beyond 2^53 - 1), and the memory of X544 is left
+as that list would have left it; then the call goes on, or is refused
+with `executor.tool-changed` as X544 says. A tool the list does not hold
+is refused so too, and nothing is remembered for it, so the next call asks
+again. Where the list cannot be had (no answer within `timeout`, the
+server ended, a redirection, a refused credential) or read (an error, an
+answer that is not a list of tools, one not read strictly), the call is
+not sent, nothing is written in the book, the agent is answered with the
+executor's own error 1001, and the log says `tools-list-not-fetched`.
+Calls that come while a list is being asked of the same server (the
+same session, for a local program or an upstream) wait for that one, and
+are each judged by what it left. Each list asked for and read is logged
+(`tools-list-fetched`). Why: claude.ai, a real client, calls tools straight
+after a reconnect, before it lists them again; so after every restart of
+the executor the first calls to a ruled tool skipped the check, and in
+the try a changed `echo` was taken with a receipt naming the approved
+fingerprint. The other way, refusing such a call until the agent lists:
+claude.ai's first calls after each restart would then fail. The cost: one
+more request to the server on the first call to a ruled tool for each
+agent after a start (and for each session, where calls in two sessions
+come at once), and for each call to a tool the server does not list.
+
 ### 16.4 What it does not do
 
 - It checks what the agent is shown, not what the upstream does: an
   upstream can behave differently under the same definition.
-- A call to a ruled tool that was not listed to that agent since the
-  start goes on to the ordinary checks (X544). So does a call made after
-  the upstream changed a definition and before the agent listed again:
-  the executor learns of a change only from a list.
+- A call made after the server changed a definition, and before the
+  agent or the executor lists again, goes on to the ordinary checks under
+  the last list the executor saw: the executor learns of a change only
+  from a list. The list it asks for itself before a first call (X582)
+  narrows this to changes made after the last list, not to none.
 - What was last listed is kept for each agent, not for each session
   (X544 as built: an agent over HTTP can hold several sessions, each
   with its own local program or upstream session, and a list in one

@@ -474,6 +474,98 @@ export function sseReader({ onEvent, onTooLong, limit = ANSWER_LIMIT }) {
   };
 }
 
+/**
+ * One request to an HTTP upstream that no agent's connection waits on: the
+ * command "tools", and the list the executor asks for itself before a first
+ * call (X582). Gives {status, headers, found}: "found" is what "pick" gives
+ * of the JSON body's text, or of the data of the first event it gives
+ * something for, or null. A redirection is not followed. At most
+ * "timeout" milliseconds, and ANSWER_LIMIT bytes of a body or of an event.
+ */
+export function upstreamOnce(url, timeout, method, headers, body, pick) {
+  const lib = url.protocol === 'https:' ? https : http;
+  // What "pick" throws on is taken as nothing found: no text of the upstream's ends the executor (X567).
+  const picked = (text) => {
+    try {
+      return pick(text);
+    } catch {
+      return null;
+    }
+  };
+  return new Promise((done, failed) => {
+    let req;
+    let over = false;
+    const finish = (f, v) => {
+      if (over) return;
+      over = true;
+      clearTimeout(timer);
+      f(v);
+    };
+    const timer = setTimeout(() => {
+      req?.destroy();
+      finish(failed, new Error(`The upstream gave no whole answer within ${timeout} ms.`));
+    }, timeout);
+    try {
+      req = lib.request(url, { method, headers: body === undefined ? headers : { ...headers, 'content-length': Buffer.byteLength(body) }, agent: false });
+    } catch (e) {
+      return finish(failed, new Error(`The executor could not send the message to the upstream (${e.code ?? 'error'}).`));
+    }
+    req.on('error', (e) => finish(failed, new Error(`The message to the upstream failed before a whole answer came (${e.code ?? 'error'}).`)));
+    req.on('response', (up) => {
+      const status = up.statusCode ?? 0;
+      const type = String(up.headers['content-type'] ?? '').toLowerCase();
+      up.on('aborted', () => finish(failed, new Error('The upstream closed the connection before its answer was complete.')));
+      up.on('error', () => finish(failed, new Error('The upstream closed the connection before its answer was complete.')));
+      if (type.startsWith('text/event-stream') && status >= 200 && status < 300) {
+        const decoder = new TextDecoder();
+        const reader = sseReader({
+          onTooLong: () => {
+            req.destroy();
+            finish(failed, new Error(`The upstream sent an event longer than ${ANSWER_LIMIT} characters, which the executor does not read.`));
+          },
+          onEvent: (event) => {
+            const found = event.data === null ? null : picked(event.data);
+            if (!found) return;
+            req.destroy();
+            finish(done, { status, headers: up.headers, found });
+          },
+        });
+        up.on('data', (chunk) => reader.feed(decoder.decode(chunk, { stream: true })));
+        up.on('end', () => {
+          reader.feed(decoder.decode());
+          reader.end();
+          finish(done, { status, headers: up.headers, found: null });
+        });
+        return;
+      }
+      const chunks = [];
+      let size = 0;
+      up.on('data', (chunk) => {
+        size += chunk.length;
+        if (size > ANSWER_LIMIT) {
+          req.destroy();
+          return finish(failed, new Error(`The upstream's answer was larger than ${ANSWER_LIMIT} bytes, the most the executor takes.`));
+        }
+        chunks.push(chunk);
+      });
+      up.on('end', () => {
+        const bytes = Buffer.concat(chunks);
+        let found = null;
+        if (bytes.length > 0) {
+          try {
+            found = picked(new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes));
+          } catch {
+            found = null;
+          }
+        }
+        finish(done, { status, headers: up.headers, found });
+      });
+    });
+    if (body !== undefined) req.end(body);
+    else req.end();
+  });
+}
+
 /** An event as sseReader hands it on, from its text: {raw, data, others}, "others" worked out when first asked for. */
 function sseEventOf(raw) {
   const data = joiner('\n');
@@ -876,6 +968,68 @@ export async function openHttpExecutor(config, more = {}) {
       return JSON.stringify({ ...without, id: serverId });
     }
     return spliceId(text, serverId) ?? JSON.stringify({ ...m, id: serverId });
+  };
+  /**
+   * With "pins", in front of an upstream: one page of the upstream's
+   * tools/list, for a call to a ruled tool not listed to the agent since the
+   * start (X582). It is asked under an id of the executor's own, with the
+   * headers the call goes with ("headers", as headersFor gave them: the
+   * agent's session, its protocol version, the credential), the mirrored
+   * headers of the call left out and Mcp-Method given as tools/list where
+   * the call had one; its _meta holds the call's protocol version and client
+   * capabilities, where the call's has them. Through OAuth, with the agent's
+   * own token, renewed once after a 401, as an exchange is (X479). The answer
+   * is read strictly, and goes to no agent. Gives {text, message} or
+   * {failed: words}.
+   */
+  const askUpstreamList = async (agent, headers, call, params) => {
+    const serverId = newServerId();
+    const callMeta = isObject(call?.params?._meta) ? call.params._meta : {};
+    const meta = Object.fromEntries([PROTOCOL_VERSION_META, CLIENT_CAPABILITIES].filter((k) => Object.hasOwn(callMeta, k)).map((k) => [k, callMeta[k]]));
+    const message = { jsonrpc: '2.0', id: serverId, method: 'tools/list', params: { ...params, ...(Object.keys(meta).length ? { _meta: meta } : {}) } };
+    const body = sentText(message, JSON.stringify(message), serverId, agent);
+    const sending = Object.fromEntries(Object.entries(headers).filter(([n]) => n !== 'mcp-method' && n !== 'mcp-name' && !n.startsWith('mcp-param-') && n !== 'last-event-id'));
+    if (headers['mcp-method'] !== undefined) sending['mcp-method'] = 'tools/list';
+    sending['content-type'] = 'application/json';
+    sending.accept = 'application/json, text/event-stream';
+    const pick = (text) => {
+      const read = readServerMessage(Buffer.from(text));
+      if (read.refused) return topLevelId(text)?.value === serverId ? { unreadable: true } : null;
+      return read.kind === 'response' && read.message.id === serverId ? { text: read.text, message: read.message } : null;
+    };
+    let sentWith = null;
+    const token = async (given) => {
+      const t = given ?? (await upstreamOAuth.tokenFor(agent.name));
+      if (t.refusal) return { failed: t.refusal };
+      const sid = sending['mcp-session-id'];
+      if (typeof sid === 'string' && sessions.get(sid)?.upstream !== t.connection) return { failed: 'the session was begun under this agent\'s connection to the upstream before the one it has now' };
+      sentWith = t;
+      sending.authorization = `Bearer ${t.token}`;
+      return null;
+    };
+    let r;
+    try {
+      if (upstreamOAuth) {
+        const no = await token(null);
+        if (no) return no;
+      }
+      r = await upstreamOnce(upstream, settings.timeout, 'POST', sending, body, pick);
+      if (r.status === 401 && upstreamOAuth && sentWith) {
+        const next = await upstreamOAuth.refused(agent.name, sentWith.token, sentWith.connection);
+        if (next) {
+          const no = await token(next);
+          if (no) return no;
+          r = await upstreamOnce(upstream, settings.timeout, 'POST', sending, body, pick);
+        }
+      }
+    } catch (e) {
+      return { failed: e.message };
+    }
+    if (r.status >= 300 && r.status < 400) return { failed: `the upstream answered with a redirection (HTTP ${r.status}), which the executor does not follow` };
+    if (r.status === 401 || r.status === 403) return { failed: `the upstream refused the executor's credential (HTTP ${r.status})` };
+    if (r.found?.unreadable) return { failed: 'the upstream\'s answer to tools/list could not be read' };
+    if (!r.found) return { failed: `the upstream answered tools/list (HTTP ${r.status}) with no response under the executor's id that it could read` };
+    return r.found;
   };
   /** The task a message of the upstream's names: the taskId of notifications/tasks/status or notifications/tasks, or of its _meta's related task; undefined where none. */
   const taskNamed = (m) => {
@@ -1905,6 +2059,15 @@ export async function openHttpExecutor(config, more = {}) {
     },
     track: (call) => local.track(session, call),
     untrack: (call) => local.untrack(session, call),
+    // With "pins": a page of the program's tools/list, asked under an id of the executor's own and answered to no agent (X582).
+    listKey: `local\n${session.id}`,
+    askList: async (params) => {
+      const serverId = newServerId();
+      const got = await local.ask(session, JSON.stringify({ jsonrpc: '2.0', id: serverId, method: 'tools/list', params }), serverId, undefined);
+      if (got.failed) return { failed: got.failed === 'timeout' ? `the tool server gave no answer within ${settings.timeout} ms` : got.failed === 'not-reading' ? 'the tool server is not reading what it is sent' : 'the tool server has ended' };
+      if (got.unreadable || !got.message) return { failed: 'the tool server\'s answer to tools/list could not be read' };
+      return { text: got.text, message: got.message };
+    },
   });
 
   /** The stream of a session's program's own messages (its requests and notifications), for a GET: {end, cancel}, as "exchange" gives. One stream for a session: a later one takes the place of the earlier (X233). */
@@ -2212,6 +2375,9 @@ export async function openHttpExecutor(config, more = {}) {
           },
           track: () => {},
           untrack: () => {},
+          // With "pins": the upstream's list, on this call's session (X582).
+          listKey: `upstream\n${sessionId ?? ''}`,
+          askList: (params, call) => askUpstreamList(agent, h.headers, call, params),
         };
         // The call this request began, once handleCall has begun it (it does so before its first await); not one already in progress under the same id, which handleCall refuses.
         const key = link.key ? link.key(m.id) : idKey(m.id);

@@ -34,7 +34,7 @@ import { countersignatureFingerprint, loadCopyKey, openCopy, readCopy, stubIsSen
 import { aboutSlip, bookFile, loadKeyFile, readIfThere, slipFrom, untilFree } from './files.mjs';
 import { CODES, MAX_LINE_BYTES, agentText, exactValue, foldName, idKey, isId, misspelt, notificationLine, oneLine, readLines, readMessage, readServerMessage, repeatedName, responseLine, responseText, sameJson, spliceId, testReader, topLevelId, unsafeInteger, writtenChecked } from './jsonrpc.mjs';
 import { LOCK_WAIT_MS, lockFiles } from './lock.mjs';
-import { TOOL_CHANGED_ACTION, TOOL_PIN_DOCUMENT, describePins, loadPins, pinWarnings, pinnedTools, refusedAsChanged } from './pins.mjs';
+import { MAX_LIST_PAGES, TOOL_CHANGED_ACTION, TOOL_PIN_DOCUMENT, describePins, loadPins, pinWarnings, pinnedTools, refusedAsChanged, unlistedAfterFetch } from './pins.mjs';
 import { RULES_DOCUMENT, RULE_DOCUMENT, RULES_ENTRY_PREFIX, TOOL_NAME, lookUp, readPointer, readRules, rulesFingerprint, statesContentRules, testCall } from './rules.mjs';
 import { RECORDER_NAME } from './sealer-client.mjs';
 import { HTTP_STAMP_WARNING, STAMP_LONG, SEALER_BEHIND, SEALER_MAX_UNSENT, SEALER_MAX_UNSENT_MAX, SEALER_TIMEOUT, SEALER_TIMEOUT_MAX, SEALER_TIMEOUT_MIN, centralSealer, loadRecorder, localSealer, readRecorderKeyFile, readStampSettings, stampContext, stampFor, stampHook, stampWithoutAuthority } from './sealing.mjs';
@@ -1396,6 +1396,8 @@ export async function openAgent(prepared, { settings, executorKeys, now, log, na
     listed: new Map(),
     /** With "pins": for each ruled tool last seen changed, the fingerprint last logged ("tool-changed" once for each, X543). */
     changeSeen: new Map(),
+    /** With "pins": the lists of tools the executor is asking for itself, for a call to a ruled tool not listed to this agent since the start, by the tool server they are asked of (X582); calls that come while one is under way wait for it. */
+    fetching: new Map(),
     /** Give up the lock on the book and its copy, once nothing more is to be written (lock.mjs). With a central sealer, first one last try to send it what it lacks; nothing more is sent after. */
     release: async () => {
       if (link) await link.end();
@@ -1744,6 +1746,8 @@ export function exactAs(text, m) {
  *   cancel(call, reason)         on the executor's timeout: tell the server, or close the stream
  *   forward(id, serverId, text)  an unlisted call sent on unchecked ("unlisted": "forward")
  *   track(call), untrack(call)   hold a call while it is in flight
+ *   askList(params, message)     with "pins": one page of the server's tools/list, asked under an id of the executor's own on the same session or connection as the call in "message", and never handed to the client: {text, message} as readServerMessage read it, or {failed: words} (X582)
+ *   listKey                      the server askList asks, as a key: calls that come while a list is asked of it wait for that one
  * The transport settles the outcome with call.settle(outcome), once:
  * {kind: 'answer', text, message, result, unsafe}, {kind: 'server-error',
  * text, message, errorText}, {kind: 'unreadable'} or {kind: 'error', text,
@@ -1758,6 +1762,54 @@ export function callCore({ settings, content, pins = null, executorKeys, now }) 
   // The rules file in force, named in every receipt and denial by its fingerprint.
   const rulesDocument = content ? { name: RULES_DOCUMENT, sha256: content.fingerprint } : null;
   const countersignWith = (stub) => countersign(stub, executorKeys.privateKeys, now());
+
+  /**
+   * With "pins", for a call to a ruled tool not listed to the agent since
+   * the start (X582): the server's tools/list, asked for by the executor
+   * itself and every page followed, each page judged as a list handed to the
+   * agent is (filteredList: same, changed, missing, listed twice, names in
+   * other capitals, numbers beyond 2^53 - 1), so that agent.listed holds what
+   * it would hold had the agent been given it. Nothing of it goes to the
+   * agent. Gives {pages} or {failed: words}. One list at a time for each
+   * server the link asks: a call that comes while one is under way waits for
+   * it, and is judged by what it left in agent.listed.
+   */
+  function listedFirst(agent, link, message) {
+    const key = link.listKey ?? '';
+    const under = agent.fetching.get(key);
+    if (under) return under;
+    const asked = (async () => {
+      let cursor;
+      for (let pages = 0; ; pages++) {
+        if (pages >= MAX_LIST_PAGES) return { failed: `the tool server gave more than ${MAX_LIST_PAGES} pages of tools` };
+        let got;
+        try {
+          got = await link.askList(cursor === undefined ? {} : { cursor }, message);
+        } catch (e) {
+          got = { failed: e.message };
+        }
+        if (got.failed) return got;
+        if (!Object.hasOwn(got.message, 'result')) return { failed: 'the tool server answered tools/list with an error' };
+        let judged;
+        try {
+          judged = filteredList(got.text, got.message, got.message.id, settings, pins, agent);
+        } catch {
+          judged = null;
+        }
+        if (judged === null) return { failed: 'the tool server\'s answer to tools/list could not be read as a list of tools' };
+        const next = got.message.result.nextCursor;
+        if (typeof next !== 'string') {
+          agent.log({ event: 'tools-list-fetched', pages: pages + 1 });
+          return { pages: pages + 1 };
+        }
+        cursor = next;
+      }
+    })().finally(() => {
+      if (agent.fetching.get(key) === asked) agent.fetching.delete(key);
+    });
+    agent.fetching.set(key, asked);
+    return asked;
+  }
 
   async function handleCall(agent, link, id, message, text) {
     const { log, copy, writer, file, about, calls } = agent;
@@ -1821,6 +1873,15 @@ export function callCore({ settings, content, pins = null, executorKeys, now }) 
         link.answer(responseText(id, { result: { content: [{ type: 'text', text: `Not taken by the Provared executor: ${reason.message}` }], isError: true, _meta: { 'red.prova/refused': reason.code, ...(codes ? { 'red.prova/codes': codes } : {}), ...(ruleName ? { 'red.prova/rule': ruleName } : {}), ...(denial ? { 'red.prova/denial': denial } : {}) } } }));
       };
       if (!rule) return refuse({ code: 'unlisted', message: `No rule of the executor names the tool "${name}", so the call was not sent.` }, { action: UNLISTED_ACTION, with: settings.service, details: asked }, 'rule');
+      // With "pins": a ruled tool with an approved definition and not listed to this agent since the start is first judged against the server's list, as the executor asks for it itself (X582). Where that list cannot be had or read, the call is not sent, and nothing is written.
+      if (pins && pins.definitions.has(name) && !agent.listed.has(name)) {
+        const fetched = await listedFirst(agent, link, message);
+        if (fetched.failed) {
+          log({ event: 'refused', call: callId, tool: name, code: 'tools-list-not-fetched', reason: fetched.failed });
+          return answerError(CODES.notRecorded, `The executor asks the tool server for its list of tools before the first call to "${name}", to check the tool's definition against the one the administrator approved, and could not have it (${fetched.failed}). So the call was not sent, and nothing was written.`);
+        }
+        if (!agent.listed.has(name)) return refuse(unlistedAfterFetch(name), { action: TOOL_CHANGED_ACTION, with: settings.service, details: asked }, 'rule');
+      }
       // With "pins": a ruled tool with no approved definition, or last listed to this agent with another, is refused before anything else is read (X540, X544, X550).
       const changed = pins ? refusedAsChanged(pins, agent, name) : null;
       if (changed) return refuse(changed, { action: TOOL_CHANGED_ACTION, with: settings.service, details: asked }, 'rule');
@@ -2136,7 +2197,8 @@ export async function openExecutor(config, more = {}) {
     const remember = (serverId, entry) => {
       mapped.set(serverId, entry);
       stats.requests = mapped.size;
-      if (entry.kind === 'call') return;
+      // A call, and a request of the executor's own (X582), is held until it is settled; it has a timeout of its own.
+      if (entry.kind === 'call' || entry.kind === 'own') return;
       waitingOrder.push(serverId);
       while (waitingOrder.length > MAX_MAPPED) {
         const old = waitingOrder.shift();
@@ -2183,6 +2245,29 @@ export async function openExecutor(config, more = {}) {
       untrack: (call) => {
         if (mapped.get(call.serverId)?.kind === 'call') forget(call.serverId);
       },
+      // With "pins": a page of the server's tools/list under an id of the executor's own, held as "own" so that its answer goes to no client (X582).
+      listKey: 'stdio',
+      askList: (params) => new Promise((done) => {
+        const serverId = newServerId();
+        let timer = null;
+        const entry = {
+          id: null,
+          kind: 'own',
+          done: (got) => {
+            if (mapped.get(serverId) !== entry) return;
+            clearTimeout(timer);
+            forget(serverId);
+            done(got);
+          },
+        };
+        remember(serverId, entry);
+        timer = setTimeout(() => {
+          toServer(notificationLine('notifications/cancelled', { requestId: serverId, reason: `The Provared executor gave this request ${settings.timeout} ms and got no answer.` }));
+          entry.done({ failed: `the tool server gave no answer within ${settings.timeout} ms` });
+        }, settings.timeout);
+        timer.unref?.();
+        if (!toServer(Buffer.from(`${JSON.stringify({ jsonrpc: '2.0', id: serverId, method: 'tools/list', params })}\n`))) entry.done({ failed: 'the tool server has ended' });
+      }),
     };
 
     // --- from the client ---
@@ -2244,7 +2329,7 @@ export async function openExecutor(config, more = {}) {
                 if (call.state === 'queued') return; // never sent: nothing for the server to cancel
               }
               // Another request in flight under the client's id: renamed for the server.
-              const other = [...mapped.entries()].find(([, e]) => e.kind !== 'call' && idKey(e.id) === idKey(m.params.requestId));
+              const other = [...mapped.entries()].find(([, e]) => e.kind !== 'call' && e.kind !== 'own' && idKey(e.id) === idKey(m.params.requestId));
               if (other) return void toServer(Buffer.from(`${JSON.stringify({ ...m, params: { ...m.params, requestId: other[0] } })}\n`));
             }
           }
@@ -2297,6 +2382,8 @@ export async function openExecutor(config, more = {}) {
             if (entry.call.state === 'sent' && entry.call.settle) entry.call.settle({ kind: 'unreadable' });
             return;
           }
+          // A list the executor asked for itself (X582): the call that waits for it is not sent.
+          if (entry?.kind === 'own') return entry.done({ failed: 'the tool server\'s answer to tools/list could not be read' });
           // A list of tools that is to be filtered and cannot be read is not handed on: it would show the agent the tools the executor is to hide.
           if (entry?.kind === 'list') return listNotRead(found.value, entry);
           if (entry) {
@@ -2308,6 +2395,8 @@ export async function openExecutor(config, more = {}) {
         const m = read.message;
         if (read.kind === 'response') {
           const entry = entryFor(m.id);
+          // The answer to a list the executor asked for itself (X582): to the call that waits for it, and to no client.
+          if (entry?.kind === 'own') return entry.done({ text: read.text, message: m });
           if (entry?.kind === 'call') {
             const call = entry.call;
             if (call.state === 'sent' && call.settle) {
@@ -2361,6 +2450,7 @@ export async function openExecutor(config, more = {}) {
         for (const call of calls.values()) {
           if (call.state === 'sent' && call.settle) call.settle({ kind: 'error', text: SERVER_ENDED, code: CODES.noAnswer });
         }
+        for (const entry of [...mapped.values()]) if (entry.kind === 'own') entry.done({ failed: 'the tool server has ended' });
         log({ event: 'server-ended', code, signal });
         // Whatever the server started and left in its process group is ended with it (Linux and macOS; X252).
         if (groupLeft(child)) {

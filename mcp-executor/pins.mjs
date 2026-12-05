@@ -7,7 +7,9 @@
 // tool server's tools/list, and the server can change it at any time; a
 // changed tool keeps its name, and so its rule. With "pins", a ruled tool
 // whose definition is not the approved one is left out of every tools/list
-// answer, and a call to it is refused, until someone approves it again.
+// answer, and a call to it is refused, until someone approves it again. A
+// call to a ruled tool not listed to the agent since the start is judged
+// against a list the executor asks the tool server for itself (X582).
 //
 // A tool's fingerprint is the SHA-256 of its whole definition in the one
 // form of RFC 8785, every member included (X538): the same canonical form
@@ -29,6 +31,8 @@ export const TOOL_PIN_DOCUMENT = 'executor.tool';
 export const TOOL_CHANGED_ACTION = 'executor.tool-changed';
 /** The most bytes a pins file may have: 4 MiB. */
 export const MAX_PINS_BYTES = 4 * 1024 * 1024;
+/** The most pages of tools/list read in one go: by the command (X555), and by the executor for a list it asks for itself (X582). */
+export const MAX_LIST_PAGES = 1000;
 
 function isObject(v) {
   return v !== null && typeof v === 'object' && !Array.isArray(v);
@@ -261,10 +265,17 @@ function seenChanged(agent, name, pin, value) {
  * Whether a call to a ruled tool is refused as changed (X544): the tool has
  * no approved definition, or its definition as last listed to this agent
  * was not the approved one. A tool not listed to the agent since the start
- * is not refused for that reason.
+ * is first looked for in a list the executor asks for itself (X582), which
+ * fills agent.listed; this says nothing of one that is still not there
+ * (unlistedAfterFetch does).
  */
 export function refusedAsChanged(pins, agent, name) {
   if (!pins.definitions.has(name)) return { code: 'tool-changed', message: `The tool "${name}" has no definition the administrator approved, so the call was not sent.` };
   if (agent.listed.get(name) === false) return { code: 'tool-changed', message: `The tool "${name}" was last listed with a definition other than the one the administrator approved, so the call was not sent.` };
   return null;
+}
+
+/** The refusal of a call to a ruled tool that the tool server's list, as the executor asked for it itself, does not hold (X582). */
+export function unlistedAfterFetch(name) {
+  return { code: 'tool-changed', message: `The tool "${name}" was not in the tool server's list of tools when the executor asked for it, so its definition could not be checked against the one the administrator approved, and the call was not sent.` };
 }
