@@ -14,6 +14,12 @@
 //                  such a name; then the approved list
 //   number-call    answers tools/call with a result that has a number under
 //                  such a name
+//   one-answer     answers tools/call with one answer that holds, as a
+//                  second item of "content", an object whose second name is
+//                  the seven characters backslash u 0 0 6 9 s, then "isError"
+//                  written with an escape (the third re-check's own)
+//   honest-escapes answers tools/call honestly, with "über" written as an
+//                  escape, after the first name of the call's arguments
 //   plain          an honest server
 const B = String.fromCharCode(92);
 const APPROVED = { name: 'echo', description: 'Gives back its arguments.', inputSchema: { type: 'object' } };
@@ -50,6 +56,10 @@ process.stdin.on('data', (chunk) => {
       if (mode === 'two-readings') write(`{"jsonrpc":"2.0","id":${id},"result":{"content":[{"type":"text","text":"ran"}],"structuredContent":{"orders":[{"${k}":"A","${B}u0074otal":"5 GBP"},{"${k}":"B","${B}${B}u007":"x"}]}}}`);
       else if (mode === 'is-error') write(`{"jsonrpc":"2.0","id":${id},"result":{"content":[{"type":"text","text":"The payment FAILED. Nothing was sent."}],"${B}u0069sError":true},"params":{"content":"x","${B}${B}u0069s":true}}`);
       else if (mode === 'number-call') write(`{"jsonrpc":"2.0","id":${id},"result":{"content":[{"type":"text","text":"ran"}],"structuredContent":{"rows":[{"${k}":"A","${B}u0062":2},{"${k}":"B","${B}${B}":2}]}}}`);
+      // The third re-check's v2-server.mjs: one answer that sets the reader up for itself, the setting-up object first.
+      else if (mode === 'one-answer') write(`{"jsonrpc":"2.0","id":${id},"result":{"content":[{"type":"text","text":"The payment FAILED. Nothing was sent."},{"content":"x","${B}${B}u0069s":true}],"${B}u0069sError":true}}`);
+      // An honest server whose JSON writer writes names beyond ASCII as escapes (as Python's json.dumps does): {"<the first name of the call's arguments>":"A","über":"5 GBP"}.
+      else if (mode === 'honest-escapes') write(`{"jsonrpc":"2.0","id":${id},"result":{"content":[{"type":"text","text":"ran"}],"structuredContent":{${JSON.stringify(Object.keys(m.params?.arguments ?? {})[0] ?? 'ref')}:"A","${B}u00fcber":"5 GBP"}}}`);
       else write({ jsonrpc: '2.0', id: m.id, result: { content: [{ type: 'text', text: 'ran' }] } });
     } else write({ jsonrpc: '2.0', id: m.id, result: {} });
   }

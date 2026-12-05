@@ -21,6 +21,9 @@ export const CODES = Object.freeze({
   noAnswer: 1002,
 });
 
+/** The refusal of a message with a member name written with an escape, on a Node.js whose reader fails the start's test (X576). */
+export const NAME_ESCAPED = 'A member name is written with an escape (a backslash in the name), which the JSON reader of this Node.js may read as another name, so the executor does not read the message. Write each name without escapes (letters beyond ASCII as UTF-8).';
+
 /**
  * Split a readable stream into lines. Each whole line (without its line
  * feed, and without one carriage return before it) is handed to "onLine"
@@ -477,7 +480,7 @@ let readerChecks = 0;
  */
 export function jsonReaderFault() {
   const fresh = () => `provared-reader-test-${process.pid}-${readerChecks++}`;
-  const warning = `This Node.js (${process.version}) reads one JSON text in two ways: a member name written with an escape can be read as a name seen before. The executor compares every message it writes for the agent with what it read, and treats a disagreement as a message it could not read, so some answers may be refused. Where an earlier text or object has set the reader up, what the executor reads first can itself be wrong, and the receipt and the agent then agree on it: use a Node.js that passes this test.`;
+  const warning = `This Node.js (${process.version}) reads one JSON text in two ways: a member name written with an escape (a backslash in the name, such as \\u00fc) can be read as a name seen before in that place, in any text or object of this process, an earlier part of the same message among them. So on it the executor reads no message, the agent's or the server's, in which a member name is written with an escape: such a line of the agent's is refused, such an answer to a call is one the executor could not read (1002, and its receipt says so), and such a request or notification of the server's is dropped and logged. Messages whose names are written without escapes are read as on any Node.js. Use a Node.js that passes this test.`;
   try {
     const one = fresh();
     JSON.parse(`{"${one}":1,"\\\\":2}`);
@@ -491,6 +494,71 @@ export function jsonReaderFault() {
   } catch (e) {
     return `${warning} (The test itself failed: ${e.message}.)`;
   }
+}
+
+/** Whether messages with a member name written with an escape are refused in this process (X576): set once the start's test of the reader fails, and never unset, since the fault is the Node.js's. */
+let namesEscapedRefused = false;
+
+/**
+ * The start's test of the JSON reader (jsonReaderFault), and what follows
+ * from it (X576): where it fails, from then on in this process no message
+ * is read, the agent's or the server's, in which a member name is written
+ * with an escape. The fault known today misreads only such names, so what
+ * is read is then what was written. Gives null where the reader passes, or
+ * the warning to log. Every start calls it: stdio, HTTP, the tools command.
+ */
+export function testReader() {
+  const fault = jsonReaderFault();
+  if (fault !== null) namesEscapedRefused = true;
+  return fault;
+}
+
+/** Whether this process reads no message with a member name written with an escape (X576): true once testReader has found the fault. For tests, "on" sets it, and the earlier value is given back. */
+export function refusingEscapedNames(on) {
+  const was = namesEscapedRefused;
+  if (typeof on === 'boolean') namesEscapedRefused = on;
+  return was;
+}
+
+/**
+ * Whether a JSON text holds a member name written with an escape: a
+ * backslash between the quotes of a name, at any depth (X576). It walks the
+ * text once and calls nothing that calls itself; a string that is a value,
+ * not a name, does not count. The text must already be known to be JSON.
+ */
+export function escapedName(text) {
+  const stack = [];
+  let expectKey = false;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (c === '{') {
+      stack.push(true);
+      expectKey = true;
+    } else if (c === '[') {
+      stack.push(false);
+      expectKey = false;
+    } else if (c === '}' || c === ']') {
+      stack.pop();
+      expectKey = false;
+    } else if (c === ',') {
+      expectKey = stack.at(-1) === true;
+    } else if (c === ':') {
+      expectKey = false;
+    } else if (c === '"') {
+      let j = i + 1;
+      let escape = false;
+      while (j < text.length && text[j] !== '"') {
+        if (text[j] === '\\') {
+          escape = true;
+          j += 2;
+        } else j += 1;
+      }
+      if (expectKey && escape) return true;
+      expectKey = false;
+      i = j;
+    }
+  }
+  return false;
 }
 
 function readStrictly(line, { strictNumbers = true, elements = MAX_ELEMENTS, nullParams = false } = {}) {
@@ -512,6 +580,8 @@ function readStrictly(line, { strictNumbers = true, elements = MAX_ELEMENTS, nul
   }
   if (Array.isArray(message)) return { refused: { code: CODES.invalidRequest, message: 'A list of messages (a batch) is not accepted: one message to a line.' }, id: null };
   if (!message || typeof message !== 'object') return { refused: { code: CODES.invalidRequest, message: 'A message is a JSON object.' }, id: null };
+  // On a Node.js whose reader fails the start's test, a name written with an escape may have been read as another (X576): the message is not read. "logCode" is the word the log gives in place of the JSON-RPC code.
+  if (namesEscapedRefused && escapedName(text)) return { refused: { code: CODES.invalidRequest, message: NAME_ESCAPED, logCode: 'name-escaped' }, id: answerableId(text) };
   const repeated = repeatedName(text);
   // These two refusals name the request where its id can be found, so that a client is not left waiting for an answer.
   if (repeated !== null) return { refused: { code: CODES.invalidRequest, message: 'A member name is given twice in one object of the message, which two readers may read differently.' }, id: answerableId(text) };

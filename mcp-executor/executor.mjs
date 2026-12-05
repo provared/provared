@@ -32,7 +32,7 @@ import { basename, delimiter, dirname, isAbsolute, resolve } from 'node:path';
 import { argumentsFingerprint, checkBook, countersign, denialCodes, entryLine, fingerprint, fromBase64url, identifierFingerprint, openRecorder, randomId, thumbprint } from 'provared';
 import { countersignatureFingerprint, loadCopyKey, openCopy, readCopy, stubIsSending, unfinished } from './copy.mjs';
 import { aboutSlip, bookFile, loadKeyFile, readIfThere, slipFrom, untilFree } from './files.mjs';
-import { CODES, MAX_LINE_BYTES, agentText, exactValue, foldName, idKey, isId, jsonReaderFault, misspelt, notificationLine, oneLine, readLines, readMessage, readServerMessage, repeatedName, responseLine, responseText, sameJson, spliceId, topLevelId, unsafeInteger, writtenChecked } from './jsonrpc.mjs';
+import { CODES, MAX_LINE_BYTES, agentText, exactValue, foldName, idKey, isId, misspelt, notificationLine, oneLine, readLines, readMessage, readServerMessage, repeatedName, responseLine, responseText, sameJson, spliceId, testReader, topLevelId, unsafeInteger, writtenChecked } from './jsonrpc.mjs';
 import { LOCK_WAIT_MS, lockFiles } from './lock.mjs';
 import { TOOL_CHANGED_ACTION, TOOL_PIN_DOCUMENT, describePins, loadPins, pinWarnings, pinnedTools, refusedAsChanged } from './pins.mjs';
 import { RULES_DOCUMENT, RULE_DOCUMENT, RULES_ENTRY_PREFIX, TOOL_NAME, lookUp, readPointer, readRules, rulesFingerprint, statesContentRules, testCall } from './rules.mjs';
@@ -60,7 +60,7 @@ export const RESULT_NOT_FINGERPRINTED = 'The tool server answered, and its resul
 /** The error text receipts named up to version 0.6.0 where the server's answer could not be read as a message, and the answer went to the client as it was. No receipt names it now (X566): such an answer is no longer handed on. Kept so that those receipts can be read. */
 export const UNREADABLE_ANSWER = 'The tool server answered with a line the executor could not read as a message (not JSON, a member name given twice, or not a response), so the receipt names no result. The line was handed to the agent as it was.';
 /** The error text a receipt names where the server's answer could not be read as a message; the agent is given the executor's own error with this text, and nothing of the answer (X566). */
-export const UNREADABLE_NOT_HANDED = 'The tool server answered with a message the executor could not read strictly (not JSON, a member name given twice, a member it does not know, or not a response), so the receipt names no result, and nothing of the answer was handed to the agent. Its outcome is not known.';
+export const UNREADABLE_NOT_HANDED = 'The tool server answered with a message the executor could not read strictly (among the reasons: not JSON, a member name given twice, a member it does not know, not a response, read in two ways by this Node.js, or, on a Node.js whose JSON reader fails the executor\'s test, a member name written with an escape; the executor\'s log names the reason), so the receipt names no result, and nothing of the answer was handed to the agent. Its outcome is not known.';
 /** What the agent is told where the server answered a request (not a tool call) with a message that is not its response read strictly: another id, or a message that could not be read (X561, X566). */
 export const NOT_ITS_ANSWER = 'The tool server answered this request with a message that is not its response (another id, or a message that could not be read), so it was not handed on.';
 /** What the agent is told where the server's answer to tools/list is to be filtered and could not be read. */
@@ -2008,6 +2008,14 @@ export function callCore({ settings, content, pins = null, executorKeys, now }) 
       else if (outcome.kind === 'unreadable') answerError(CODES.noAnswer, UNREADABLE_NOT_HANDED, { 'red.prova/stub': done.stub.fingerprint });
       // The server's answer, written afresh by the executor from what it read, under the agent's id, and read back before the receipt (X566, X567).
       else link.answer(outcome.written);
+    } catch (e) {
+      // What throws after the call was sent reaches the caller's last catch marked so, and that catch answers 1002, not 1001 (X572, X578).
+      if (call.state !== 'sent') throw e;
+      if (e !== null && typeof e === 'object') {
+        e.sent = true;
+        throw e;
+      }
+      throw Object.assign(new Error(String(e)), { sent: true });
     } finally {
       if (call.timer) clearTimeout(call.timer);
       calls.delete(key);
@@ -2044,8 +2052,8 @@ export async function openExecutor(config, more = {}) {
   const p = await prepare(config, root, { now, offline, lockWait: more.lockWait });
   const { settings, about, content } = p;
   for (const w of p.warnings) log({ event: 'warning', message: w });
-  // The JSON reader is tested at each start; a fault is warned of and does not stop the start: the check of each message written for the agent is what protects (X567, X571).
-  const readerFault = jsonReaderFault();
+  // The JSON reader is tested at each start; a fault is warned of and does not stop the start, and from then on no message with a member name written with an escape is read (X571, X576).
+  const readerFault = testReader();
   if (readerFault) log({ event: 'warning', code: 'json-reader-fault', node: process.version, message: readerFault });
   let agent;
   try {
@@ -2183,15 +2191,21 @@ export async function openExecutor(config, more = {}) {
         onLine: (line) => {
           const read = readMessage(line);
           if (read.refused) {
-            log({ event: 'client-line-refused', code: read.refused.code });
+            log({ event: 'client-line-refused', code: read.refused.logCode ?? read.refused.code });
             return answerError(read.id, read.refused.code, read.refused.message);
           }
           const m = read.message;
           if (read.kind === 'request') {
             if (m.method === 'tools/call') {
               core.handleCall(agent, link, m.id, m, read.text).catch((e) => {
-                log({ event: 'call-failed', error: e.message });
-                answerError(m.id, CODES.notRecorded, `The executor could not handle this call: ${e.message}`);
+                // A call that was sent is answered 1002, its outcome not known; only one that was not is answered 1001 (X572, X578). The agent is answered first, so that a log that throws cannot keep the answer from it.
+                if (e?.sent) answerError(m.id, CODES.noAnswer, `The executor could not finish handling this call after it was sent (${e.message}), so its outcome is not known.`);
+                else answerError(m.id, CODES.notRecorded, `The executor could not handle this call: ${e.message}`);
+                try {
+                  log({ event: 'call-failed', error: e.message, ...(e?.sent ? { sent: true } : {}) });
+                } catch {
+                  // The log could not be written: the agent has its answer.
+                }
               });
               return;
             }
@@ -2278,7 +2292,7 @@ export async function openExecutor(config, more = {}) {
           }
           const found = text === null ? null : topLevelId(text);
           const entry = found ? entryFor(found.value) : undefined;
-          log({ event: 'server-line-not-read', code: read.refused.code, ...(entry ? { matched: entry.kind } : {}), dropped: true });
+          log({ event: 'server-line-not-read', code: read.refused.logCode ?? read.refused.code, ...(entry ? { matched: entry.kind } : {}), dropped: true });
           if (entry?.kind === 'call') {
             if (entry.call.state === 'sent' && entry.call.settle) entry.call.settle({ kind: 'unreadable' });
             return;

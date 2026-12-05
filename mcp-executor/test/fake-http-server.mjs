@@ -230,6 +230,18 @@ export function startFakeUpstream({ token = null, path = '/mcp' } = {}) {
       if (method === 'tools/list' && state.rawList) {
         // An answer to tools/list exactly as the test gives it: the status, the headers and the body (text or bytes, or a function of the request's id that gives one).
         res.writeHead(state.rawList.status, state.rawList.headers);
+        // "parts": [[wait in ms, text or a function of the id], ...], each written after its wait, then the end.
+        if (Array.isArray(state.rawList.parts)) {
+          const parts = state.rawList.parts;
+          (async () => {
+            for (const [wait, part] of parts) {
+              await new Promise((done) => setTimeout(done, wait));
+              res.write(typeof part === 'function' ? part(id) : part);
+            }
+            res.end();
+          })();
+          return undefined;
+        }
         return res.end(typeof state.rawList.body === 'function' ? state.rawList.body(id) : state.rawList.body);
       }
       if (method === 'tools/list' && state.oddList === 'error') return failure(res, id, -32601, 'This server lists no tools.');

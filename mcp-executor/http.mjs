@@ -34,7 +34,7 @@ import https from 'node:https';
 import { unfinished } from './copy.mjs';
 import { EXECUTOR_STOPPED, LIST_NOT_READ, NOT_FOR_KEYS, NOT_ITS_ANSWER, NO_RECORDER_WARNING, SHARED_KEYS, SHORT_NAME, UNLISTED_FORWARD_WARNING, callCore, describeContentRules, describeRecorder, describeSlip, describeTools, exactAs, filteredList, isObject, isPlaceholder, missingFiles, openAgent, pathFrom, placeholderProblems, prepareAgent, prepareShared, programProblems, readAgentPaths, readCredentialFile, readIdentity, readFormerKeys, readKnobs, readProgramEnvironment, readRecorderSettings, readServerSettings, readShutdownWait, readToolRules, reportFromFiles, resolveProgram, sealTimer, serverIds } from './executor.mjs';
 import { CHALLENGE, identify, plainAddress } from './identity.mjs';
-import { CODES, MAX_LINE_BYTES, agentText, foldName, idKey, isId, jsonReaderFault, misspelt, oneLine, readMessage, readServerMessage, responseText, spliceId, topLevelId, unsafeInteger, writtenChecked } from './jsonrpc.mjs';
+import { CODES, MAX_LINE_BYTES, agentText, foldName, idKey, isId, misspelt, oneLine, readMessage, readServerMessage, responseText, spliceId, testReader, topLevelId, unsafeInteger, writtenChecked } from './jsonrpc.mjs';
 import { openLocalSessions, readSessionSettings } from './local.mjs';
 import { describePins } from './pins.mjs';
 import { LOCK_WAIT_MS, lockState } from './lock.mjs';
@@ -510,8 +510,8 @@ const EVENT_ID = /^[\x21-\x7e]{1,512}$/;
 const EVENT_TYPE = /^[A-Za-z0-9_.:-]{1,128}$/;
 /** The executor's own comment, sent to the agent in place of the upstream's comments (X568): a comment line and the blank line after it, which a reader of events takes for no event. */
 export const KEEP_ALIVE = ': keep-alive\n\n';
-/** At most one KEEP_ALIVE in this many milliseconds on one stream. */
-export const KEEP_ALIVE_MS = 15000;
+/** At most one KEEP_ALIVE in this many milliseconds on one stream: short, so that the upstream's own timing goes through (X579), and not none, so that a burst of comments gives one. */
+export const KEEP_ALIVE_MS = 1000;
 
 /**
  * The lines of an upstream's event that the executor writes again, itself,
@@ -652,8 +652,8 @@ export async function openHttpExecutor(config, more = {}) {
     throw e;
   }
   for (const w of warnings) log({ event: 'warning', message: w });
-  // The JSON reader is tested at each start; a fault is warned of and does not stop the start: the check of each message written for the agent is what protects (X567, X571).
-  const readerFault = jsonReaderFault();
+  // The JSON reader is tested at each start; a fault is warned of and does not stop the start, and from then on no message with a member name written with an escape is read (X571, X576).
+  const readerFault = testReader();
   if (readerFault) log({ event: 'warning', code: 'json-reader-fault', node: process.version, message: readerFault });
   const core = callCore({ settings, content: shared.content, pins: shared.pins, executorKeys: shared.executorKeys, now });
   /** The approved definitions of the ruled tools, where the settings name "pins" (pins.mjs); null otherwise. */
@@ -1365,7 +1365,7 @@ export async function openHttpExecutor(config, more = {}) {
                 gaveEvent(agent, eventId);
                 ctx.finalEvent = ownText(head);
                 if (read.refused) {
-                  agent.log({ event: 'server-answer-dropped', reason: 'not-read', matched: 'call' });
+                  agent.log({ event: 'server-answer-dropped', reason: read.refused.logCode ?? 'not-read', matched: 'call' });
                   outcome({ kind: 'unreadable' });
                 } else if (Object.hasOwn(m, 'result')) outcome({ kind: 'answer', text: read.text, message: m, result: m.result, unsafe: unsafeInteger(read.text) !== null });
                 else outcome({ kind: 'server-error', text: read.text, message: m, errorText: `The tool server answered with an error: ${JSON.stringify(m.error)}` });
@@ -1375,7 +1375,7 @@ export async function openHttpExecutor(config, more = {}) {
                 gaveEvent(agent, eventId);
                 // Under this exchange's id, but not read strictly: nothing of it goes; the agent is given the executor's own error under its id.
                 if (read.refused) {
-                  agent.log({ event: 'server-answer-dropped', reason: 'not-read', matched: list ? 'list' : 'request' });
+                  agent.log({ event: 'server-answer-dropped', reason: read.refused.logCode ?? 'not-read', matched: list ? 'list' : 'request' });
                   if (list) agent.log({ event: list.notRead });
                   return toAgentScrubbed(eventWith(head, list ? list.answer() : responseText(clientId, { error: { code: CODES.internal, message: NOT_ITS_ANSWER } })));
                 }
@@ -1395,7 +1395,7 @@ export async function openHttpExecutor(config, more = {}) {
               }
               // Any other response, and any event that cannot be read strictly, answers nothing this exchange asked: dropped, an error too (X561, X566). The stream the agent opens with GET carries no request of the executor's, so no response on it goes on.
               if (read.refused || read.kind === 'response') {
-                agent.log({ event: 'server-answer-dropped', reason: read.refused ? 'not-read' : 'not-in-flight' });
+                agent.log({ event: 'server-answer-dropped', reason: read.refused ? (read.refused.logCode ?? 'not-read') : 'not-in-flight' });
                 return;
               }
               // A request or a notification of the upstream's own, written afresh and read back (X567); dropped where it did not read back as what was read.
@@ -1474,7 +1474,7 @@ export async function openHttpExecutor(config, more = {}) {
             // Written again and read back (X567): one that does not read back as what was read is dropped as one not read.
             const written = other && !other.refused && other.kind !== 'response' ? writtenChecked(other) : null;
             if (other && (other.refused || other.kind === 'response' || written === null)) {
-              agent.log({ event: 'server-answer-dropped', reason: other.refused ? 'not-read' : other.kind === 'response' ? 'not-in-flight' : 'read-differently' });
+              agent.log({ event: 'server-answer-dropped', reason: other.refused ? (other.refused.logCode ?? 'not-read') : other.kind === 'response' ? 'not-in-flight' : 'read-differently' });
               const { 'content-type': _type, ...rest } = returned;
               res.writeHead(status, rest);
               return done(res.end());
@@ -1515,7 +1515,7 @@ export async function openHttpExecutor(config, more = {}) {
               return done(outcome({ kind: 'server-error', text: read.text, message: m, errorText: `The tool server answered with an error: ${JSON.stringify(m.error)}` }));
             }
             if (read.refused) {
-              agent.log({ event: 'server-answer-dropped', reason: 'not-read', matched: 'call' });
+              agent.log({ event: 'server-answer-dropped', reason: read.refused.logCode ?? 'not-read', matched: 'call' });
               return done(outcome({ kind: 'unreadable' }));
             }
             if (read.kind !== 'response') return done(outcome({ kind: 'error', text: 'The upstream answered this call with a message that is not a response, so its outcome is not known.', code: CODES.noAnswer }));
@@ -1547,7 +1547,7 @@ export async function openHttpExecutor(config, more = {}) {
             }
           } else if (read.refused || read.kind === 'response') {
             // Under this exchange's id but not read strictly, under another id, or no message: the agent is given the executor's own error under its id, with the upstream's status (X561, X566). An error under another id, or a null one, too: it could stand in for another answer.
-            agent.log({ event: 'server-answer-dropped', reason: read.refused ? 'not-read' : 'not-in-flight', ...(ours ? { matched: list ? 'list' : 'request' } : {}) });
+            agent.log({ event: 'server-answer-dropped', reason: read.refused ? (read.refused.logCode ?? 'not-read') : 'not-in-flight', ...(ours ? { matched: list ? 'list' : 'request' } : {}) });
             out = notIts();
           } else {
             // A request or a notification of the upstream's own, written afresh and read back (X567); where it does not read back as what was read, the executor's own error in its place.
@@ -2126,7 +2126,7 @@ export async function openHttpExecutor(config, more = {}) {
     // "let": a request that only passes through lets go of its message, read and as bytes, once it has been sent on (below).
     let read = await readInTurn(agent, body);
     if (read.refused) {
-      agent.log({ event: 'client-message-refused', code: read.refused.code });
+      agent.log({ event: 'client-message-refused', code: read.refused.logCode ?? read.refused.code });
       return refuse(res, 400, read.id, read.refused.code, read.refused.message);
     }
     let m = read.message;

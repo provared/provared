@@ -209,17 +209,17 @@ export function openLocalSessions({ settings, env, credentialNames, log, serverS
       const found = text === null ? null : topLevelId(text);
       const entry = found && typeof found.value === 'string' ? session.waiting.get(found.value) : undefined;
       if (entry?.kind === 'call') {
-        log({ event: 'server-line-not-read', agent: session.agent, code: read.refused.code, matched: entry.kind });
+        log({ event: 'server-line-not-read', agent: session.agent, code: read.refused.logCode ?? read.refused.code, matched: entry.kind });
         if (entry.call.state === 'sent' && entry.call.settle) entry.call.settle({ kind: 'unreadable' });
         return;
       }
       if (entry) {
-        log({ event: 'server-line-not-read', agent: session.agent, code: read.refused.code, matched: entry.kind });
+        log({ event: 'server-line-not-read', agent: session.agent, code: read.refused.logCode ?? read.refused.code, matched: entry.kind });
         session.waiting.delete(found.value);
         entry.done({ unreadable: true });
         return;
       }
-      if (!counted(session)) dropped(session, 'server-line-not-read', { code: read.refused.code });
+      if (!counted(session)) dropped(session, 'server-line-not-read', { code: read.refused.logCode ?? read.refused.code });
       return;
     }
     const m = read.message;

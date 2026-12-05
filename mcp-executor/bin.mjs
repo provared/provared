@@ -98,6 +98,7 @@ import { keySetFingerprint } from 'provared';
 import { loadCopyKey } from './copy.mjs';
 import { compareCopyWithBook } from './compare.mjs';
 import { checkConfig, loadRules, loadSigningKeys, openExecutor, readSettings, softwareEntry, statusFromFiles } from './executor.mjs';
+import { jsonReaderFault } from './jsonrpc.mjs';
 import { makeKeyFile, readIfThere } from './files.mjs';
 import { PUBLIC_KEYS_ABOUT, checkIdentity, plainAddress, readPublicKeys } from './identity.mjs';
 import { lockState } from './lock.mjs';
@@ -528,6 +529,9 @@ async function main(args) {
   if (command === 'check') {
     const { config, root } = readConfig(args);
     const report = isHttp(config) ? await checkHttpConfig(config, root) : await checkConfig(config, root);
+    // The start's test of the JSON reader, here too: a warning, not a problem, since a start goes on as it says (X577).
+    const readerFault = jsonReaderFault();
+    if (readerFault) report.warnings.push(readerFault);
     process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
     return report.problems.length ? 1 : 0;
   }

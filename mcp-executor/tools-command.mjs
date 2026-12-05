@@ -18,7 +18,7 @@ import https from 'node:https';
 import { readProgramEnvironment, readSettings, resolveProgram } from './executor.mjs';
 import { untilFree } from './files.mjs';
 import { ANSWER_LIMIT, readHttpSettings, readUpstreamCredential, sseReader } from './http.mjs';
-import { foldName, misspelt, readMessage } from './jsonrpc.mjs';
+import { foldName, misspelt, readMessage, testReader } from './jsonrpc.mjs';
 import { SESSION_IDLE, openLocalSessions } from './local.mjs';
 import { lockState } from './lock.mjs';
 import { MAX_PINS_BYTES, definitionFingerprint, exactly, readPins, unsafeNumber } from './pins.mjs';
@@ -383,6 +383,9 @@ export async function toolsCommand({ config, root, isHttp, agent, approve, appro
   if (oauthUpstream && agent === null) throw new Error(`Each agent reaches the upstream with its own tokens (upstream.oauth): name the agent whose connection to list the tools through, --agent <name> (one of ${[...settings.agents.keys()].join(', ')}). Nothing was done.`);
   const pins = await currentPins(settings.pins);
   const log = (event) => err.write(`${JSON.stringify({ provared: 'mcp-executor', ...event })}\n`);
+  // The reader is tested as at the executor's start: where it fails, no answer with a member name written with an escape is read, so no definition is approved from a misreading (X576).
+  const readerFault = testReader();
+  if (readerFault) log({ event: 'warning', code: 'json-reader-fault', node: process.version, message: readerFault });
 
   let pages;
   let unwritten = false;

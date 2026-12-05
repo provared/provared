@@ -97,7 +97,7 @@ test(`S1, names: in front of an upstream, a call's result whose "isError" is wri
       w.upstream.rawAnswer('tools/call', answer((id) => isErrorText(id, k)));
       const got = await call(w, 'alpha', 'echo', { notes: 'x' }, { id: `c-${k}` });
       await agreeOrRefused(w, got, wroteIsError(k), name);
-      if (FAULTY) assert.ok(w.logs.some((e) => e.event === 'server-answer-dropped' && e.reason === 'read-differently' && e.matched === 'call'), name);
+      if (FAULTY) assert.ok(w.logs.some((e) => e.event === 'server-answer-dropped' && e.reason === 'name-escaped' && e.matched === 'call'), name);
     }
   } finally {
     await w.close();
@@ -138,7 +138,7 @@ test(`M1, crash: in front of an upstream, a number under such a name in the answ
       const got = await post(w, 'alpha', { jsonrpc: '2.0', id: 3, method: 'ping' });
       if (FAULTY) {
         assert.deepEqual(got.json, { jsonrpc: '2.0', id: 3, error: { code: CODES.internal, message: NOT_ITS_ANSWER } }, name);
-        assert.ok(w.logs.some((e) => e.event === 'server-answer-dropped' && e.reason === 'read-differently' && e.matched === 'request'), name);
+        assert.ok(w.logs.some((e) => e.event === 'server-answer-dropped' && e.reason === 'name-escaped' && e.matched === 'request'), name);
       } else assert.deepEqual(got.json, { jsonrpc: '2.0', id: 3, result: { rows: rowsOf(k) } }, name);
     }
     w.upstream.rawAnswer('ping', null);
@@ -162,7 +162,7 @@ test(`M1, crash: in front of an upstream, a number under such a name in the answ
     const notes = text.split('\n').filter((l) => l.startsWith('data: ')).map((l) => JSON.parse(l.slice(6))).filter((m) => m.method === 'notifications/message' && Array.isArray(m.params.data));
     if (FAULTY) {
       assert.deepEqual(notes, [], 'on the GET stream: dropped');
-      assert.ok(w.logs.some((e) => e.event === 'server-answer-dropped' && e.reason === 'read-differently'), 'on the GET stream: logged');
+      assert.ok(w.logs.some((e) => e.event === 'server-answer-dropped' && e.reason === 'name-escaped'), 'on the GET stream: logged');
     } else assert.deepEqual(notes.map((m) => m.params.data), [rowsOf('h3')], 'on the GET stream: whole');
     w.upstream.streamExtra(null);
 

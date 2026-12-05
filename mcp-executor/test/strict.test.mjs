@@ -86,7 +86,8 @@ test(`the start's test of the JSON reader (X571): it finds the fault where this 
   assert.equal(jsonReaderFault() !== null, faulty, 'a second test gives the same answer: each uses names of its own');
   if (faulty) {
     assert.ok(fault.includes(process.version), 'the warning names the Node.js version');
-    assert.match(fault, /compares every message/);
+    // What the executor does about it (X576).
+    assert.match(fault, /reads no message, the agent's or the server's, in which a member name is written with an escape/);
   }
   const warned = (logs) => logs.filter((e) => e.event === 'warning' && e.code === 'json-reader-fault');
   const w = await strictWorld('honest');
@@ -219,6 +220,18 @@ test('A: HTTP: an event\'s lines the executor does not know, and an event with n
     assert.deepEqual(listed.json.result.tools, [APPROVED]);
     // An event of unknown lines leaves a log line, a comment beside them or not; a comment alone leaves none (X569).
     assert.equal(w.logs.filter((e) => e.event === 'server-event-dropped' && e.reason === 'no-data').length, 2);
+  } finally {
+    await w.close();
+  }
+});
+
+test('L1 of the third re-check: HTTP: two upstream comments more than a second apart give two keep-alives of the executor\'s own, so the quiet time the upstream chose goes through (X579)', async () => {
+  const w = await pinnedHttpWorld();
+  try {
+    w.upstream.rawList({ status: 200, headers: { 'content-type': 'text/event-stream' }, parts: [[0, ': one\n\n'], [1300, ': two\n\n'], [0, (id) => `data: ${JSON.stringify({ jsonrpc: '2.0', id, result: { tools: [APPROVED] } })}\n\n`]] });
+    const listed = await post(w, 'alpha', { jsonrpc: '2.0', id: LIST_ID, method: 'tools/list' });
+    assert.deepEqual(listed.rawEvents.map((e) => e.split('\n').filter((l) => !l.startsWith('data:'))), [[': keep-alive'], [': keep-alive'], []]);
+    assert.deepEqual(listed.json.result.tools, [APPROVED]);
   } finally {
     await w.close();
   }

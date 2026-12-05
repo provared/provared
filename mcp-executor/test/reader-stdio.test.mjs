@@ -64,7 +64,8 @@ async function agreeOrRefused(w, called, wrote) {
   if (FAULTY) {
     assert.deepEqual([called.result, called.error?.code, called.error?.message], [undefined, CODES.noAnswer, UNREADABLE_NOT_HANDED], `on ${process.version}, whose reader is at fault`);
     assert.equal(d['provared.error'], await identifierFingerprint(UNREADABLE_NOT_HANDED));
-    assert.ok(w.logs.some((e) => e.event === 'server-answer-dropped' && e.reason === 'read-differently' && e.matched === 'call'));
+    // Since X576 such an answer is not read at all: a member name in it is written with an escape.
+    assert.ok(w.logs.some((e) => e.event === 'server-line-not-read' && e.code === 'name-escaped' && e.matched === 'call'));
   } else {
     assert.deepEqual(called.result, wrote, `on ${process.version}, whose reader is sound: the result whole`);
     assert.equal(d['provared.tool-result'], await argumentsFingerprint(wrote));
@@ -98,7 +99,7 @@ test(`M1, number-note: a notification with a number under such a name does not e
   try {
     assert.deepEqual((await w.client.request('tools/list', {}, { id: 1 })).result.tools, [APPROVED]);
     if (FAULTY) {
-      await until(() => w.logs.some((e) => e.event === 'server-line-not-read' && e.code === 'read-differently' && e.dropped === true));
+      await until(() => w.logs.some((e) => e.event === 'server-line-not-read' && e.code === 'name-escaped' && e.dropped === true));
       assert.equal(w.client.others.filter((m) => m.method === 'notifications/message').length, 0);
     } else {
       const note = await until(() => w.client.others.find((m) => m.method === 'notifications/message'));
@@ -140,6 +141,34 @@ test('M1: a call that was sent, whose receipt could not be written, is answered 
     const called = await w.client.call('echo', {}, { id: 2 });
     assert.equal(called.error?.code, CODES.noAnswer, JSON.stringify(called));
     assert.ok(w.logs.some((e) => e.event === 'receipt-not-written'), 'the executor stopped, and says why');
+  } finally {
+    await w.close();
+  }
+});
+
+test('L2 of the third re-check: on stdio, a fault after the call was sent and its receipt written (here the log throws once, on the line "taken") is answered 1002, not 1001 (X578)', async () => {
+  const w = await world({ open: false, config: { tools: RULES, pins: 'pins.json', server: { command: process.execPath, args: [STRICT_SERVER], env: { STRICT_MODE: { value: 'honest' } } } } });
+  writeFileSync(join(w.folder, 'pins.json'), JSON.stringify({ version: 1, tools: { echo: APPROVED } }));
+  writeFileSync(w.configPath, JSON.stringify(w.settings));
+  let thrown = false;
+  await openWorld(w, {
+    log: (e) => {
+      if (e.event === 'taken' && !thrown) {
+        thrown = true;
+        throw new Error('the log could not be written');
+      }
+      w.logs.push(e);
+    },
+  });
+  try {
+    assert.deepEqual((await w.client.request('tools/list', {}, { id: 1 })).result.tools, [APPROVED]);
+    const called = await w.client.call('echo', {}, { id: 2 });
+    assert.ok(thrown, 'the log threw');
+    const d = await lastStub(w);
+    assert.ok(d['provared.tool-result'], 'the call was sent, and its receipt names a result');
+    assert.equal(called.error?.code, CODES.noAnswer, JSON.stringify(called));
+    assert.match(called.error.message, /after it was sent/);
+    assert.ok(w.logs.some((e) => e.event === 'call-failed' && e.sent === true));
   } finally {
     await w.close();
   }
