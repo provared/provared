@@ -6450,7 +6450,8 @@ in two ways by this Node.js and a member name written with an escape on
 a Node.js whose reader fails the test, and says the log names the
 reason. Why: it listed four reasons, none of them the one the
 comparison of X567 gives. The text is a receipt's `provared.error`, so
-its fingerprint changes; X566 is not yet released.
+its fingerprint changes; X566 was not yet in a release (it is in
+0.7.0, with this text).
 
 Choice made after the fourth re-check (5 December 2026):
 
