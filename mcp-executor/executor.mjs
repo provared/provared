@@ -32,7 +32,7 @@ import { basename, delimiter, dirname, isAbsolute, resolve } from 'node:path';
 import { argumentsFingerprint, checkBook, countersign, denialCodes, entryLine, fingerprint, fromBase64url, identifierFingerprint, openRecorder, randomId, thumbprint } from 'provared';
 import { countersignatureFingerprint, loadCopyKey, openCopy, readCopy, stubIsSending, unfinished } from './copy.mjs';
 import { aboutSlip, bookFile, loadKeyFile, readIfThere, slipFrom, untilFree } from './files.mjs';
-import { CODES, MAX_LINE_BYTES, errorAnswer, foldName, idKey, isId, misspelt, notificationLine, oneLine, readLines, readMessage, repeatedName, responseLine, responseText, spliceId, topLevelId, unsafeInteger } from './jsonrpc.mjs';
+import { CODES, MAX_LINE_BYTES, foldName, idKey, isId, misspelt, notificationLine, oneLine, readLines, readMessage, readServerMessage, repeatedName, responseLine, responseText, spliceId, topLevelId, unsafeInteger, writtenAgain } from './jsonrpc.mjs';
 import { LOCK_WAIT_MS, lockFiles } from './lock.mjs';
 import { TOOL_CHANGED_ACTION, TOOL_PIN_DOCUMENT, describePins, exactly, loadPins, pinWarnings, pinnedTools, refusedAsChanged } from './pins.mjs';
 import { RULES_DOCUMENT, RULE_DOCUMENT, RULES_ENTRY_PREFIX, TOOL_NAME, lookUp, readPointer, readRules, rulesFingerprint, statesContentRules, testCall } from './rules.mjs';
@@ -57,8 +57,12 @@ export const SERVER_ENDED = 'The tool server ended before it answered this call,
 /** The same, where the executor stopped without warning and the receipt was written at the next start, from the copy. */
 export const OUTCOME_UNKNOWN = `${EXECUTOR_STOPPED} The receipt was written when the executor next started, from its own copy of what it had sent.`;
 export const RESULT_NOT_FINGERPRINTED = 'The tool server answered, and its result could not be written in the one form of RFC 8785 (text that is not well-formed Unicode, a number JSON cannot write, or a whole number beyond 9,007,199,254,740,991), so the receipt names no result.';
-/** The error text a receipt names where the server's answer could not be read as a message; the answer went to the client as it was. */
+/** The error text receipts named up to version 0.6.0 where the server's answer could not be read as a message, and the answer went to the client as it was. No receipt names it now (X566): such an answer is no longer handed on. Kept so that those receipts can be read. */
 export const UNREADABLE_ANSWER = 'The tool server answered with a line the executor could not read as a message (not JSON, a member name given twice, or not a response), so the receipt names no result. The line was handed to the agent as it was.';
+/** The error text a receipt names where the server's answer could not be read as a message; the agent is given the executor's own error with this text, and nothing of the answer (X566). */
+export const UNREADABLE_NOT_HANDED = 'The tool server answered with a message the executor could not read strictly (not JSON, a member name given twice, a member it does not know, or not a response), so the receipt names no result, and nothing of the answer was handed to the agent. Its outcome is not known.';
+/** What the agent is told where the server answered a request (not a tool call) with a message that is not its response read strictly: another id, or a message that could not be read (X561, X566). */
+export const NOT_ITS_ANSWER = 'The tool server answered this request with a message that is not its response (another id, or a message that could not be read), so it was not handed on.';
 /** What the agent is told where the server's answer to tools/list is to be filtered and could not be read. */
 export const LIST_NOT_READ = 'The tool server\'s list of tools could not be read by the executor, which is to leave out of it the tools that have no rule, or (with pinned tools) whose definition was not approved. So the list was not handed on.';
 /** The document a receipt written at a restart names, and the text its fingerprint is of. */
@@ -1727,9 +1731,11 @@ export function filteredList(text, m, clientId, settings, pins = null, agent = n
  *   track(call), untrack(call)   hold a call while it is in flight
  * The transport settles the outcome with call.settle(outcome), once:
  * {kind: 'answer', text, result, unsafe}, {kind: 'server-error', text,
- * errorText}, {kind: 'unreadable', text, errorText} or {kind: 'error',
- * text, code}. "text" is the server's message as it wrote it, which goes to
- * the client under the client's id.
+ * errorText}, {kind: 'unreadable'} or {kind: 'error', text, code}. "text"
+ * is the server's message as readServerMessage read it, which goes to the
+ * client written afresh under the client's id (writtenAgain); of an
+ * unreadable answer nothing goes, and the client is given the executor's
+ * own error (X566).
  */
 export function callCore({ settings, content, pins = null, executorKeys, now }) {
   // The rules file in force, named in every receipt and denial by its fingerprint.
@@ -1883,7 +1889,7 @@ export function callCore({ settings, content, pins = null, executorKeys, now }) 
               detailsAfter: async (o) => {
                 if (o.kind === 'error') afterDocuments = [{ name: 'provared.error', sha256: await identifierFingerprint(o.text) }];
                 else if (o.kind === 'server-error') afterDocuments = [{ name: 'provared.error', sha256: await identifierFingerprint(o.errorText) }];
-                else if (o.kind === 'unreadable') afterDocuments = [{ name: 'provared.error', sha256: await identifierFingerprint(UNREADABLE_ANSWER) }];
+                else if (o.kind === 'unreadable') afterDocuments = [{ name: 'provared.error', sha256: await identifierFingerprint(UNREADABLE_NOT_HANDED) }];
                 else if (o.unsafe) {
                   log({ event: 'result-not-fingerprinted', call: callId, error: 'The result holds a whole number beyond 9,007,199,254,740,991.' });
                   afterDocuments = [{ name: 'provared.error', sha256: await identifierFingerprint(RESULT_NOT_FINGERPRINTED) }];
@@ -1939,7 +1945,7 @@ export function callCore({ settings, content, pins = null, executorKeys, now }) 
         }
         if (sent) {
           agent.stop(`a call was sent and its receipt could not be written (${e.message}).`, 'receipt-not-written');
-          if (outcome && outcome.kind !== 'error') link.answer(spliceId(outcome.text, id) ?? outcome.text);
+          if (outcome && (outcome.kind === 'answer' || outcome.kind === 'server-error')) link.answer(writtenAgain(outcome.text, id));
           else answerError(CODES.notRecorded, 'The executor could not write the receipt of this call.');
           return;
         }
@@ -1972,7 +1978,10 @@ export function callCore({ settings, content, pins = null, executorKeys, now }) 
       if (done.detailsAfter?.problem) log({ event: 'details-not-added', call: callId, problem: done.detailsAfter.problem.code });
       log({ event: 'taken', call: callId, tool: name, action: rule.action, outcome: outcome.kind, stub: done.stub.fingerprint, countersigned: done.stub.countersignature.accepted, saved: !agent.stopped() });
       if (outcome.kind === 'error') answerError(outcome.code ?? CODES.noAnswer, outcome.text, { 'red.prova/stub': done.stub.fingerprint });
-      else link.answer(spliceId(outcome.text, id) ?? outcome.text);
+      // An answer that could not be read strictly is not handed on: the agent is told so, under its id (X566).
+      else if (outcome.kind === 'unreadable') answerError(CODES.noAnswer, UNREADABLE_NOT_HANDED, { 'red.prova/stub': done.stub.fingerprint });
+      // The server's answer, written afresh by the executor from what it read, under the agent's id (X566).
+      else link.answer(writtenAgain(outcome.text, id));
     } finally {
       if (call.timer) clearTimeout(call.timer);
       calls.delete(key);
@@ -2049,10 +2058,12 @@ export async function openExecutor(config, more = {}) {
 
     let serverGone = false;
     let outputOpen = true;
+    // Each message goes to the client as one line too (oneLine), whatever made it: every one is the executor's own text, its own messages or the server's written afresh (X566).
     const toClient = (buffer) => {
       if (!outputOpen) return;
       try {
-        output.write(buffer);
+        const text = buffer.toString('utf8');
+        output.write(`${oneLine(text.endsWith('\n') ? text.slice(0, -1) : text)}\n`);
       } catch {
         outputOpen = false;
       }
@@ -2110,11 +2121,8 @@ export async function openExecutor(config, more = {}) {
 
     const answerError = (id, code, message, data) => toClient(responseLine(id, { error: { code, message, ...(data === undefined ? {} : { data }) } }));
 
-    /** The server's raw line for the client, with the client's id spliced in place of the executor's and nothing else changed. */
-    const forClient = (text, id) => {
-      const spliced = spliceId(text, id);
-      return Buffer.from(`${spliced ?? text}\n`);
-    };
+    /** A response the server sent under the executor's id and the executor read strictly ("text", as readServerMessage gave it), written afresh under the client's id (X566). */
+    const forClient = (text, id) => Buffer.from(`${writtenAgain(text, id)}\n`);
 
     // The link the shared call handling uses: one line per message each way.
     const newServerId = serverIds();
@@ -2215,14 +2223,13 @@ export async function openExecutor(config, more = {}) {
     };
     readLines(child.stdout, {
       onLine: (line) => {
-        const read = readMessage(line, { strictNumbers: false });
+        const read = readServerMessage(line);
         if (read.refused) {
-          // Not a message the executor can read strictly. Where its top-level id can
-          // still be found and names a request in flight, the raw bytes go to the
-          // client under the client's id; a tool call then gets a receipt that says
-          // the answer could not be read. Otherwise the line is dropped, with this
-          // one log line marked "dropped", unless it is an error answer and nothing
-          // more (X561).
+          // Not a message the executor can read strictly: nothing of it goes to the
+          // client (X566), and this one log line says so ("dropped"). Where its
+          // top-level id can still be found and names a request in flight, that
+          // request is answered with the executor's own error under the client's
+          // id; a tool call gets a receipt that says the answer could not be read.
           let text = null;
           try {
             text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(line);
@@ -2231,17 +2238,17 @@ export async function openExecutor(config, more = {}) {
           }
           const found = text === null ? null : topLevelId(text);
           const entry = found ? entryFor(found.value) : undefined;
-          const settles = entry?.kind === 'call' && entry.call.state === 'sent' && entry.call.settle;
-          const handed = settles || (entry && entry.kind !== 'call') || (text !== null && errorAnswer(text));
-          log({ event: 'server-line-not-read', code: read.refused.code, ...(entry ? { matched: entry.kind } : {}), ...(handed ? {} : { dropped: true }) });
-          if (settles) return entry.call.settle({ kind: 'unreadable', text, errorText: UNREADABLE_ANSWER });
+          log({ event: 'server-line-not-read', code: read.refused.code, ...(entry ? { matched: entry.kind } : {}), dropped: true });
+          if (entry?.kind === 'call') {
+            if (entry.call.state === 'sent' && entry.call.settle) entry.call.settle({ kind: 'unreadable' });
+            return;
+          }
           // A list of tools that is to be filtered and cannot be read is not handed on: it would show the agent the tools the executor is to hide.
           if (entry?.kind === 'list') return listNotRead(found.value, entry);
-          if (entry && entry.kind !== 'call') {
+          if (entry) {
             forget(found.value);
-            return toClient(forClient(text, entry.id));
+            return answerError(entry.id, CODES.internal, NOT_ITS_ANSWER);
           }
-          if (handed) return toClient(Buffer.concat([line, Buffer.from('\n')]));
           return;
         }
         const m = read.message;
@@ -2269,19 +2276,18 @@ export async function openExecutor(config, more = {}) {
               if (filtered.hidden) log({ event: 'tools-hidden', hidden: filtered.hidden });
               return toClient(Buffer.from(`${filtered.text}\n`));
             }
-            // A result that is not a list of tools as the executor reads one (no "tools", or not a list). The server's own error goes on as it is.
+            // A result that is not a list of tools as the executor reads one (no "tools", or not a list). The server's own error goes on, written afresh.
             if (Object.hasOwn(m, 'result')) return listNotRead(m.id, entry);
           }
           if (entry) {
             forget(m.id);
             return toClient(forClient(read.text, entry.id));
           }
-          // A response under an id the executor did not give, or no longer holds, answers nothing the agent asked through the executor: a server could otherwise answer under an id it guesses the agent's client uses, past the filter of the list (X561). An error answer and nothing more still goes on.
-          if (errorAnswer(read.text)) return toClient(Buffer.concat([line, Buffer.from('\n')]));
+          // A response under an id the executor did not give, or no longer holds, answers nothing the agent asked through the executor: a server could otherwise answer under an id it guesses the agent's client uses, past the filter of the list. An error too: it could stand in for the answer to a call (X561, X566).
           return log({ event: 'server-answer-dropped', reason: 'not-in-flight' });
         }
-        // A request or a notification of the server's own.
-        toClient(Buffer.concat([line, Buffer.from('\n')]));
+        // A request or a notification of the server's own, written afresh (X566).
+        toClient(Buffer.from(`${writtenAgain(read.text)}\n`));
       },
       onTooLong: (length) => log({ event: 'server-line-dropped', code: 'too-long', length }),
       onEnd: () => {},

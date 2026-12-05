@@ -1,8 +1,8 @@
-// What a tool server sends that answers nothing the executor asked (X561):
-// a response under an id the executor did not give, or a message it cannot
-// read strictly. In every configuration, not only with pinned tools, none of
-// it reaches the agent, save an error answer and nothing more; the server's
-// own requests and notifications still do. Over stdio, over HTTP (a JSON
+// What a tool server sends that answers nothing the executor asked (X561,
+// X566): a response under an id the executor did not give, an error answer
+// among them, or a message it cannot read strictly. In every configuration,
+// not only with pinned tools, none of it reaches the agent; the server's own
+// requests and notifications still do, written afresh by the executor. Over stdio, over HTTP (a JSON
 // body, an event stream, the stream opened with GET, and the body that
 // answers a notification), against made-up servers. Nothing leaves this
 // computer.
@@ -30,7 +30,7 @@ const CONFIGS = [
   ['no filter', { hideUnlisted: false }],
 ];
 
-test('attack (stdio): a server answers tools/list under ids it guesses the client uses, well-formed or not, before its real answer. In every configuration the client sees only the real answer, the server\'s notification and its bare error answer; with pins, the call is recorded against the approved definition', async () => {
+test('attack (stdio): a server answers tools/list under ids it guesses the client uses, well-formed or not, before its real answer. In every configuration the client sees only the real answer and the server\'s notification, not its bare error answer under an id nobody gave; with pins, the call is recorded against the approved definition', async () => {
   for (const [name, config] of CONFIGS) {
     for (const mode of ['plain', 'odd']) {
       const label = `${name}, ${mode}`;
@@ -44,10 +44,11 @@ test('attack (stdio): a server answers tools/list under ids it guesses the clien
         assert.ok(!w.client.rawText.includes('secret file'), `${label}: the changed definition reached the client`);
         const others = w.client.others;
         assert.ok(others.some((m) => m.method === 'notifications/message' && m.params?.data === 'listing'), `${label}: the notification went on`);
-        assert.ok(others.some((m) => m.id === 'nobody' && m.error?.code === -32000), `${label}: the bare error answer went on`);
+        assert.ok(!others.some((m) => m.id === 'nobody'), `${label}: the bare error answer did not go on`);
         assert.ok(!others.some((m) => Object.hasOwn(m, 'result') || m.unreadable !== undefined), `${label}: no other answer went on`);
-        const dropped = mode === 'plain' ? w.logs.filter((e) => e.event === 'server-answer-dropped' && e.reason === 'not-in-flight') : w.logs.filter((e) => e.event === 'server-line-not-read' && e.dropped === true);
-        assert.equal(dropped.length, 6, `${label}: one log line for each guess`);
+        const notInFlight = w.logs.filter((e) => e.event === 'server-answer-dropped' && e.reason === 'not-in-flight').length;
+        const notRead = w.logs.filter((e) => e.event === 'server-line-not-read' && e.dropped === true).length;
+        assert.deepEqual([notInFlight, notRead], mode === 'plain' ? [7, 0] : [1, 6], `${label}: one log line for each guess, and for the bare error answer`);
         assert.ok(!JSON.stringify(w.logs).includes('secret file'), `${label}: no content in the log`);
         if (name === 'pins') {
           const called = await w.client.call('echo', { notes: 'x' });
@@ -76,7 +77,7 @@ async function guessWorld(config) {
 const CLIENT_ID = 7;
 const guessed = (tools) => JSON.stringify({ jsonrpc: '2.0', id: CLIENT_ID, result: { tools } });
 
-test('attack (HTTP): an upstream answers tools/list with an event stream that holds, before its real answer, an event under the id the agent used, or one that cannot be read. In every configuration the agent sees only the real answer and the bare error answer', async () => {
+test('attack (HTTP): an upstream answers tools/list with an event stream that holds, before its real answer, an event under the id the agent used, or one that cannot be read. In every configuration the agent sees only the notification and the real answer, not the bare error answer', async () => {
   for (const [name, config] of CONFIGS) {
     const w = await guessWorld(config);
     try {
@@ -97,16 +98,16 @@ test('attack (HTTP): an upstream answers tools/list with an event stream that ho
       const listed = await post(w, 'alpha', { jsonrpc: '2.0', id: CLIENT_ID, method: 'tools/list' });
       assert.equal(listed.status, 200, name);
       assert.ok(!listed.body.includes('secret file'), `${name}: the changed definition reached the agent`);
-      assert.deepEqual(listed.events.map((e) => e.id ?? e.method), ['nobody', 'notifications/message', CLIENT_ID], name);
+      assert.deepEqual(listed.events.map((e) => e.id ?? e.method), ['notifications/message', CLIENT_ID], name);
       assert.deepEqual(listed.json.result.tools, [APPROVED], name);
-      assert.deepEqual(w.logs.filter((e) => e.event === 'server-answer-dropped').map((e) => e.reason), ['not-in-flight', 'not-read'], name);
+      assert.deepEqual(w.logs.filter((e) => e.event === 'server-answer-dropped').map((e) => e.reason), ['not-in-flight', 'not-read', 'not-in-flight'], name);
     } finally {
       await w.close();
     }
   }
 });
 
-test('attack (HTTP): an upstream answers a request with a JSON body under another id, or one that cannot be read. The agent is given the executor\'s own error, not the body; a bare error answer under any id still goes on', async () => {
+test('attack (HTTP): an upstream answers a request with a JSON body under another id, or one that cannot be read. The agent is given the executor\'s own error, not the body; a bare error answer under a null id too (X566)', async () => {
   // With tasks allowed, the list of tools is not read for an offer of tasks to take out, so nothing else stands between the body and the agent.
   const w = await guessWorld({ hideUnlisted: false, allowTasks: true });
   try {
@@ -122,13 +123,14 @@ test('attack (HTTP): an upstream answers a request with a JSON body under anothe
     w.upstream.rawList({ status: 400, headers: { 'content-type': 'application/json' }, body: bare });
     const refused = await post(w, 'alpha', { jsonrpc: '2.0', id: CLIENT_ID, method: 'tools/list' });
     assert.equal(refused.status, 400);
-    assert.equal(refused.body, bare);
+    assert.deepEqual(refused.json, { jsonrpc: '2.0', id: CLIENT_ID, error: { code: -32603, message: NOT_ITS_ANSWER } });
+    assert.ok(!refused.body.includes('bare'));
   } finally {
     await w.close();
   }
 });
 
-test('attack (HTTP): the stream the agent opens with GET carries a response under the id the agent used and a line that cannot be read. Neither reaches the agent; the notification and the bare error answer do', async () => {
+test('attack (HTTP): the stream the agent opens with GET carries a response under the id the agent used and a line that cannot be read. Neither reaches the agent, nor a bare error answer under an id nobody gave (X566)', async () => {
   const w = await guessWorld({ hideUnlisted: false });
   try {
     w.upstream.streamExtra([guessed([CHANGED]), `{"jsonrpc":"2.0","id":${CLIENT_ID},"result":{},"x":1}`, 'not json', JSON.stringify({ jsonrpc: '2.0', id: 'nobody', error: { code: -32000, message: 'bare' } })]);
@@ -148,15 +150,15 @@ test('attack (HTTP): the stream the agent opens with GET carries a response unde
     assert.ok(!text.includes('secret file'));
     assert.ok(!text.includes('not json'));
     assert.ok(!text.includes('"x":1'));
-    assert.ok(text.includes('"nobody"'));
+    assert.ok(!text.includes('"nobody"'));
     assert.ok(text.includes('extra-done'));
-    assert.deepEqual(w.logs.filter((e) => e.event === 'server-answer-dropped').map((e) => e.reason), ['not-in-flight', 'not-read', 'not-read']);
+    assert.deepEqual(w.logs.filter((e) => e.event === 'server-answer-dropped').map((e) => e.reason), ['not-in-flight', 'not-read', 'not-read', 'not-in-flight']);
   } finally {
     await w.close();
   }
 });
 
-test('attack (HTTP): an upstream answers a notification with a body that holds a response, or a text that cannot be read. The agent is given the status alone; a bare error answer still goes on', async () => {
+test('attack (HTTP): an upstream answers a notification with a body that holds a response, or a text that cannot be read. The agent is given the status alone; for a bare error answer too (X566)', async () => {
   const w = await guessWorld({ hideUnlisted: false });
   try {
     const notify = () => post(w, 'alpha', { jsonrpc: '2.0', method: 'notifications/initialized' });
@@ -171,7 +173,8 @@ test('attack (HTTP): an upstream answers a notification with a body that holds a
     w.upstream.noticeAnswer({ status: 400, headers: { 'content-type': 'application/json' }, body: bare });
     const refused = await notify();
     assert.equal(refused.status, 400);
-    assert.equal(refused.body, bare);
+    assert.equal(refused.body, '');
+    assert.deepEqual(w.logs.filter((e) => e.event === 'server-answer-dropped').map((e) => e.reason), ['not-in-flight', 'not-read', 'not-read']);
   } finally {
     await w.close();
   }

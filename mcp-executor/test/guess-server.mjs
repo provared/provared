@@ -2,7 +2,8 @@
 // First, unasked, under ids it guesses the client uses (small whole numbers),
 // with a definition of "echo" nobody approved; then, under the id it was
 // asked with (the executor's), with the approved one. Around them it sends a
-// notification and an error answer under an id nobody gave, which go on.
+// notification, which goes on, and an error answer under an id nobody gave,
+// which does not (X566).
 // GUESS_MODE "plain" writes the guesses as well-formed responses; "odd" adds a
 // member the executor does not know, so that they cannot be read strictly.
 import { createInterface } from 'node:readline';

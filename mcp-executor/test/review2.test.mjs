@@ -3,8 +3,8 @@
 // truthful receipt (R1); every request goes to the server under an id of
 // the executor's own, so nothing the client sends can collide with a call
 // in flight (R2); requests the server never answers are forgotten past a
-// cap (R3); an answer the executor cannot read still reaches the client
-// under the client's id; and a receipt written at a restart says so in
+// cap (R3); an answer the executor cannot read is answered for with the
+// executor's own error under the client's id (X566); and a receipt written at a restart says so in
 // the book (X37).
 
 import './local-library.mjs'; // first: "provared" is this repository's own library
@@ -15,8 +15,8 @@ import { test } from 'node:test';
 
 const { checkBook, identifierFingerprint } = await import('provared');
 const { world, openWorld, until } = await import('./world.mjs');
-const { RESULT_DOCUMENT, RESULT_NOT_FINGERPRINTED, UNREADABLE_ANSWER, WRITTEN_LATE, WRITTEN_LATE_DOCUMENT, OUTCOME_UNKNOWN, MAX_MAPPED } = await import('../executor.mjs');
-const { spliceId, topLevelId } = await import('../jsonrpc.mjs');
+const { RESULT_DOCUMENT, RESULT_NOT_FINGERPRINTED, UNREADABLE_NOT_HANDED, WRITTEN_LATE, WRITTEN_LATE_DOCUMENT, OUTCOME_UNKNOWN, MAX_MAPPED } = await import('../executor.mjs');
+const { CODES, spliceId, topLevelId } = await import('../jsonrpc.mjs');
 const { readCopy, loadCopyKey, openCopy } = await import('../copy.mjs');
 
 async function bookOf(w) {
@@ -68,16 +68,16 @@ test('R1: a tools/list answer holding such a number is filtered with every numbe
   }
 });
 
-test('R1: an answer the executor cannot read as a message, whose id it can still find, reaches the client under the client\'s id, and the receipt says the answer could not be read', async () => {
+test('R1: an answer the executor cannot read as a message, whose id it can still find, is not handed on (X566): the client gets the executor\'s own error under its id, and the receipt says the answer could not be read', async () => {
   const w = await world({ config: { tools: { garbage: { action: 'tool.run' } } } });
   try {
     const m = await w.client.request('tools/call', { name: 'garbage' }, { id: 'g1' });
     assert.equal(m.id, 'g1');
-    const raw = rawLines(w).find((l) => l.includes('"id":"g1"'));
-    assert.ok(raw.includes('"a":1,"a":2'), 'the bytes are as the server wrote them');
+    assert.deepEqual([m.result, m.error?.code, m.error?.message], [undefined, CODES.noAnswer, UNREADABLE_NOT_HANDED]);
+    assert.ok(!rawLines(w).some((l) => l.includes('"a":1,"a":2')), 'nothing of the line reached the client');
     const [stub] = stubsOf(await bookOf(w));
-    assert.equal(docs(stub)['provared.error'], await identifierFingerprint(UNREADABLE_ANSWER));
-    assert.ok(w.logs.some((e) => e.event === 'server-line-not-read' && e.matched === 'call'));
+    assert.equal(docs(stub)['provared.error'], await identifierFingerprint(UNREADABLE_NOT_HANDED));
+    assert.ok(w.logs.some((e) => e.event === 'server-line-not-read' && e.matched === 'call' && e.dropped === true));
   } finally {
     await w.close();
   }

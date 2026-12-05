@@ -19,7 +19,7 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 const { checkBook, identifierFingerprint } = await import('provared');
-const { KILL_WAIT, SERVER_ENDED, UNREADABLE_ANSWER } = await import('../executor.mjs');
+const { KILL_WAIT, SERVER_ENDED, UNREADABLE_NOT_HANDED } = await import('../executor.mjs');
 const { BACKLOG_LIMIT, LOCAL_VERSIONS } = await import('../http.mjs');
 const { CLOSE_MARGIN, FLOOD_PER_SECOND, FLOOD_SECONDS, STDERR_BACKLOG, STDERR_LINE, STDERR_PER_SECOND, openLocalSessions } = await import('../local.mjs');
 const { CODES } = await import('../jsonrpc.mjs');
@@ -428,8 +428,9 @@ test('an answer to a call that cannot be read settles the call at once, with its
     const answer = await callIn(w, 'alpha', session, 'garbage', {});
     assert.equal(answer.status, 200, answer.body);
     assert.ok(Date.now() - started < 5000, 'not at the timeout');
+    assert.equal(answer.json?.error?.message, UNREADABLE_NOT_HANDED, 'the executor\'s own error, not the line (X566)');
     const [stub] = stubsOf(await bookOf(w, 'alpha'));
-    assert.equal(docs(stub)['provared.error'], await identifierFingerprint(UNREADABLE_ANSWER));
+    assert.equal(docs(stub)['provared.error'], await identifierFingerprint(UNREADABLE_NOT_HANDED));
   } finally {
     await w.close();
   }

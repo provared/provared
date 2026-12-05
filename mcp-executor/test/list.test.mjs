@@ -13,7 +13,7 @@ import { test } from 'node:test';
 import { gzipSync } from 'node:zlib';
 
 const { checkBook, identifierFingerprint } = await import('provared');
-const { LIST_NOT_READ, UNREADABLE_ANSWER } = await import('../executor.mjs');
+const { LIST_NOT_READ, NOT_ITS_ANSWER, UNREADABLE_NOT_HANDED } = await import('../executor.mjs');
 const { CODES } = await import('../jsonrpc.mjs');
 const { httpWorld, openHttpWorld, post, call, request } = await import('./http-world.mjs');
 const { FAKE_SERVER, until, world } = await import('./world.mjs');
@@ -44,7 +44,7 @@ for (const [how, env] of [['nested 200,000 levels deep', { FAKE_DEEP_LIST: { val
       for (const [id, tool] of [[3, 'deep'], [4, 'deeperror']]) assert.equal((await post(w, 'alpha', { jsonrpc: '2.0', id, method: 'tools/call', params: { name: tool, arguments: { depth: DEPTH } } }, { headers })).status, 200, tool);
       assert.equal((await post(w, 'alpha', { jsonrpc: '2.0', id: 5, method: 'tools/call', params: { name: 'echo', arguments: {} } }, { headers })).status, 200, 'the executor goes on');
       const stubs = (await checkBook(w.executor.agent('alpha').writer.book(), { issuerKeys: w.settings.agents.alpha.issuerKeys })).entries.filter((e) => e.kind === 'stub');
-      const unreadable = await identifierFingerprint(UNREADABLE_ANSWER);
+      const unreadable = await identifierFingerprint(UNREADABLE_NOT_HANDED);
       assert.deepEqual(stubs.map((s) => s.content.details.find((d) => d.name === 'provared.error')?.sha256 === unreadable), [true, true, false]);
     } finally {
       await w.close();
@@ -70,7 +70,7 @@ for (const [how, env] of [['nested 200,000 levels deep', { FAKE_DEEP_LIST: { val
   });
 }
 
-test('stdio: the server\'s own error to tools/list goes on as it is; and where the settings do not filter the list, an answer the executor cannot read is handed on as before', async () => {
+test('stdio: the server\'s own error to tools/list goes on, written afresh; and where the settings do not filter the list, an answer the executor cannot read is not handed on either (X566)', async () => {
   const refusing = await world({ env: { FAKE_ODD_LIST: { value: 'error' } } });
   try {
     assert.equal((await refusing.client.request('tools/list', {})).error?.code, -32601);
@@ -81,7 +81,8 @@ test('stdio: the server\'s own error to tools/list goes on as it is; and where t
   const unfiltered = await world({ config: { hideUnlisted: false }, env: { FAKE_ODD_LIST: { value: 'twice' } } });
   try {
     const list = await unfiltered.client.request('tools/list', {});
-    assert.deepEqual(list.result?.tools.map((t) => t.name), ['echo', 'hidden']);
+    assert.deepEqual([list.result, list.error?.code, list.error?.message], [undefined, CODES.internal, NOT_ITS_ANSWER]);
+    assert.ok(!unfiltered.client.rawText.includes('hidden'));
   } finally {
     await unfiltered.close();
   }
@@ -160,7 +161,7 @@ test('HTTP: a list of tools in an event the executor cannot match to the request
 const JSON_HEADERS = { 'content-type': 'application/json' };
 const refusal = (id, error) => `{"jsonrpc":"2.0","id":${JSON.stringify(id)},"error":${JSON.stringify(error)}}`;
 
-test('HTTP: the upstream\'s own refusal of tools/list under a null id, or under another, is handed on as it is, with its status', async () => {
+test('HTTP: the upstream\'s own refusal of tools/list under a null id, or under another, is not handed on: the agent gets the executor\'s own error under its id, with the upstream\'s status (X566)', async () => {
   const w = await httpWorld();
   try {
     for (const [status, body] of [
@@ -171,11 +172,11 @@ test('HTTP: the upstream\'s own refusal of tools/list under a null id, or under 
       w.upstream.rawList({ status, headers: JSON_HEADERS, body });
       const got = await request(w, 'alpha', 'tools/list', {}, { id: `mine-${status}` });
       assert.equal(got.status, status);
-      assert.equal(got.body, body, 'the upstream\'s own words, unchanged');
-      assert.equal(got.type, 'application/json');
-      assert.equal(got.headers.get('content-length'), String(Buffer.byteLength(body)));
+      assert.deepEqual(got.json, { jsonrpc: '2.0', id: `mine-${status}`, error: { code: CODES.internal, message: LIST_NOT_READ } });
+      assert.equal(got.type, 'application/json; charset=utf-8');
+      assert.equal(got.headers.get('content-length'), String(Buffer.byteLength(got.body)));
     }
-    assert.equal(w.logs.filter((e) => e.event === 'tools-list-not-read').length, 0);
+    assert.deepEqual(w.logs.filter((e) => e.event === 'server-answer-dropped').map((e) => e.reason), ['not-read', 'not-read', 'not-in-flight'], 'a null id is no id the executor reads');
   } finally {
     await w.close();
   }
@@ -236,10 +237,10 @@ test('HTTP: the executor\'s own error in place of the upstream\'s answer is sent
       assert.equal(got.headers.get('cache-control'), 'no-store', how);
       assert.deepEqual(got.json, { jsonrpc: '2.0', id: 'mine', error: { code: CODES.internal, message: LIST_NOT_READ } }, how);
     }
-    // What is handed on keeps the upstream's content type and its word on caching, as before.
+    // What is handed on is written by the executor (X566), so it is sent as its JSON; it keeps the upstream's word on caching, as before.
     w.upstream.rawList({ status: 200, headers: { 'content-type': 'application/json', 'cache-control': 'max-age=60' }, body: listUnder });
     const usual = await request(w, 'alpha', 'tools/list', {}, { id: 'mine' });
-    assert.equal(usual.type, 'application/json');
+    assert.equal(usual.type, 'application/json; charset=utf-8');
     assert.equal(usual.headers.get('cache-control'), 'max-age=60');
     assert.deepEqual(usual.json.result.tools.map((t) => t.name), ['echo']);
   } finally {

@@ -13,7 +13,7 @@ import { setFlagsFromString } from 'node:v8';
 import { runInNewContext } from 'node:vm';
 
 const { checkBook, identifierFingerprint } = await import('provared');
-const { RESULT_DOCUMENT, UNREADABLE_ANSWER } = await import('../executor.mjs');
+const { NOT_ITS_ANSWER, RESULT_DOCUMENT, UNREADABLE_NOT_HANDED } = await import('../executor.mjs');
 const { httpWorld, post, rawRequest, auth, call, request } = await import('./http-world.mjs');
 const { BODY_LIMIT, WAITING_BYTES, readHttpSettings } = await import('../http.mjs');
 const { MAX_ELEMENTS, CODES, readMessage } = await import('../jsonrpc.mjs');
@@ -230,31 +230,32 @@ test('limits: what the executor holds of the upstream\'s answers for an agent co
   }
 });
 
-test('limits: an answer of the upstream\'s of more than MAX_ELEMENTS elements is not read: a call\'s is handed on as it is, its receipt saying it could not be read; one within it is read and fingerprinted', async () => {
+test('limits: an answer of the upstream\'s of more than MAX_ELEMENTS elements is not read and not handed on: a call\'s receipt says it could not be read; one within it is read and fingerprinted', async () => {
   const w = await httpWorld({ config: { timeout: 10000 } });
   try {
-    const unreadable = await identifierFingerprint(UNREADABLE_ANSWER);
+    const unreadable = await identifierFingerprint(UNREADABLE_NOT_HANDED);
     const lastStub = async () => (await checkBook(w.executor.agent('alpha').writer.book(), { issuerKeys: w.settings.agents.alpha.issuerKeys })).entries.filter((e) => e.kind === 'stub').at(-1);
     const details = (stub) => Object.fromEntries(stub.content.details.map((d) => [d.name, d.sha256]));
     // Within the limit: read, and its result fingerprinted.
     const small = await call(w, 'alpha', 'odd', { how: 'dense', count: 1000 }, { id: 'small' });
     assert.equal(small.json.result.structuredContent.rows.length, 1000);
     assert.ok(details(await lastStub())[RESULT_DOCUMENT]);
-    // Past it, as a JSON body and as an event: not read, handed on as it came, under the agent's id; the receipt says it could not be read.
+    // Past it, as a JSON body and as an event: not read, and not handed on (X566): the agent gets the executor's own error under its id; the receipt says the answer could not be read.
     for (const sse of [false, true]) {
       const id = `dense-${sse}`;
       const dense = await call(w, 'alpha', 'odd', { how: 'dense', count: 200000, sse }, { id });
       assert.equal(dense.status, 200);
       assert.match(dense.body, new RegExp(`"id":"${id}"`));
-      assert.match(dense.body, /"rows":\[\[0\],\[0\]/);
+      assert.ok(!dense.body.includes('"rows"'), `sse: ${sse}: nothing of the answer is handed on`);
+      assert.ok(dense.body.includes(JSON.stringify(UNREADABLE_NOT_HANDED)), `sse: ${sse}`);
       const d = details(await lastStub());
       assert.equal(d['provared.error'], unreadable, `sse: ${sse}`);
       assert.equal(d[RESULT_DOCUMENT], undefined);
     }
-    // Another request's answer past it is handed on as it came too.
+    // Another request's answer past it is not handed on either.
     const listed = await request(w, 'alpha', 'dense', { count: 200000 }, { id: 'r' });
     assert.equal(listed.status, 200);
-    assert.equal(listed.json.id, 'r');
+    assert.deepEqual(listed.json, { jsonrpc: '2.0', id: 'r', error: { code: CODES.internal, message: NOT_ITS_ANSWER } });
   } finally {
     await w.close();
   }

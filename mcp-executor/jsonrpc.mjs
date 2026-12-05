@@ -350,7 +350,36 @@ function answerableId(text) {
   return at.value;
 }
 
-function readStrictly(line, { strictNumbers = true, elements = MAX_ELEMENTS } = {}) {
+/**
+ * A message from the tool server, read as strictly as readMessage reads
+ * one, save that a whole number beyond 2^53 - 1 is taken (a result may hold
+ * one; X51) and that a request or a notification with "params": null is
+ * read as one with no params (X566). Every message of the server's that
+ * reaches the agent is read here first, and then written afresh
+ * (writtenAgain).
+ */
+export function readServerMessage(line) {
+  return readMessage(line, { strictNumbers: false, nullParams: true });
+}
+
+/**
+ * The executor's own text of a message it read strictly: written afresh
+ * from what was read, every number as the sender wrote it (JSON.rawJSON, as
+ * X51), with "id" put in place of the sender's where it is given, without a
+ * "params" of null, and one line (oneLine). "text" is the text readMessage
+ * or readServerMessage gave. So no byte the server wrote goes on as it was
+ * written: what is not JSON's one way of writing the value it read (white
+ * space, a carriage return between values, a second value after the first)
+ * is not in it (X566).
+ */
+export function writtenAgain(text, id) {
+  const value = JSON.parse(text, (k, v, context) => (typeof v === 'number' ? JSON.rawJSON(context.source) : v));
+  if (id !== undefined) value.id = id;
+  if (Object.hasOwn(value, 'method') && value.params === null) delete value.params;
+  return oneLine(JSON.stringify(value));
+}
+
+function readStrictly(line, { strictNumbers = true, elements = MAX_ELEMENTS, nullParams = false } = {}) {
   let text;
   try {
     text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(line);
@@ -391,6 +420,8 @@ function readStrictly(line, { strictNumbers = true, elements = MAX_ELEMENTS } = 
     if (typeof message.method !== 'string') return { refused: { code: CODES.invalidRequest, message: 'The method must be text.' }, id: knownId };
     if (hasResult || hasError) return { refused: { code: CODES.invalidRequest, message: 'A message with a method carries no result or error.' }, id: knownId };
     if (strictNumbers && misspelt({ [message.method]: true }, READ_METHODS) !== null) return { refused: { code: CODES.invalidRequest, message: `The method differs only in capitals, or in letters that some readers take as the same, from one the executor acts on (${READ_METHODS.join(', ')}), which two readers may read differently.` }, id: knownId };
+    // A server's "params": null is read as no params (X566); an agent's is refused.
+    if (nullParams && message.params === null) delete message.params;
     if (Object.hasOwn(message, 'params') && (message.params === null || typeof message.params !== 'object' || Array.isArray(message.params))) {
       return { refused: { code: CODES.invalidRequest, message: 'The params must be an object.' }, id: knownId };
     }
@@ -398,31 +429,6 @@ function readStrictly(line, { strictNumbers = true, elements = MAX_ELEMENTS } = 
   }
   if (id === undefined || hasResult === hasError) return { refused: { code: CODES.invalidRequest, message: 'A message is a request, a notification or a response.' }, id: knownId };
   return { kind: 'response', message, text };
-}
-
-/**
- * Whether a text is a JSON-RPC error answer and nothing more: one object
- * whose members are "jsonrpc" ("2.0"), "id" (text, a whole number or null)
- * and "error" (an object with a whole number "code" and a text "message"),
- * each once and written exactly so, nested no deeper than MAX_DEPTH and
- * with no member name given twice at any depth. Such a text has no
- * "result", under any spelling, for any reader. readMessage refuses the
- * null id, which a server uses to refuse a request it could not read.
- */
-export function errorAnswer(text) {
-  try {
-    if (typeof text !== 'string') return false;
-    const message = JSON.parse(text);
-    if (!message || typeof message !== 'object' || Array.isArray(message)) return false;
-    if (deeperThan(text, MAX_DEPTH) || repeatedName(text) !== null) return false;
-    const names = Object.keys(message);
-    if (names.length !== 3 || !['jsonrpc', 'id', 'error'].every((name) => Object.hasOwn(message, name))) return false;
-    if (message.jsonrpc !== '2.0' || !(message.id === null || isId(message.id))) return false;
-    const error = message.error;
-    return error !== null && typeof error === 'object' && !Array.isArray(error) && Number.isInteger(error.code) && typeof error.message === 'string';
-  } catch {
-    return false;
-  }
 }
 
 /**

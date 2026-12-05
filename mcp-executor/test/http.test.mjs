@@ -15,7 +15,7 @@ import { test } from 'node:test';
 
 const { checkBook, identifierFingerprint } = await import('provared');
 const { httpWorld, openHttpWorld, call, request, post, rawRequest, auth, beginSession, META, TOKEN } = await import('./http-world.mjs');
-const { CALL_DOCUMENT, RESULT_DOCUMENT, TOOL_DOCUMENT, CALL_META, EXECUTOR_STOPPED, UNLISTED_ACTION, UNREADABLE_ANSWER } = await import('../executor.mjs');
+const { CALL_DOCUMENT, RESULT_DOCUMENT, TOOL_DOCUMENT, CALL_META, EXECUTOR_STOPPED, UNLISTED_ACTION, UNREADABLE_NOT_HANDED } = await import('../executor.mjs');
 const { CREDENTIAL_REMOVED, MAX_OPEN, MAX_SESSIONS, readHttpSettings, sseReader, sseEvent, secretHash } = await import('../http.mjs');
 const { readCopy, loadCopyKey } = await import('../copy.mjs');
 const { compareCopyWithBook } = await import('../compare.mjs');
@@ -94,7 +94,7 @@ test('both eras pass through; sessions are kept; tools/list is filtered as JSON 
     assert.equal(stream.type.split(';')[0], 'text/event-stream');
     assert.deepEqual(stream.events.map((e) => e.method ?? 'response'), ['notifications/progress', 'notifications/message', 'response'], 'each event is forwarded as it arrives, then the response');
     assert.equal(stream.json.id, 's-1');
-    assert.ok(stream.rawEvents[1].includes(': a comment\nid: ev-2'), 'the event\'s other lines pass as they were');
+    assert.ok(stream.rawEvents[1].startsWith('id: ev-2\n') && !stream.rawEvents[1].includes(': a comment'), 'the event is the executor\'s own: its id line kept, the comment left out (X566)');
     assert.ok(stream.rawEvents[2].startsWith('id: ev-3\n'), 'the response keeps its event id');
     assert.ok(!stream.body.includes(TOKEN) && stream.body.includes(CREDENTIAL_REMOVED), 'the credential is taken out of every event');
     const fail = await call(w, 'alpha', 'fail', {});
@@ -406,14 +406,15 @@ test('attack: an upstream that answers with another id, answers twice, drops the
     assert.match(broken.json.error.message, /HTTP 500/);
     assert.ok(!broken.body.includes(TOKEN) && !broken.body.includes('broken'), 'the upstream\'s body, which echoed the credential, is not relayed');
     const unreadable = await call(w, 'alpha', 'odd', { how: 'not-json' }, { id: 'o-7' });
-    assert.ok(unreadable.body.includes('"id":"o-7"') && unreadable.body.includes('"a":1,"a":2'), 'handed to the agent as it was, under the agent\'s id');
+    assert.ok(unreadable.body.includes('"id":"o-7"') && !unreadable.body.includes('"a":1,"a":2'), 'not handed on (X566): the agent gets the executor\'s own error under its id');
+    assert.equal(unreadable.json.error.message, UNREADABLE_NOT_HANDED);
     const bigint = await call(w, 'alpha', 'odd', { how: 'bigint' }, { id: 'o-8' });
     assert.ok(bigint.body.includes('1234567890123456789'), 'digits exact');
     const stubs = stubsOf(await bookOf(w, 'alpha'));
     assert.equal(stubs.length, 8, 'every call that was sent has its receipt');
     for (const i of [0, 1, 3, 4, 5]) assert.ok(docs(stubs[i])['provared.error'], `call ${i} names provared.error`);
     assert.ok(docs(stubs[2])[RESULT_DOCUMENT], 'the first of two answers is the result');
-    assert.equal(docs(stubs[6])['provared.error'], await identifierFingerprint(UNREADABLE_ANSWER));
+    assert.equal(docs(stubs[6])['provared.error'], await identifierFingerprint(UNREADABLE_NOT_HANDED));
     assert.ok(docs(stubs[7])['provared.error'], 'a number beyond 2^53 - 1 cannot be fingerprinted');
   } finally {
     await w.close();

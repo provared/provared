@@ -13,8 +13,8 @@
 
 import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { KILL_WAIT, OUTPUT_WAIT, OWN_GROUP, SERVER_ENDED, UNREADABLE_ANSWER, groupLeft, isObject, signalProgram } from './executor.mjs';
-import { CODES, MAX_LINE_BYTES, idKey, oneLine, readLines, readMessage, topLevelId, unsafeInteger } from './jsonrpc.mjs';
+import { KILL_WAIT, OUTPUT_WAIT, OWN_GROUP, SERVER_ENDED, groupLeft, isObject, signalProgram } from './executor.mjs';
+import { CODES, MAX_LINE_BYTES, idKey, oneLine, readLines, readServerMessage, topLevelId, unsafeInteger, writtenAgain } from './jsonrpc.mjs';
 
 /** The most sessions, each with a program of its own, one agent may have at once, unless the settings say otherwise ("sessions.max"). */
 export const SESSIONS_MAX = 8;
@@ -197,9 +197,9 @@ export function openLocalSessions({ settings, env, credentialNames, log, serverS
   function fromProgram(session, line) {
     // An ended session with no call in flight: nothing the program writes has anywhere to go.
     if (session.ended && session.waiting.size === 0) return;
-    const read = readMessage(line, { strictNumbers: false });
+    const read = readServerMessage(line);
     if (read.refused) {
-      // Not a message the executor can read strictly. Where its top-level id names a request in flight, that request is answered with the line as it is, and a tool call gets a receipt that says the answer could not be read, as on stdio. Otherwise there is no request it could answer, and it goes no further.
+      // Not a message the executor can read strictly: nothing of it goes to the agent (X566). Where its top-level id names a request in flight, that request is answered with the executor's own error, and a tool call gets a receipt that says the answer could not be read, as on stdio. Otherwise there is no request it could answer, and it goes no further.
       let text = null;
       try {
         text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(line);
@@ -210,13 +210,13 @@ export function openLocalSessions({ settings, env, credentialNames, log, serverS
       const entry = found && typeof found.value === 'string' ? session.waiting.get(found.value) : undefined;
       if (entry?.kind === 'call') {
         log({ event: 'server-line-not-read', agent: session.agent, code: read.refused.code, matched: entry.kind });
-        if (entry.call.state === 'sent' && entry.call.settle) entry.call.settle({ kind: 'unreadable', text, errorText: UNREADABLE_ANSWER });
+        if (entry.call.state === 'sent' && entry.call.settle) entry.call.settle({ kind: 'unreadable' });
         return;
       }
       if (entry) {
         log({ event: 'server-line-not-read', agent: session.agent, code: read.refused.code, matched: entry.kind });
         session.waiting.delete(found.value);
-        entry.done({ text, message: null });
+        entry.done({ unreadable: true });
         return;
       }
       if (!counted(session)) dropped(session, 'server-line-not-read', { code: read.refused.code });
@@ -241,7 +241,7 @@ export function openLocalSessions({ settings, env, credentialNames, log, serverS
     }
     // A request or a notification of the program's own goes on the session's stream, where the agent has one open.
     if (counted(session)) return;
-    if (!session.toStream?.(read.text)) dropped(session, 'server-message-dropped', { method: String(m.method).slice(0, 80) });
+    if (!session.toStream?.(writtenAgain(read.text))) dropped(session, 'server-message-dropped', { method: String(m.method).slice(0, 80) });
   }
 
   /** Start a session's program. */

@@ -32,9 +32,9 @@ import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import http from 'node:http';
 import https from 'node:https';
 import { unfinished } from './copy.mjs';
-import { EXECUTOR_STOPPED, LIST_NOT_READ, NOT_FOR_KEYS, NO_RECORDER_WARNING, SHARED_KEYS, SHORT_NAME, UNLISTED_FORWARD_WARNING, callCore, describeContentRules, describeRecorder, describeSlip, describeTools, filteredList, isObject, isPlaceholder, missingFiles, openAgent, pathFrom, placeholderProblems, prepareAgent, prepareShared, programProblems, readAgentPaths, readCredentialFile, readIdentity, readFormerKeys, readKnobs, readProgramEnvironment, readRecorderSettings, readServerSettings, readShutdownWait, readToolRules, reportFromFiles, resolveProgram, sealTimer, serverIds } from './executor.mjs';
+import { EXECUTOR_STOPPED, LIST_NOT_READ, NOT_FOR_KEYS, NOT_ITS_ANSWER, NO_RECORDER_WARNING, SHARED_KEYS, SHORT_NAME, UNLISTED_FORWARD_WARNING, callCore, describeContentRules, describeRecorder, describeSlip, describeTools, filteredList, isObject, isPlaceholder, missingFiles, openAgent, pathFrom, placeholderProblems, prepareAgent, prepareShared, programProblems, readAgentPaths, readCredentialFile, readIdentity, readFormerKeys, readKnobs, readProgramEnvironment, readRecorderSettings, readServerSettings, readShutdownWait, readToolRules, reportFromFiles, resolveProgram, sealTimer, serverIds } from './executor.mjs';
 import { CHALLENGE, identify, plainAddress } from './identity.mjs';
-import { CODES, MAX_LINE_BYTES, errorAnswer, foldName, idKey, isId, misspelt, readMessage, responseText, spliceId, topLevelId, unsafeInteger } from './jsonrpc.mjs';
+import { CODES, MAX_LINE_BYTES, foldName, idKey, isId, misspelt, oneLine, readMessage, readServerMessage, responseText, spliceId, topLevelId, unsafeInteger, writtenAgain } from './jsonrpc.mjs';
 import { openLocalSessions, readSessionSettings } from './local.mjs';
 import { describePins } from './pins.mjs';
 import { LOCK_WAIT_MS, lockState } from './lock.mjs';
@@ -120,8 +120,8 @@ const utf8OrNull = (bytes) => {
     return null;
   }
 };
-/** The answer, under the agent's id, where the upstream answered a request with a body that is not its response (another id, or a text that cannot be read strictly) (X561). */
-export const NOT_ITS_ANSWER = 'The tool server answered this request with a message that is not its response (another id, or a message that could not be read), so it was not handed on.';
+/** The answer, under the agent's id, where the upstream answered a request with a body that is not its response (X561, X566); the text is executor.mjs's. */
+export { NOT_ITS_ANSWER };
 /** The most tasks the executor remembers for one agent; past it that agent's oldest is forgotten, and asking for it is refused. */
 export const MAX_TASKS = 1000;
 /** The most ids of events (of the upstream's streams) the executor remembers giving one agent, so that a Last-Event-ID it names goes on; past it the oldest is forgotten. */
@@ -428,8 +428,12 @@ export function sseReader({ onEvent, onTooLong, limit = ANSWER_LIMIT }) {
       let buffer = carry + text;
       carry = '';
       if (first) {
+        // Every U+FEFF at the start is taken away, not one: a stream that began with one the agent's reader then took for the start of a line would be read differently by it (X566).
+        let k = 0;
+        while (k < buffer.length && buffer.charCodeAt(k) === 0xfeff) k++;
+        buffer = buffer.slice(k);
+        if (buffer.length === 0 && !last) return;
         first = false;
-        if (buffer.startsWith('﻿')) buffer = buffer.slice(1);
       }
       // Where the part of the event not yet held begins, and where the line being read begins.
       let from = 0;
@@ -500,26 +504,40 @@ function sseEventOf(raw) {
   };
 }
 
-/** The lines of an event's text that are not data, each ended with a line feed: what sseEvent writes before the data (X524). */
-function headOf(raw) {
-  const head = joiner();
-  for (let at = 0; at < raw.length; ) {
-    const i = lineEnd(raw, at);
-    if (i > at && !isDataLine(raw, at, i)) head.add(`${raw.slice(at, i)}\n`);
-    at = breakEnd(raw, i);
-  }
-  return head.text();
-}
+/** An event's id the executor hands on: visible ASCII, at most 512 characters. */
+const EVENT_ID = /^[\x21-\x7e]{1,512}$/;
+/** An event's type the executor hands on. */
+const EVENT_TYPE = /^[A-Za-z0-9_.:-]{1,128}$/;
 
-/** The id an event's text gives, from its last "id" line, if any. */
-function eventIdOf(raw) {
+/**
+ * The lines of an upstream's event that the executor writes again, itself,
+ * before the data it writes: "id", "event" and "retry", each only where its
+ * value is one the executor checked (EVENT_ID, EVENT_TYPE, a whole number of
+ * at most 9 digits), in the order they came. Nothing else goes: no comment,
+ * no line of another field, no line the agent's reader could read otherwise
+ * (X566). {head, id}: the lines, each ended with a line feed, and the last
+ * id given, if any.
+ */
+function knownHead(raw) {
+  const head = joiner();
   let id;
   for (let at = 0; at < raw.length; ) {
     const i = lineEnd(raw, at);
-    if (raw.startsWith('id:', at)) id = raw.slice(at + (raw.startsWith('id: ', at) ? 4 : 3), i);
+    if (i > at && !isDataLine(raw, at, i)) {
+      const colon = raw.indexOf(':', at);
+      if (colon > at && colon < i) {
+        const field = raw.slice(at, colon);
+        const value = raw.slice(colon + (raw.charCodeAt(colon + 1) === 32 ? 2 : 1), i);
+        if (field === 'id' && EVENT_ID.test(value)) {
+          head.add(`id: ${value}\n`);
+          id = value;
+        } else if (field === 'event' && EVENT_TYPE.test(value)) head.add(`event: ${value}\n`);
+        else if (field === 'retry' && /^[0-9]{1,9}$/.test(value)) head.add(`retry: ${value}\n`);
+      }
+    }
     at = breakEnd(raw, i);
   }
-  return id;
+  return { head: head.text(), id };
 }
 
 /**
@@ -1079,10 +1097,9 @@ export async function openHttpExecutor(config, more = {}) {
     const list = listKind === 'tasks'
       ? { filter: (text, m) => filteredTasks(text, m, clientId, agent), notRead: 'tasks-list-not-read', hidden: 'tasks-hidden', answer: () => responseText(clientId, { error: { code: CODES.internal, message: TASKS_NOT_READ } }) }
       : listKind === 'capabilities'
-        ? { filter: (text, m) => capabilitiesOffered(text, m, clientId), notRead: 'capabilities-not-read', hidden: 'tasks-offer-hidden', answer: () => responseText(clientId, { error: { code: CODES.internal, message: CAPABILITIES_NOT_READ } }), noResultGoesOn: true }
-        : (listKind ? { filter: (text, m) => toolsOffered(text, m, clientId, agent), notRead: 'tools-list-not-read', hidden: 'tools-hidden', answer: () => listNotRead(clientId), noResultGoesOn: !settings.hideUnlisted && pins === null } : null);
-    /** Where only the offer of tasks is taken out (not a list kept to what the agent may see): an answer that holds no result, a message without one or a text that is not JSON, goes on as it came, as before the offer was taken out (K2 of the re-check of 0.5.2). */
-    const passes = (read, m) => list.noResultGoesOn === true && (m ? !Object.hasOwn(m, 'result') : read.refused?.code === CODES.parse);
+        ? { filter: (text, m) => capabilitiesOffered(text, m, clientId), notRead: 'capabilities-not-read', hidden: 'tasks-offer-hidden', answer: () => responseText(clientId, { error: { code: CODES.internal, message: CAPABILITIES_NOT_READ } }) }
+        : (listKind ? { filter: (text, m) => toolsOffered(text, m, clientId, agent), notRead: 'tools-list-not-read', hidden: 'tools-hidden', answer: () => (settings.hideUnlisted || pins !== null ? listNotRead(clientId) : responseText(clientId, { error: { code: CODES.internal, message: CAPABILITIES_NOT_READ } })) } : null);
+    // The upstream's own error under the executor's id goes on, written afresh, wherever a list is filtered. A text that is not JSON no longer goes on as it came where only the offer of tasks is taken out (K2 of the re-check of 0.5.2 is replaced by X566): nothing the executor did not read strictly goes on.
     /** What the response under the executor's id teaches: the upstream's annotations, from a tools/list; the task it made for this agent, from a request that asked for one. */
     const learnFrom = (m) => {
       if (learn) learnAnnotations(m);
@@ -1284,52 +1301,63 @@ export async function openHttpExecutor(config, more = {}) {
               req.destroy();
               fail_(502, `The upstream sent an event longer than ${ANSWER_LIMIT} characters, which the executor does not read.`);
             },
+            // Every event the agent is given is the executor's own (X566): the "id", "event" and "retry" lines it checked (knownHead), then one data line, a message it read strictly and wrote afresh. Nothing else of the upstream's event goes on.
             onEvent: (event) => {
               if (finished) return;
-              if (event.data === null) {
-                gaveEvent(agent, eventIdOf(event.raw));
-                return toAgentScrubbed(event.raw);
+              const { head, id: eventId } = knownHead(event.raw);
+              // An event with no message (no data, or empty data, as an event that only gives an id): its checked lines alone, where there are any.
+              if (event.data === null || event.data === '') {
+                gaveEvent(agent, eventId);
+                return head === '' ? undefined : toAgentScrubbed(`${head}\n`);
               }
-              const read = readMessage(Buffer.from(event.data), { strictNumbers: false });
+              const read = readServerMessage(Buffer.from(event.data));
               const m = read.refused ? null : read.message;
               // A message that names a task the executor holds for another agent (its status, or a message tied to it) is not this agent's to see: to the upstream every agent is one caller, so it may send it on any of their streams.
               if (m && othersTask(m, agent)) {
                 agent.log({ event: 'event-dropped', code: 'another-agents-task' });
                 return;
               }
-              gaveEvent(agent, eventIdOf(event.raw));
               const foundId = read.refused ? topLevelId(event.data)?.value : m?.id;
-              // Only a request or a notification read strictly, or the response under this exchange's own id, goes to the agent; any other response, and any event that cannot be read strictly, is dropped unless it is an error answer and nothing more (X561). The stream the agent opens with GET carries no request of the executor's, so no response on it goes on.
-              const dropping = (read.refused || read.kind === 'response') && !(serverId !== undefined && foundId === serverId) && !errorAnswer(event.data);
-              if (serverId !== undefined && (read.kind === 'response' || (read.refused && foundId !== undefined))) {
-                if (foundId === serverId) {
-                  if (kind === 'call') {
-                    finish();
-                    req.destroy();
-                    ctx.finalEvent = ownText(headOf(event.raw));
-                    if (read.refused) outcome({ kind: 'unreadable', text: event.data, errorText: null });
-                    else if (Object.hasOwn(m, 'result')) outcome({ kind: 'answer', text: read.text, result: m.result, unsafe: unsafeInteger(read.text) !== null });
-                    else outcome({ kind: 'server-error', text: read.text, errorText: `The tool server answered with an error: ${JSON.stringify(m.error)}` });
-                    return done();
-                  }
-                  if (m && read.kind === 'response') learnFrom(m);
-                  const filtered = list && m ? list.filter(read.text, m) : null;
-                  if (filtered?.hidden) agent.log({ event: list.hidden, hidden: filtered.hidden });
-                  // A list that is to be filtered and cannot be read is not handed on: the agent is answered with an error under its id (X250). The upstream's own error goes on as it is.
-                  if (list && !filtered && !(m && Object.hasOwn(m, 'error')) && !passes(read, m)) {
-                    agent.log({ event: list.notRead });
-                    return toAgentScrubbed(eventWith(headOf(event.raw), list.answer()));
-                  }
-                  return toAgentScrubbed(eventWith(headOf(event.raw), filtered ? filtered.text : (spliceId(event.data, clientId) ?? event.data)));
-                }
-                if (kind === 'call' && !dropping) agent.log({ event: 'upstream-other-id', id: typeof foundId === 'string' ? foundId.slice(0, 80) : foundId });
+              const ours = serverId !== undefined && foundId === serverId && (read.refused || read.kind === 'response');
+              if (ours && kind === 'call') {
+                finish();
+                req.destroy();
+                gaveEvent(agent, eventId);
+                ctx.finalEvent = ownText(head);
+                if (read.refused) {
+                  agent.log({ event: 'server-answer-dropped', reason: 'not-read', matched: 'call' });
+                  outcome({ kind: 'unreadable' });
+                } else if (Object.hasOwn(m, 'result')) outcome({ kind: 'answer', text: read.text, result: m.result, unsafe: unsafeInteger(read.text) !== null });
+                else outcome({ kind: 'server-error', text: read.text, errorText: `The tool server answered with an error: ${JSON.stringify(m.error)}` });
+                return done();
               }
-              if (dropping) {
+              if (ours) {
+                gaveEvent(agent, eventId);
+                // Under this exchange's id, but not read strictly: nothing of it goes; the agent is given the executor's own error under its id.
+                if (read.refused) {
+                  agent.log({ event: 'server-answer-dropped', reason: 'not-read', matched: list ? 'list' : 'request' });
+                  if (list) agent.log({ event: list.notRead });
+                  return toAgentScrubbed(eventWith(head, list ? list.answer() : responseText(clientId, { error: { code: CODES.internal, message: NOT_ITS_ANSWER } })));
+                }
+                learnFrom(m);
+                const filtered = list ? list.filter(read.text, m) : null;
+                if (filtered?.hidden) agent.log({ event: list.hidden, hidden: filtered.hidden });
+                // A list that is to be filtered and cannot be read is not handed on: the agent is answered with an error under its id (X250). The upstream's own error goes on, written afresh.
+                if (list && !filtered && !Object.hasOwn(m, 'error')) {
+                  agent.log({ event: list.notRead });
+                  return toAgentScrubbed(eventWith(head, list.answer()));
+                }
+                return toAgentScrubbed(eventWith(head, filtered ? filtered.text : writtenAgain(read.text, clientId)));
+              }
+              // Any other response, and any event that cannot be read strictly, answers nothing this exchange asked: dropped, an error too (X561, X566). The stream the agent opens with GET carries no request of the executor's, so no response on it goes on.
+              if (read.refused || read.kind === 'response') {
                 agent.log({ event: 'server-answer-dropped', reason: read.refused ? 'not-read' : 'not-in-flight' });
                 return;
               }
-              if (m && read.kind === 'request') askedOf(ctx, m);
-              toAgentScrubbed(event.raw);
+              // A request or a notification of the upstream's own, written afresh.
+              gaveEvent(agent, eventId);
+              if (read.kind === 'request') askedOf(ctx, m);
+              toAgentScrubbed(eventWith(head, writtenAgain(read.text)));
             },
           });
           up.on('data', (chunk) => {
@@ -1377,9 +1405,9 @@ export async function openHttpExecutor(config, more = {}) {
           if (res.destroyed && kind !== 'call') return done();
           const bytes = Buffer.concat(chunks);
           if (kind === 'other') {
-            // A body that answers a notification, or the agent's response, carries no answer of the executor's: only a request or a notification read strictly, or an error answer and nothing more, goes on; anything else is dropped and the status alone is handed on (X561).
-            const other = bytes.length === 0 ? null : readMessage(bytes, { strictNumbers: false });
-            if (other && (other.refused || other.kind === 'response') && !errorAnswer(other.refused ? utf8OrNull(bytes) : other.text)) {
+            // A body that answers a notification, or the agent's response, carries no answer of the executor's: only a request or a notification read strictly goes on, written afresh; anything else, an error too, is dropped and the status alone is handed on (X561, X566).
+            const other = bytes.length === 0 ? null : readServerMessage(bytes);
+            if (other && (other.refused || other.kind === 'response')) {
               agent.log({ event: 'server-answer-dropped', reason: other.refused ? 'not-read' : 'not-in-flight' });
               const { 'content-type': _type, ...rest } = returned;
               res.writeHead(status, rest);
@@ -1391,11 +1419,11 @@ export async function openHttpExecutor(config, more = {}) {
             }
             let body_;
             try {
-              body_ = Buffer.from(scrub(bytes.toString('utf8')));
+              body_ = Buffer.from(scrub(writtenAgain(other.text)));
             } catch {
               return fail_(502, `${UNSCRUBBED} ${SENT_NOT_KNOWN}`);
             }
-            res.writeHead(status, { ...returned, 'content-length': body_.length });
+            res.writeHead(status, { ...returned, 'content-type': JSON_TYPE, 'content-length': body_.length });
             return done(res.end(body_));
           }
           if (bytes.length === 0) {
@@ -1403,13 +1431,8 @@ export async function openHttpExecutor(config, more = {}) {
             res.writeHead(status, returned);
             return done(res.end());
           }
-          const read = readMessage(bytes, { strictNumbers: false });
-          let text = null;
-          try {
-            text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
-          } catch {
-            text = null;
-          }
+          const read = readServerMessage(bytes);
+          const text = utf8OrNull(bytes);
           const m = read.refused ? null : read.message;
           const foundId = read.refused ? (text === null ? undefined : topLevelId(text)?.value) : m?.id;
           if (kind === 'call') {
@@ -1425,42 +1448,47 @@ export async function openHttpExecutor(config, more = {}) {
               ctx.answerStatus = status;
               return done(outcome({ kind: 'server-error', text: read.text, errorText: `The tool server answered with an error: ${JSON.stringify(m.error)}` }));
             }
-            if (read.refused) return done(outcome({ kind: 'unreadable', text, errorText: null }));
+            if (read.refused) {
+              agent.log({ event: 'server-answer-dropped', reason: 'not-read', matched: 'call' });
+              return done(outcome({ kind: 'unreadable' }));
+            }
             if (read.kind !== 'response') return done(outcome({ kind: 'error', text: 'The upstream answered this call with a message that is not a response, so its outcome is not known.', code: CODES.noAnswer }));
             if (Object.hasOwn(m, 'result')) return done(outcome({ kind: 'answer', text: read.text, result: m.result, unsafe: unsafeInteger(read.text) !== null }));
             return done(outcome({ kind: 'server-error', text: read.text, errorText: `The tool server answered with an error: ${JSON.stringify(m.error)}` }));
           }
-          // A request's answer: under the client's id, filtered where it lists tools.
-          let out = text ?? bytes.toString('utf8');
-          let filtered = null;
-          if (serverId !== undefined && foundId === serverId) {
-            if (m && read.kind === 'response') learnFrom(m);
-            filtered = list && m && read.kind === 'response' ? list.filter(read.text, m) : null;
-            if (filtered?.hidden) agent.log({ event: list.hidden, hidden: filtered.hidden });
-            out = filtered ? filtered.text : (spliceId(out, clientId) ?? out);
-          }
-          // A list that is to be filtered and cannot be read (or is under another id, or is no message) is not handed on: the agent is answered with an error under its id (X250). The upstream's own error goes on as it is, with its status: under the request's id; or, under any id or a null one, where it is an error answer and nothing more, which holds no result for any reader and so no list (X260).
+          // A request's answer: the response under the executor's id, read strictly and written afresh under the client's id, filtered where it lists tools. Nothing else the upstream wrote goes on (X566).
+          let out;
           let own = false;
-          if (list && !filtered && !(m && read.kind === 'response' && foundId === serverId && Object.hasOwn(m, 'error')) && !errorAnswer(text) && !passes(read, m)) {
-            agent.log({ event: list.notRead });
-            out = list.answer();
+          const notIts = () => {
             own = true;
+            if (list) agent.log({ event: list.notRead });
+            return list ? list.answer() : responseText(clientId, { error: { code: CODES.internal, message: NOT_ITS_ANSWER } });
+          };
+          const ours = serverId !== undefined && foundId === serverId && (read.refused || read.kind === 'response');
+          if (ours && !read.refused) {
+            learnFrom(m);
+            const filtered = list ? list.filter(read.text, m) : null;
+            if (filtered?.hidden) agent.log({ event: list.hidden, hidden: filtered.hidden });
+            // A list that is to be filtered and cannot be read is not handed on: the agent is answered with an error under its id (X250). The upstream's own error under the request's id goes on, written afresh, with its status.
+            if (list && !filtered && !Object.hasOwn(m, 'error')) out = notIts();
+            else out = filtered ? filtered.text : writtenAgain(read.text, clientId);
+          } else if (read.refused || read.kind === 'response') {
+            // Under this exchange's id but not read strictly, under another id, or no message: the agent is given the executor's own error under its id, with the upstream's status (X561, X566). An error under another id, or a null one, too: it could stand in for another answer.
+            agent.log({ event: 'server-answer-dropped', reason: read.refused ? 'not-read' : 'not-in-flight', ...(ours ? { matched: list ? 'list' : 'request' } : {}) });
+            out = notIts();
+          } else {
+            // A request or a notification of the upstream's own, written afresh.
+            if (read.kind === 'request') askedOf(ctx, m);
+            out = writtenAgain(read.text);
           }
-          // Any other body that is not the response under the executor's id, nor a request or a notification read strictly, nor an error answer and nothing more, is not handed on: the agent is answered with the executor's own error under its id (X561).
-          if (!own && (read.refused || read.kind === 'response') && foundId !== serverId && !errorAnswer(text)) {
-            agent.log({ event: 'server-answer-dropped', reason: read.refused ? 'not-read' : 'not-in-flight' });
-            out = responseText(clientId, { error: { code: CODES.internal, message: NOT_ITS_ANSWER } });
-            own = true;
-          }
-          if (!own && m && read.kind === 'request') askedOf(ctx, m);
           let body_;
           try {
             body_ = Buffer.from(scrub(out));
           } catch {
             return fail_(502, `${UNSCRUBBED} ${SENT_NOT_KNOWN}`);
           }
-          // The executor's own error is JSON whatever the upstream sent, and is not to be stored: the upstream's content type and its word on caching were about the body that is not handed on (X260).
-          res.writeHead(status, own ? { ...returned, 'content-type': JSON_TYPE, 'cache-control': 'no-store', 'content-length': body_.length } : { ...returned, 'content-type': type || JSON_TYPE, 'content-length': body_.length });
+          // The body is JSON the executor wrote. Its own error is not to be stored: the upstream's word on caching was about the body that is not handed on (X260).
+          res.writeHead(status, { ...returned, 'content-type': JSON_TYPE, ...(own ? { 'cache-control': 'no-store' } : {}), 'content-length': body_.length });
           done(res.end(body_));
         });
       });
@@ -1748,6 +1776,14 @@ export async function openHttpExecutor(config, more = {}) {
     if (got.failed === 'gone') return;
     if (got.failed === 'not-reading') return refuse(res, 503, clientId, CODES.noAnswer, 'The tool server is not reading what it is sent, so this request was not sent and the session was ended. Begin a new one.');
     if (got.failed) return refuse(res, got.failed === 'timeout' ? 504 : 502, clientId, CODES.noAnswer, got.failed === 'timeout' ? `The tool server gave no answer within ${settings.timeout} ms.` : 'The tool server ended before it answered.');
+    // An answer the program wrote that could not be read strictly: nothing of it goes on, and the agent is given the executor's own error (X566). local.mjs has logged it.
+    if (got.unreadable) {
+      if (list && (settings.hideUnlisted || pins !== null)) {
+        agent.log({ event: 'tools-list-not-read' });
+        return json(res, 200, listNotRead(clientId), extra);
+      }
+      return json(res, 200, responseText(clientId, { error: { code: CODES.internal, message: NOT_ITS_ANSWER } }), extra);
+    }
     if (list && got.message) learnAnnotations(got.message);
     // Where tools are to be hidden: those with no rule (hideUnlisted), or, with "pins", the ruled tools that changed (X542).
     const filtering = list && (settings.hideUnlisted || pins !== null);
@@ -1760,7 +1796,7 @@ export async function openHttpExecutor(config, more = {}) {
     }
     let clean;
     try {
-      clean = scrub(filtered ? filtered.text : (spliceId(got.text, clientId) ?? got.text));
+      clean = scrub(filtered ? filtered.text : writtenAgain(got.text, clientId));
     } catch {
       return refuse(res, 502, clientId, CODES.noAnswer, `${UNSCRUBBED} ${SENT_NOT_KNOWN}`);
     }
@@ -1807,7 +1843,7 @@ export async function openHttpExecutor(config, more = {}) {
       // Where the scrub cannot be done, the stream ends, and nothing of the message goes (X521).
       let clean;
       try {
-        clean = scrubEvents(sseEvent([], text));
+        clean = scrubEvents(sseEvent([], oneLine(text)));
       } catch {
         res.end();
         return false;
