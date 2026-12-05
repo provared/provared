@@ -172,6 +172,26 @@ test(`S1 case 3, two agents over HTTP: agent alpha's call with a name written wi
   }
 });
 
+test(`S1 in the tools command: a list whose definition holds a member name written with an escape is not read where the reader is at fault, so nothing is shown or approved from it; on a sound reader it is compared as usual (${PATH})`, async () => {
+  const w = await world({ open: false, config: { tools: RULES, pins: 'pins.json' } });
+  const toolsFile = join(w.folder, 'tools.json');
+  // A property named a\b: any writer writes that name with an escape.
+  writeFileSync(toolsFile, JSON.stringify([{ ...APPROVED, inputSchema: { type: 'object', properties: { [`a${B}b`]: { type: 'string' } } } }]));
+  writeFileSync(join(w.folder, 'pins.json'), JSON.stringify({ version: 1, tools: { echo: APPROVED } }));
+  w.settings.server.env.FAKE_TOOLS_FILE = { value: toolsFile };
+  writeFileSync(w.configPath, JSON.stringify(w.settings));
+  const r = spawnSync(process.execPath, ['--disable-warning=ExperimentalWarning', BIN, 'tools', '--config', w.configPath], { cwd: w.folder, encoding: 'utf8', timeout: 60000 });
+  assert.notEqual(r.status, 0, 'the tool is not "same" either way');
+  if (FAULTY) {
+    assert.ok(r.stderr.includes('json-reader-fault'), r.stderr.slice(0, 600));
+    assert.match(r.stderr, /could not read/);
+    assert.ok(!r.stdout.includes('changed echo'), r.stdout.slice(0, 600));
+  } else {
+    assert.match(r.stdout, /^changed echo/m, `${r.stdout}\n${r.stderr}`.slice(0, 600));
+    assert.ok(!r.stderr.includes('json-reader-fault'));
+  }
+});
+
 test(`fix 3: "check" reports the reader's fault as a warning that names the Node.js version and what the executor does, or nothing of it on a sound reader (${PATH})`, async () => {
   const w = await readerWorld('plain');
   const r = spawnSync(process.execPath, ['--disable-warning=ExperimentalWarning', BIN, 'check', '--config', w.configPath], { cwd: w.folder, encoding: 'utf8', timeout: 60000 });

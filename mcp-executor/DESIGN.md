@@ -6554,12 +6554,15 @@ reader up for itself, the object that does so first, on stdio; the
 agent's own call with a name written with an escape, then an honest
 answer with `über` written as an escape, on stdio; over HTTP, agent
 alpha's such call, then agent beta's call to an honest upstream, then
-beta's arguments with `über` written as an escape; and `check`. Each
+beta's arguments with `über` written as an escape; the `tools` command
+listing a definition with a property named `a\b`; and `check`. Each
 says which path it expects from the Node.js it runs on: on 24.19.0 the
 agent's message is refused and sent nowhere, the answer is refused as
-one the executor could not read, and `check` warns; on 24.22.3
-everything is whole, the upstream is sent what beta wrote, the receipts
-name it, and `check` says nothing of the reader. Each fails against the
+one the executor could not read, the `tools` command stops with the
+warning and shows nothing, and `check` warns; on 24.22.3 everything is
+whole, the upstream is sent what beta wrote, the receipts name it, the
+command shows the definition as changed, and `check` says nothing of the
+reader. Each fails against the
 code before X576 on Node.js 24.19.0. In `test/reader-stdio.test.mjs`, a
 log that throws once on the line `taken`, after the receipt was written:
 1002, not 1001 (X578). In `test/strict.test.mjs`, two upstream comments
