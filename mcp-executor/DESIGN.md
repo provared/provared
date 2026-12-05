@@ -6592,17 +6592,26 @@ number beyond 2^53 - 1, is not kept: neither could be approved. A page
 of the executor's own list is kept as it is judged, even where the list
 later fails: it is what the server listed in the agent's session.
 
-How it is written: the file is read again, the entry put in, and the
-file written whole to a temporary file of a name of its own, mode 0600,
-flushed, then renamed over it; nothing is written where the entry
-already holds that fingerprint, so the time is when the agent was first
-listed it. One write at a time in one process, in the order seen;
-nothing waits for it. A failure is logged (`seen-not-written`, with the
-reason) and stops no list and no call. A file that cannot be read is
-written afresh, and the log says so (`seen-file-unreadable`): it is the
-executor's own record, and was not to be trusted.
+How it is written (changed at the review of round 6, X587): the
+executor reads the file once, at the first list after its start that
+holds a ruled tool, and holds the entries in memory. Each list (each
+page) judged changes them in memory, in the order listed, and where
+anything changed the file is written whole once, from memory, after the
+list's answer has gone: to a temporary file of a name of its own, mode
+0600, flushed, then renamed over it, without holding the executor's
+thread while the disk works. Nothing changes where the entry already
+holds that fingerprint, so the time is when the agent was first listed
+it. One list at a time in one process, in the order judged. A failure is
+logged (`seen-not-written`, with the reason) and stops no list and no
+call; the next change writes the file again from memory. A file that
+cannot be read is written afresh at the next change, its entries lost,
+and the log says so (`seen-file-unreadable`): it is the executor's own
+record, and was not to be trusted. As first built, the file was read
+again, read strictly twice, written and flushed for each tool kept, all
+on the executor's one thread: after a list of 300 such tools no other
+request was answered for about 15 seconds (M1 of that review).
 
-How it is read, by the executor before a write and by the command:
+How it is read, by the executor at its first list and by the command:
 strictly (as X539 and X566): within 16 MiB, strict UTF-8, no deeper and
 with no more elements than one message (X453: `MAX_DEPTH`,
 `MAX_ELEMENTS`), JSON, no member named twice, no number beyond 2^53 - 1,
@@ -6654,7 +6663,11 @@ not one kept after the reading. The names are the plainest: `--seen`
 for the file, the existing `--approve` and `--agent`, and `--fingerprint`
 for what the command prints as "seen". The other way: `--approve-all`
 with `--seen`; left out, since a seen definition should be read before
-it is approved.
+it is approved. Changed at the review of round 6 (X587): `--fingerprint`
+must be given with `--seen --approve`, may be written
+`--fingerprint=<fingerprint>`, and takes a fingerprint that begins with
+`--`; member names are printed in quotation marks, and more characters
+are escaped.
 
 **X585. The `tool-changed` line names the members that differ.** Where
 the tool has an approved definition and the one seen could be read, the
@@ -6665,7 +6678,9 @@ approved definition then the seen one; names only, never values, at most
 Why: the administrator sees from the log why a tool is hidden (in the
 try, `outputSchema`) without running the command. Values stay out: the
 log is read by more people than the terminal, and the command shows
-them.
+them. Changed at the review of round 6 (X587): a name is the server's
+text, so it is written through the terminal's escapes, and cut to 100
+characters as escaped.
 
 **X586. Smaller choices in building X583 to X585.** The file's name is
 the pins file's with `.seen.json` added, since the executor has no
@@ -6679,7 +6694,96 @@ executor does not take it out, which would cost a write at every list.
 used for the bound. Where two executors share one pins file and write
 at the same moment, one entry can be lost; it is kept again when the
 definition changes or after that executor's next start (X543's memory
-is lost at a restart).
+is lost at a restart). Changed at the review of round 6 (X587): the
+entry is taken out when the tool is next listed to that agent as
+approved (with the entries in memory this costs no reading, and a write
+only where an entry goes); and the executor writes the file from
+memory, so where two executors share one pins file the file holds only
+the entries of the one that wrote it last.
+
+**X587. Changes at the review of round 6 (approving what the agent was
+shown).** Each is a decision of its own; X583 to X586 note where they
+change what those state.
+
+- *The seen file in memory, written once for each list (M1).* As first
+  built, each tool kept read the file again, read it strictly, built the
+  new text, read that strictly again, then wrote and flushed it, on the
+  executor's one thread and once for each tool, so the work grew with
+  the square of the tools listed otherwise: after a list of 300 tools of
+  about 2 KB, another agent's ping waited 14.8 seconds (the review, on
+  Windows). Now the file is read once, strictly, at the first list after
+  the start that holds a ruled tool; the entries are held in memory; and
+  the file is written whole at most once for each list (each page)
+  judged, after the list's answer has gone, with the file system's
+  asynchronous calls, so the thread is not held while the disk works.
+  The whole text is not read again before the write: each new entry is
+  read alone, as the whole file is read (`readSeen` of a file of that
+  one entry), and the bounds of bytes and elements are counted from the
+  lines. A file built of entries that pass alone, one for each agent and
+  tool, within the bounds counted, passes the whole reading, since each
+  check is of one entry or is one of those bounds. The test of the same
+  300 tools now passes within its bound of 4 seconds (it took 15.2
+  seconds before the change on this computer). The cost: the entries,
+  up to 16 MiB, held in memory; the first reading holds the thread once.
+  A write that fails is made again from memory at the next change. What
+  this gives up: a file changed or moved away by hand while the executor
+  runs is written over at the next change; two executors that share one
+  pins file each write only their own entries. The other way: read the
+  file again for each list; left out, as it costs a strict reading of up
+  to 16 MiB for each list, which is what the review found holds the
+  thread.
+- *An entry taken out when the tool is listed as approved (M2).* The
+  entry was the last definition listed otherwise, and stayed after the
+  server listed the approved one again: `--seen` still said `changed`,
+  and approving it put an old definition in the pins file and hid a tool
+  that worked. Now a ruled tool listed to an agent as approved takes that
+  agent's entry out, written once for the list as above. An entry that
+  was approved by the command stays, shown as `same`, until the restarted
+  executor lists the tool as approved. Entries left out at a bound, or
+  lost with a file that could not be read, are kept again only when the
+  tool is next listed otherwise after being listed as approved, or with
+  another definition, or after a restart (X543 keeps each fingerprint
+  once in a row): stated as a limit (L6 of the review).
+- *`--fingerprint` required with `--seen --approve` (L2), and written two
+  ways (L1).* Without it the command wrote whatever the file held at that
+  moment, the one way left to approve a definition not read first. Now
+  the command refuses (2) and says to give the fingerprint `tools --seen`
+  printed; since `--fingerprint` goes with one `--approve`, the seen
+  definitions are approved one at a time. One fingerprint in 4,096
+  begins with `--`, which the command took for a missing value: now
+  `--fingerprint=<fingerprint>` is taken, and after `--fingerprint` a
+  value of 43 base64url characters is taken whatever it begins with.
+- *More characters escaped, and member names quoted (L3, L4).* X523's
+  set left out characters a terminal shows as nothing: the variation
+  selectors (which can carry hidden text), U+034F, the fillers U+115F
+  and U+3164, the blank braille pattern U+2800, and spaces such as U+00A0
+  and U+3000. `printable` (now in `jsonrpc.mjs`, so that `pins.mjs` can
+  use it without a loop of imports) escapes, beside C0, DEL and C1, the
+  general categories Cf, Zl, Zp, Cs, Mn and Me, every Zs but U+0020, the
+  code points Unicode marks `Default_Ignorable_Code_Point`, and U+2800.
+  This also changes what `upstream --discover` prints (X523) and what
+  the pins file holds as `\u` escapes (X562; the value, so every
+  fingerprint, is the same). An accent written as a mark apart from its
+  letter is escaped too: the price of escaping the marks. A member's name
+  is printed through `JSON.stringify`, in quotation marks, so a name
+  cannot read as a line of its own. The `tool-changed` line writes each
+  member name through `printable` and cuts it to 100 characters as
+  escaped, never inside an escape. The other way: escape everything
+  outside a stated set of visible characters; left out, as it would
+  escape every letter of most of the world's writing.
+- *The stop waits for the seen file (L9).* With the write now
+  asynchronous, `close()` of the HTTP executor and the end of the stdio
+  executor wait for the lists judged so far and their write before the
+  locks are given up, so nothing is written after "nothing more is
+  written".
+- *Documents (M3, L5, L8).* The README says, beside the step that
+  approves, that plain `tools` then says `changed` for that tool and
+  `--approve-all` would undo the approval, and that of definitions
+  listed differently to two agents only one can be approved; where the
+  seen file must be writable and who can read it, on Windows too; that a
+  file written afresh loses its entries; not to read the file directly;
+  `unruled`; and "the definition the server listed in the agent's
+  session" for what the executor hid from the agent.
 
 ### 16.4 What it does not do
 
@@ -6723,9 +6827,15 @@ is lost at a restart).
   and the upstream chooses it; whoever can write the file can put a
   definition in front of the administrator's reading, though it
   approves nothing by being there (X583, X584). Two executors that share
-  one pins file can lose an entry when they write at the same moment
-  (X586). The cause of the try's difference between the two sessions is
-  not known (X583).
+  one pins file each write the seen file from their own memory, so it
+  holds only the entries of the one that wrote it last (X586, X587). An
+  entry left out at a bound is kept again only when the definition
+  changes, or after a restart (X587). After a seen definition is
+  approved, a server that lists the tool another way to the command
+  makes plain `tools` say `changed`, and `--approve-all` would undo the
+  approval; of two definitions listed to two agents only one can be
+  approved (X587). The cause of the try's difference between the two
+  sessions is not known (X583).
 - On a Node.js whose JSON reader fails the start's test (every Node.js
   24 tried up to 24.22.0, and 25.9.0, do; X581),
   the reader can be set up by any text or object in the process (an
@@ -6869,3 +6979,33 @@ with the list and the call going on; the bound of 1,000 entries and of
 4 MiB for a definition. Each of the seven tests fails against the code
 before it: six on an assertion or a wait for the seen file, the test of
 the bounds because the functions it calls were not there.
+
+Added for X587 (`test/seen.test.mjs`, seven tests, and changes to the
+first seven): over HTTP, 300 ruled tools of about 2 KB, none approved,
+listed to one agent, and the list's answer and another agent's ping
+after it within 4 seconds, with 300 entries in the file once the
+executor has stopped (15.2 seconds before the change); over stdio, an
+entry taken out when the tool is listed as approved and kept again when
+listed otherwise, with `--seen` then showing nothing and the old
+fingerprint refused; a fingerprint that begins with `--` given to
+`--fingerprint`; `--fingerprint=<value>`; `--seen --approve` without
+`--fingerprint` refused; the review's fifteen unseen characters and a
+member name that reads like a line, in what `--seen` prints; 25 member
+names of 150 characters with U+202E and U+009B in the `tool-changed`
+line; "approved already, as seen"; an entry approved and then listed as
+approved after the restart taken out. Each of these fails against the
+code before the change (on an export of `2801feb` with the new test
+file: 14 tests, 3 pass, 11 fail; six of the first seven fail there on
+the quoted member names, the `tools` of the log line of a failed write,
+or the refusal without `--fingerprint`, and the seventh, of the bound of
+1,000 entries, passes). Two new tests pass before it and test what no
+test showed (L7 of the review): one, that an entry that holds its
+fingerprint keeps its time across a restart, with the file not written
+again, and that the stop waits for the seen file (which passed before
+because the writes held the thread, and fails with 0 entries when the
+new code's wait is taken out); the other, the bounds of 16 MiB and of
+100,000 elements as the file is written. Still not tested: the mode 0600 on Windows (it does nothing
+there); depth, a member named twice, a number beyond 2^53 - 1 and an
+entry whose `name` is not its `tool`, when the executor reads the file;
+the temporary file of the write; `--seen` without `--agent` under
+`upstream.oauth`; the refusal of a tool with no rule.

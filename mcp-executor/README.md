@@ -1578,25 +1578,49 @@ What it does:
   as approved in between. Over HTTP the line
   names the agent. Where there is an approved definition, `members` names
   the members that differ from it, such as `["outputSchema"]`: names
-  only, not values, at most 20 (`more` counts the rest). Nothing is
-  written to the book for a list.
-- The executor keeps the definition it last saw listed to each agent, for
-  each ruled tool whose definition was not the approved one, in the seen
-  file beside the pins file: its name with `.seen.json` added
+  only, not values, at most 20 (`more` counts the rest), each of at most
+  100 characters as written. A name is the tool server's text: its
+  control and unseen characters are written as `\u` escapes, as the
+  command prints them (see below).
+  Nothing is written to the book for a list.
+- For each agent and ruled tool, the executor keeps the definition last
+  listed in that agent's session where it was not the approved one, in
+  the seen file beside the pins file: its name with `.seen.json` added
   (`pins.json.seen.json`). This holds for a list to the agent and for the
-  list the executor asks for itself before a first call. Each entry holds
-  the agent (`null` on stdio), the tool, the fingerprint, the time it was
-  first seen and the definition as listed. There is one entry for each
-  agent and tool, the latest. The file is written whole, through a
-  temporary file, readable by its owner only (mode 0600). It holds at
-  most 1,000 entries, and no more than one message the executor reads
-  (16 MiB, 100,000 elements); past that the oldest entries are left out
-  first, and the log says so. A definition over 4 MiB is not kept, since a pins
-  file could not hold it. The executor never writes the pins file and
-  approves nothing by itself. Where the seen file cannot be written, the
-  log says `"event":"seen-not-written"`, and the list and the calls go on
-  as before. Where it cannot be read, it is written afresh, and the log
-  says so.
+  list the executor asks for itself before a first call. When the tool is
+  next listed in that session as approved, its entry is taken out. Each
+  entry holds the agent (`null` on stdio), the tool, the fingerprint, the
+  time it was first seen and the definition as listed. There is one entry
+  for each agent and tool, the latest. The file holds at most 1,000
+  entries, and no more than one message the executor reads (16 MiB,
+  100,000 elements); past that the oldest entries are left out first, and
+  the log says so. A definition over 4 MiB is not kept, since a pins file
+  could not hold it. The executor never writes the pins file and approves
+  nothing by itself.
+- The executor reads the seen file once, strictly, at the first list
+  after its start that holds a ruled tool, and then holds the entries in
+  memory. Where a list (each page of it) changes an entry, the executor
+  writes the whole file once, from memory, after the list's answer has
+  gone: through a temporary file, readable by its owner only (mode 0600),
+  flushed to the disk and renamed. The executor goes on answering while
+  the disk works. The cost:
+  the entries, up to 16 MiB, held in memory; the first reading, which
+  holds the executor while it reads; and one write of the whole file
+  for each list that changes an entry. Where the seen file cannot be
+  written, the log says `"event":"seen-not-written"`, the list and the
+  calls go on as before, and the next change writes it again. Where it
+  cannot be read, it is written afresh at the next change and every
+  entry it held is lost; the log says so (`seen-file-unreadable`). The
+  executor waits for a write under way before it gives up its files.
+- The seen file is made in the pins file's folder, so the user the
+  executor runs as must be able to write in that folder; where it
+  cannot, the file is not written and the log says `seen-not-written`. Whoever
+  can write in that folder can also replace the pins file. Mode 0600
+  means that an administrator who runs `tools --seen` as another user,
+  not root, cannot read the file. On Windows the mode does nothing: the
+  folder's permissions decide who may read it. The file holds the tool
+  server's text as it was listed, control characters and all: read it
+  with `tools --seen`, which escapes them, not by opening the file.
 - The executor remembers, for each agent, whether each ruled tool was
   last listed to it with its approved definition. A call to a tool last
   listed otherwise, or to a ruled tool with no approved definition, is
@@ -1663,8 +1687,18 @@ refused while the executor runs. For each ruled tool it prints one line:
 listed by the tool server), with both fingerprints. For each `changed`
 tool it then prints each member that differs, with the approved and the
 listed value in full; for each `new` tool, every member as listed, in
-full. Control characters, and characters a terminal does not show (such
-as U+202E or the tag characters), are printed as `\u` escapes.
+full. Each member's name is printed in quotation marks, as JSON writes
+it, so that no name can pass for a line of its own. Control characters
+(C0, DEL and C1) are printed as `\u` escapes, and so is each character a
+terminal may show as nothing, or that changes how it shows the text
+around it: format characters (such as U+00AD, U+200B, U+202E and the tag
+characters), line and paragraph separators, half of a surrogate pair
+alone, marks drawn on the character before them (such as the variation
+selectors and U+034F), spaces other than the plain space U+0020 (such as
+U+00A0 and U+3000), the code points Unicode marks to be shown as nothing
+(such as the fillers U+115F and U+3164), and the blank braille pattern
+U+2800. An accent written as a mark of its own, apart from its letter,
+is printed as an escape too.
 
 Without `--approve` it changes nothing, and ends with 0 where every ruled
 tool is `same` and listed once, and 1 otherwise. `--approve <name>` (it may be given more
@@ -1674,8 +1708,9 @@ name that has no rule in `tools`, one that is not listed, one listed
 twice in one page or on more than one page, and one holding a number
 beyond 9,007,199,254,740,991. It
 ends with 1 where nothing was written. Numbers are written as the tool
-server wrote them; characters a terminal does not show are written as
-`\u` escapes, which changes no fingerprint. It keeps every other entry,
+server wrote them; the characters above, but for the C0 controls, which
+JSON escapes itself, are written as `\u` escapes, which changes no
+fingerprint. It keeps every other entry,
 and writes to a temporary file of a name of its own, flushed to the
 disk and with the old file's mode, then renamed over the old file. Where
 the pins file changed while the command ran, nothing is written and it
@@ -1686,30 +1721,46 @@ A tool server may describe a tool differently to different clients: in
 a try with a real client and server, the server listed a tool to the
 agent with an `outputSchema` it left out for the command. The command
 then says `same` while the agent's list hides the tool. To approve the
-definition the agent was shown:
+definition the server listed in the agent's session (the executor hid
+it from the agent):
 
 1. Have the agent list its tools, or call the tool, through the
    executor. The log says `tool-changed`, with `members` naming what
    differs, and the executor keeps that definition in the seen file.
 2. Run `provared-mcp-executor tools --config executor.json --seen`. It
    reaches no tool server, and may run while the executor runs. For each
-   definition kept it prints `changed` (or `new`, or `same` where it has
-   been approved since), the tool, the agent it was listed to, when, and
-   both fingerprints; then each member that differs, with the approved
-   and the seen value in full, escaped as above. It ends with 0 where
-   nothing kept differs from the approved definitions, and 1 otherwise.
-   It reads the seen file as strictly as the pins file, and checks each
-   fingerprint against its definition; a file that fails is refused
-   whole, and nothing of it is shown or approved.
+   definition kept it prints `changed`, `new` (the tool has no approved
+   definition), `same` (approved since; the executor takes the entry out
+   once it lists the tool to that agent as approved) or `unruled` (no
+   rule in `tools` names the tool, so it is not approved); then the
+   tool, the agent it was listed to, when, and both fingerprints; then
+   each member that differs, with the approved and the seen value in
+   full, escaped as above. It ends with 0 where nothing kept differs
+   from the approved definitions, and 1 otherwise. It reads the seen
+   file as strictly as the pins file, and checks each fingerprint
+   against its definition; a file that fails is refused whole, and
+   nothing of it is shown or approved.
 3. Read those members. If the definition is one to approve, run
    `provared-mcp-executor tools --config executor.json --seen --approve
-   <tool> --fingerprint <seen fingerprint>`. It writes exactly that
-   definition into the pins file, as `--approve` does. It refuses where
-   the fingerprint is not the one kept, so a definition kept after you
-   read the list is not approved unseen. Where agents were listed
-   different definitions of the tool, it refuses unless `--agent <name>`
-   names the one to approve; `--agent` also limits the list to that
-   agent's.
+   <tool> --fingerprint <seen fingerprint>`; `--fingerprint=<seen
+   fingerprint>` is taken too. `--fingerprint` must be given. It writes
+   exactly that definition into the pins file, as `--approve` does. It
+   refuses where the fingerprint is not the one kept, so a definition
+   kept after you read the list is not approved unseen. Where agents
+   were listed different definitions of the tool, it refuses unless
+   `--agent <name>` names the one to approve; `--agent` also limits the
+   list to that agent's.
+
+   Once you have approved it, the server still lists the tool another
+   way to the command's own session. So plain `tools` (without
+   `--seen`) says `changed` for that tool, and `--approve-all` would
+   write the command's definition back over the one you approved, and
+   the agent's list would hide the tool again; so would plain `tools
+   --approve` with its name. With such a server, approve that tool only
+   with `--seen`, and do not use `--approve-all`. Where two agents, or two
+   clients of one agent, are listed different definitions, only one can
+   be approved: the tool stays hidden from the others, and their calls
+   to it are refused.
 4. Restart the executor.
 
 What it does not do:
@@ -1762,11 +1813,19 @@ What it does not do:
   of that reading, but approves nothing by it.
 - Nothing is kept in the seen file for a tool listed twice, or for a
   definition with a number beyond 9,007,199,254,740,991: neither can be
-  approved. An entry stays after it is approved, shown as `same`.
-- Where several executors share one pins file (stdio executors started
-  from the same settings) and write the seen file at the same moment,
-  one entry can be lost; it is kept again when the definition changes,
-  or at the first list after that executor's next start.
+  approved. An entry stays after it is approved, shown as `same`, until
+  the restarted executor lists the tool to that agent as approved.
+- An entry left out at a bound, or lost with a seen file that could not
+  be read, is kept again only when the tool is listed to that agent with
+  another definition, or as approved and then otherwise again, or after
+  a restart: the executor logs, and keeps, each definition once in a
+  row.
+- The executor writes the seen file from what it holds in memory. Where
+  several executors share one pins file (stdio executors started from
+  the same settings), the file holds only the entries of the one that
+  wrote it last.
+  A seen file changed or moved away by hand while the executor runs is
+  written over at its next write: stop the executor first.
 
 ## What the tool server sends that answers nothing asked
 
