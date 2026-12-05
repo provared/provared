@@ -6226,7 +6226,8 @@ class, not each case: what the agent reads is what the executor wrote
 from what it read. (Note, after the second re-check: on a Node.js whose
 JSON reader reads one text in two ways, the reading written for the agent
 could differ from the reading the receipt named; X567 now checks that
-they are one value, and X571 states what is left. The rule is about
+they are one value; X571 and X576 state what is left and what closes it
+for names written with an escape. The rule is about
 message bodies: three headers and the status code still come from the
 upstream, X574.)
 What changes for a client: it no longer receives an error under an id it
@@ -6275,8 +6276,8 @@ comments.** An upstream's comment line is not handed on (X566). Where an
 upstream's event holds one, the executor sends the agent, before that
 event's lines, a fixed comment of its own: `: keep-alive` and a blank
 line, which a reader of events takes for no event, at most one every 15
-seconds (`KEEP_ALIVE_MS`) on one stream. It sends none on a timer of its
-own. Why: a server sends comments so that a quiet stream is not cut by a
+seconds (`KEEP_ALIVE_MS`; one second since X579) on one stream. It sends
+none on a timer of its own. Why: a server sends comments so that a quiet stream is not cut by a
 proxy or a client that ends idle connections; with X566 the agent's side
 saw no bytes at all until a message came, and a cut stream loses the
 answer to a call that ran. Sending one only where the upstream sent one
@@ -6311,20 +6312,21 @@ written as an escape, which must come back as `b`; and one text read
 twice, which must give the value it holds both times. Each case uses a
 first name of its own. Where either fails, one log line:
 `"event":"warning"`, `"code":"json-reader-fault"`, `"node"` (the
-version) and a message that says the executor compares every message
-twice, treats a disagreement as a message it could not read, so answers
-may be refused, and that where an earlier text or object has set the
-reader up, the first reading can itself be wrong. Why warn and not stop:
-X567 is the protection either way, and the plainest safe option keeps the
-executor running on a Node.js its `engines` accept, where stopping would
-refuse every user of such a Node.js at once, this project's own test
-runs on Windows among them. What is left, and stated: the fault is set
-up by any earlier text or object in the process with the same names in
-that place (a test showed an object written in the code doing it), and
-then the first reading is wrong too, so the receipt and the agent agree
-on a result that is not the one the server wrote. X567 cannot see that
-case, since both its readings are wrong in the same way. Node.js 24.19.0
-has the fault and 24.22.3 does not; no other version was tested.
+version) and a message that says what the fault is and, since X576,
+what the executor does about it. Why warn and not stop:
+stopping would refuse every user of such a Node.js at once, though its
+`engines` accept it, this project's own test runs on Windows among
+them. (As first written, this choice also said that X567 protects either
+way and that running on was the plainest safe option. The third
+re-check showed that "safe" said more than was shown: X567 cannot see a
+first reading that is wrong, and the reader can be set up by any text
+or object in the process, an earlier part of the same answer, the
+agent's own call and, over HTTP, another agent's call among them; then
+the receipt and the agent agree on a result, or the server is sent
+arguments, that no one wrote. X576 now closes that for names written
+with an escape, the only ones the fault is known to misread.) Node.js
+24.19.0 has the fault and 24.22.3 does not; no other version was
+tested.
 
 **X572. A call that was sent is never answered 1001. This changes
 released behaviour.** 1001 says the call was not sent. Where a call was
@@ -6367,6 +6369,75 @@ reading `"error": null` as no error, as X566 reads `"params": null`; a
 server that sends either is outside the JSON-RPC it claims, and the
 strict reader stays as it is.
 
+Choices made after the third re-check of X566 (5 December 2026):
+
+**X576. On a Node.js whose reader fails the start's test, no message
+with a member name written with an escape is read.** Where the start's
+test (X571) fails, the executor starts, and from then on, in that
+process, its strict reader refuses every message, the agent's or the
+server's, in which a member name holds a backslash between its quotes,
+at any depth (`escapedName`, one walk of the text, run after `JSON.parse`
+has accepted it and only on such a Node.js). An agent's such line or
+body is refused as its other unreadable ones are: -32600 with the words
+of `NAME_ESCAPED`, under its id where that can be found, and sent
+nowhere. A server's such answer to a call is one the executor could not
+read: 1002 with `UNREADABLE_NOT_HANDED`, a receipt that names that and
+no result. Its such answer to another request gets the executor's own
+error; its such request or notification is dropped. The log names it:
+`"code":"name-escaped"` on `client-line-refused`,
+`client-message-refused` and `server-line-not-read`, `"reason":
+"name-escaped"` on `server-answer-dropped`. It holds on every path that
+reads a message strictly: stdio, an HTTP body, an event, the stream the
+agent opens with GET, a local program, and the `tools` command, which
+now runs the test at its start too. Why: the third re-check showed that
+on Node.js 24.19.0 one answer can set the reader up for itself, the
+agent can with its own call, and over HTTP one agent can for another,
+changing what that agent is handed, what its receipt names and the
+arguments the upstream is sent, with its book intact; X567 cannot see
+it, since both readings are wrong alike. Every misread name it found
+held a backslash, so refusing those leaves the fault known today nothing
+to misread. On a Node.js whose reader passes, nothing changes, and the
+walk is not run. The other ways: stop the start unless a setting says
+to run (refuses every user of such a Node.js, though it has `engines`'
+leave); or a reader of names of the executor's own (the largest, and a
+second reader to keep right). Cost: on such a Node.js, a server whose
+writer writes names with escapes cannot be used for those messages.
+This replaces the reasoning of X571 that X567 protects either way.
+
+**X577. `check` reports the reader's fault, as a warning.** `check` runs
+the start's test and, where it fails, adds the same text the start logs
+to `warnings`: it names the Node.js version and says what the executor
+does about it. A warning and not a problem: problems are what keep the
+executor from starting, and it starts; with X576 its records hold on
+such a Node.js, at the cost of the messages it does not read. Why: the
+third re-check found `check`, which a person who sets the guard up
+runs, silent on 24.19.0.
+
+**X578. On stdio, the last catch asks whether the call was sent.** An
+error that leaves `handleCall` after the call was sent is marked so
+(`sent`), and stdio's last catch answers it 1002, with words that say
+the outcome is not known, and 1001 only where it was not sent; the
+agent is answered before the log line, which is written in a guard of
+its own. Why: the third re-check made the log throw once on the line
+`taken`, after the receipt was written, and the agent got 1001, against
+X572. HTTP's last catch already asked (`sentOn`).
+
+**X579. The executor's keep-alive: at most one a second.** `KEEP_ALIVE_MS`
+is 1,000, not 15,000. Why: an upstream that sends a comment every 14
+seconds, to stay under a proxy's 20, got one through every 28 seconds.
+At most one a second still makes a burst of comments one, and lets any
+interval a proxy needs through. The other way, one for each comment,
+lets an upstream make the executor write 14 bytes for each 3 of its
+own.
+
+**X580. The words of a refusal for an answer not read name every
+reason.** `UNREADABLE_NOT_HANDED` lists, among the reasons, a text read
+in two ways by this Node.js and a member name written with an escape on
+a Node.js whose reader fails the test, and says the log names the
+reason. Why: it listed four reasons, none of them the one the
+comparison of X567 gives. The text is a receipt's `provared.error`, so
+its fingerprint changes; X566 is not yet released.
+
 ### 16.4 What it does not do
 
 - It checks what the agent is shown, not what the upstream does: an
@@ -6398,9 +6469,14 @@ strict reader stays as it is.
   it can approve a definition.
 - Approving needs a restart (X547).
 - On a Node.js whose JSON reader fails the start's test (24.19.0 does),
-  a reader set up by an earlier text or object can read a server's answer
-  wrongly the first time too; the receipt and the agent then agree on a
-  result that is not the one the server wrote (X571).
+  the reader can be set up by any text or object in the process (an
+  earlier part of the same message, the agent's own call, another
+  agent's) to read a member name written with an escape wrongly the first
+  time too. The executor then reads no message with such a name (X576):
+  those are refused or dropped, not recorded, and a server whose writer
+  escapes names cannot be used for them. That rests on the fault
+  misreading only such names, as every misread name found so far did; a
+  reader at fault in another way would not be seen.
 - Over HTTP, three headers and the status code are the upstream's (X574);
   two loose forms of a response are not read (X575); the executor sends a
   keep-alive only where the upstream sent a comment (X568).
@@ -6460,12 +6536,31 @@ an event, on the stream the agent opens with GET, and in front of a local
 program; a call whose receipt cannot be written after it was sent, on
 stdio, and one whose answer's scrub throws, in front of a local program.
 Each test says which path it expects from the reader of the Node.js it
-runs on: on 24.19.0 the answer is refused as one the executor could not
-read, on 24.22.3 it reaches the agent whole; on both the receipt names
-what the agent was handed, no call is answered 1001, and the executor
-runs on. Each fails against the code before X567 on Node.js 24.19.0. In
+runs on: on 24.19.0 these inputs are refused as ones the executor could
+not read (since X576 because a name in them is written with an escape),
+on 24.22.3 they reach the agent whole; on both the receipt names what
+the agent was handed, no call is answered 1001, and the executor runs
+on. Each fails against the code before X567 on Node.js 24.19.0. In
 `test/strict.test.mjs`: the start's test of the reader (its answer, and
 the warning on stdio and over HTTP), the keep-alive and the log of an
 event of unknown lines beside a comment (X568, X569), and U+2028, U+2029
 and U+0085 in a filtered list and in a text the scrub wrote again
 (X570).
+
+Added after the third re-check, for X576 to X579, with the re-check's
+own inputs (`test/reader-names.test.mjs`, and the modes `one-answer` and
+`honest-escapes` of `test/reader-server.mjs`): one answer that sets the
+reader up for itself, the object that does so first, on stdio; the
+agent's own call with a name written with an escape, then an honest
+answer with `über` written as an escape, on stdio; over HTTP, agent
+alpha's such call, then agent beta's call to an honest upstream, then
+beta's arguments with `über` written as an escape; and `check`. Each
+says which path it expects from the Node.js it runs on: on 24.19.0 the
+agent's message is refused and sent nowhere, the answer is refused as
+one the executor could not read, and `check` warns; on 24.22.3
+everything is whole, the upstream is sent what beta wrote, the receipts
+name it, and `check` says nothing of the reader. Each fails against the
+code before X576 on Node.js 24.19.0. In `test/reader-stdio.test.mjs`, a
+log that throws once on the line `taken`, after the receipt was written:
+1002, not 1001 (X578). In `test/strict.test.mjs`, two upstream comments
+1.3 seconds apart give two keep-alives (X579).

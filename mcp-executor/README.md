@@ -136,12 +136,22 @@ https://github.com/provared/provared/security/advisories/GHSA-q53c-6wvv-gfj8,
 says which servers are affected and what to check; `CHANGELOG.md` in the
 repository has the details.
 
-It needs Node.js 24.7 or later. The JSON reader of Node.js 24.19.0 has a
-fault the executor guards against (it can read one text in two ways; see
-"What the tool server sends that answers nothing asked"): there, the executor warns at each
-start and may refuse some answers. Node.js 24.22.3 does not have the
-fault. No other version was tested for it; the executor tests its own
-reader at each start. It depends only on the `provared` library,
+It needs Node.js 24.7 or later; use one whose JSON reader passes the
+executor's test. The JSON reader of Node.js 24.19.0 has a fault: it can
+read a member name written with an escape (`\u00fc` for `ü`, say) as a
+name it read before. The executor tests its reader at each start, and
+`check` reports the result. Where the test fails, the executor warns in
+its log, starts, and reads no message, the agent's or the server's, in
+which a member name is written with an escape: an agent's such call is
+refused, a server's such answer to a call gets error 1002 and a receipt
+that names no result, and its other such messages are dropped. Node.js
+24.22.3 does not have the fault;
+no other version was tested for it. Version 0.6.0 of the executor does
+not do this, and on a Node.js with the fault can read such a name
+wrongly: run on 24.19.0 after an agent's call that set the reader up,
+its receipt named arguments the agent did not write and a result other
+than the one the agent was handed (see "What the tool server sends that
+answers nothing asked"). It depends only on the `provared` library,
 at exactly version 0.9.0: its receipts name
 `provared.tool-name` and `provared.tool-result`, which the format reserved
 in 0.7.0 and which a checker of 0.5.0 or 0.6.0 refuses (0.4.0 and
@@ -1687,18 +1697,38 @@ logged (`server-line-failed`, `server-event-failed`,
 call is then answered 1002, and another request gets the executor's own
 error, or the end of its stream where events had begun.
 
-The check is needed because the JSON reader of some Node.js releases
-reads one text in two ways: Node.js 24.19.0 can read a member name
-written with an escape as a name it saw before in that place, so that
+The check is needed because the JSON reader of one known Node.js
+release, 24.19.0, reads one text in two ways: it can read a member name
+written with an escape as a name it read before in that place, so that
 the first and second readings of one answer differ; Node.js 24.22.3 does
-not. At each start the executor tests its reader with two small texts,
-and where the test fails it writes a warning to the log
-(`"code":"json-reader-fault"`, with the Node.js version) and starts all
-the same. On such a Node.js some honest answers may be refused, and one
-limit remains: where an earlier text or object in the executor's process
-has set the reader up, the first reading can itself be wrong, and the
-receipt and the agent then agree on a result that is not the one the
-server wrote. Use a Node.js whose reader passes the test.
+not. What sets the reader up can be any text or object in the executor's
+process: an earlier part of the same answer, an earlier message of the
+server's, the agent's own call, or, over HTTP, another agent's call. The
+first reading can then be wrong too, and the comparison cannot see that,
+since both readings are wrong in the same way: the receipt and the agent
+would agree on a result, or on arguments, that no one wrote.
+
+So at each start the executor tests its reader: it reads two cases (an
+object read after another that sets the reader up, and one text read
+twice), and where either gives a wrong value it writes a warning to the
+log (`"event":"warning"`, `"code":"json-reader-fault"`, with the Node.js
+version), and `check` gives the same warning. It starts all the same,
+and from then on reads no message, the agent's or the server's, in
+which a member name is written with an escape (a backslash between the
+quotes of a name, at any depth). An agent's such message is refused
+(-32600, logged `client-line-refused` or `client-message-refused` with
+`"code":"name-escaped"`) and sent nowhere; a server's such answer to a
+call gets 1002 and a receipt that names no result; a server's such
+answer to another request gets the executor's own error; its other such
+messages are dropped. Each is logged with `name-escaped` as the
+`"code"` or `"reason"`. Every name the fault has been seen to misread
+was written with an escape, so what the executor reads is then what was
+written, as far as the fault is known (a reader at fault in another way
+would not be seen). What this costs: on such a Node.js, the messages of
+a server whose JSON writer writes names with escapes (some write letters
+beyond ASCII so by default) are not read. On a Node.js whose reader
+passes the test, nothing of this applies. Use a Node.js whose reader
+passes the test.
 
 Any other response, an
 error answer under an id the executor did not give (or none) included,
@@ -1749,8 +1779,9 @@ An upstream's comment lines (those that begin with a colon), which a
 server sends to keep a quiet stream from being taken for a dead one, do
 not reach the agent. Where an upstream sends one, the executor sends the
 agent its own in its place: the line `: keep-alive` and a blank line, at
-most one every 15 seconds on one stream. It sends none on a timer of its
-own. An event with no data whose other lines the executor does not keep
+most one a second on one stream, so that comments the upstream sends a
+second or more apart each give one, and the quiet time it chose goes
+through. It sends none on a timer of its own. An event with no data whose other lines the executor does not keep
 (a field it does not know, say) goes no further and is logged as
 `"event":"server-event-dropped"`, `"reason":"no-data"`.
 
@@ -1843,17 +1874,18 @@ error, `cache-control` is its own `no-store`); the status text is not copied, an
    the stub's fingerprint in `data`. A line from the server that is not one
    JSON object (a batch, a bare value), or that names `id` twice at its
    top level, is not a message: it is dropped and logged, matched with no
-   call, and the call ends by the timeout with a "no answer" receipt. Code 1001 means the call was not sent: the executor
-   could not record it, is stopped, or has too many calls waiting. A call
-   that was sent is never answered 1001: where its receipt cannot be
-   written, or anything else fails after it was sent, the client gets the
-   server's answer, or 1002. The
+   call, and the call ends by the timeout with a "no answer" receipt. The
    same holds for a line the executor cannot read as a message for another
    reason (not UTF-8, not JSON) whose top-level `id` it cannot find; a
-   server line over 16 MiB is dropped. A request other than a tool call that the server never
+   server line over 16 MiB is dropped. Code 1001 means the call was not
+   sent: the executor could not record it, is stopped, or has too many
+   calls waiting. A call that was sent is not answered 1001: where its
+   receipt cannot be written, or anything else fails after it was sent
+   (on stdio, in the last catch too), the client gets the server's answer,
+   or 1002. A request other than a tool call that the server never
    answers is forgotten after 1,000 such requests have piled up, the
-   oldest first; its answer, if it ever comes, is handed on under the
-   executor's id, which the client does not know and ignores.
+   oldest first; its answer, if it ever comes, is dropped and logged
+   (`server-answer-dropped`, `not-in-flight`).
 
 One tool call goes through the stub writer at a time; other messages pass
 through at once. A long tool call delays the next tool call.
@@ -2513,11 +2545,15 @@ again once no call waits.
   tool that does more than its name says is recorded under the rule's
   action.
 - **A Node.js whose JSON reader is at fault.** A receipt's result is the
-  server's answer as the executor's reader read it. On a Node.js that
-  fails the start's test of the reader (24.19.0 does), a reader set up
-  by an earlier text or object can misread a member name written with an
-  escape, and the receipt and the agent then agree on a result that is
-  not the one the server wrote. Use a Node.js whose reader passes.
+  server's answer as the executor's reader read it, and its arguments
+  the agent's call as that reader read it. On a Node.js that fails the
+  start's test of the reader (24.19.0 does), the executor reads no
+  message in which a member name is written with an escape, the only
+  names the fault is known to misread; such messages are refused or
+  dropped, not recorded. That rests on what the fault is known to do (in
+  the tests and in a re-check's 88,368 made-up messages, every misread
+  name held a backslash); a reader at fault in some other way would not
+  be seen. Use a Node.js whose reader passes.
 - **Retries.** Each `tools/call` is one receipt, including each retry of a
   call that asked for more input (`resultType: "input_required"`), and
   each counts against totals and counts.
