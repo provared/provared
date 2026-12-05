@@ -14,7 +14,7 @@
 import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { KILL_WAIT, OUTPUT_WAIT, OWN_GROUP, SERVER_ENDED, groupLeft, isObject, signalProgram } from './executor.mjs';
-import { CODES, MAX_LINE_BYTES, idKey, oneLine, readLines, readServerMessage, topLevelId, unsafeInteger, writtenAgain } from './jsonrpc.mjs';
+import { CODES, MAX_LINE_BYTES, idKey, oneLine, readLines, readServerMessage, topLevelId, unsafeInteger, writtenChecked } from './jsonrpc.mjs';
 
 /** The most sessions, each with a program of its own, one agent may have at once, unless the settings say otherwise ("sessions.max"). */
 export const SESSIONS_MAX = 8;
@@ -228,8 +228,8 @@ export function openLocalSessions({ settings, env, credentialNames, log, serverS
       if (entry?.kind === 'call') {
         const call = entry.call;
         if (call.state !== 'sent' || !call.settle) return dropped(session, 'late-answer-dropped');
-        if (Object.hasOwn(m, 'result')) return call.settle({ kind: 'answer', text: read.text, result: m.result, unsafe: unsafeInteger(read.text) !== null });
-        return call.settle({ kind: 'server-error', text: read.text, errorText: `The tool server answered with an error: ${JSON.stringify(m.error)}` });
+        if (Object.hasOwn(m, 'result')) return call.settle({ kind: 'answer', text: read.text, message: m, result: m.result, unsafe: unsafeInteger(read.text) !== null });
+        return call.settle({ kind: 'server-error', text: read.text, message: m, errorText: `The tool server answered with an error: ${JSON.stringify(m.error)}` });
       }
       if (entry) {
         session.waiting.delete(m.id);
@@ -241,7 +241,10 @@ export function openLocalSessions({ settings, env, credentialNames, log, serverS
     }
     // A request or a notification of the program's own goes on the session's stream, where the agent has one open.
     if (counted(session)) return;
-    if (!session.toStream?.(writtenAgain(read.text))) dropped(session, 'server-message-dropped', { method: String(m.method).slice(0, 80) });
+    // Written again and read back (X567): one that does not read back as what was read is dropped as one not read.
+    const written = writtenChecked(read);
+    if (written === null) return dropped(session, 'server-line-not-read', { code: 'read-differently' });
+    if (!session.toStream?.(written)) dropped(session, 'server-message-dropped', { method: String(m.method).slice(0, 80) });
   }
 
   /** Start a session's program. */
@@ -291,7 +294,14 @@ export function openLocalSessions({ settings, env, credentialNames, log, serverS
     }
     child.stdin.on('error', (e) => log({ event: 'server-stdin-error', agent, error: e.code ?? e.message }));
     readLines(child.stdout, {
-      onLine: (line) => fromProgram(session, line),
+      // No line of the program's ends the executor: what throws in handling one is logged, and the line goes no further (X567).
+      onLine: (line) => {
+        try {
+          fromProgram(session, line);
+        } catch (e) {
+          log({ event: 'server-line-failed', agent: session.agent, error: String(e?.message ?? e).slice(0, 200) });
+        }
+      },
       onTooLong: (length) => dropped(session, 'server-line-dropped', { code: 'too-long', length }),
       onEnd: () => {},
     });

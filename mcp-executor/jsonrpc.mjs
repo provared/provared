@@ -373,10 +373,115 @@ export function readServerMessage(line) {
  * is not in it (X566).
  */
 export function writtenAgain(text, id) {
-  const value = JSON.parse(text, (k, v, context) => (typeof v === 'number' ? JSON.rawJSON(context.source) : v));
+  return oneLine(JSON.stringify(valueAgain(text, id)));
+}
+
+/** The value writtenAgain writes: "text" read again with every number as written, "id" put in, a "params" of null left out. Throws as JSON.parse does. */
+function valueAgain(text, id) {
+  const value = exactValue(text);
   if (id !== undefined) value.id = id;
   if (Object.hasOwn(value, 'method') && value.params === null) delete value.params;
-  return oneLine(JSON.stringify(value));
+  return value;
+}
+
+/** A JSON text read with every number kept as written (JSON.rawJSON, X51). Throws as JSON.parse does. */
+export function exactValue(text) {
+  return JSON.parse(text, (k, v, context) => (typeof v === 'number' ? JSON.rawJSON(context.source) : v));
+}
+
+/**
+ * Whether two JSON values are the same value, as RFC 8785 would write them
+ * (X567): the same type; numbers equal as numbers (a number kept as written
+ * with JSON.rawJSON counts as the number it reads as, and -0 as 0); texts
+ * equal; lists of the same length, item by item; objects with the same set
+ * of names, the order not counting, name by name. It walks with a list of
+ * its own and calls nothing that calls itself.
+ */
+export function sameJson(a, b) {
+  const plain = (v) => (v !== null && typeof v === 'object' && JSON.isRawJSON(v) ? Number(v.rawJSON) : v);
+  const pairs = [[a, b]];
+  while (pairs.length > 0) {
+    const [first, second] = pairs.pop();
+    const x = plain(first);
+    const y = plain(second);
+    if (x === null || y === null || typeof x !== 'object' || typeof y !== 'object') {
+      if (x !== y) return false;
+      continue;
+    }
+    if (Array.isArray(x) !== Array.isArray(y)) return false;
+    if (Array.isArray(x)) {
+      if (x.length !== y.length) return false;
+      for (let i = 0; i < x.length; i++) pairs.push([x[i], y[i]]);
+      continue;
+    }
+    const names = Object.keys(x);
+    if (names.length !== Object.keys(y).length) return false;
+    for (const name of names) {
+      if (!Object.hasOwn(y, name)) return false;
+      pairs.push([x[name], y[name]]);
+    }
+  }
+  return true;
+}
+
+/**
+ * The executor's own text of a message for the agent, checked (X567):
+ * "value" written on one line, then read back with the strict reader of the
+ * server's messages, and given only where what is read back is the same
+ * value as "expected" (by default "value" itself: the value the receipt, or
+ * the filter, used). Null where it is not, where the reader refuses it, or
+ * where anything throws: the message is then one the executor could not
+ * read. A sound JSON reader always reads back what JSON.stringify wrote;
+ * this holds the executor to it on a reader that does not.
+ */
+export function agentText(value, expected = value) {
+  try {
+    const out = oneLine(JSON.stringify(value));
+    const again = readServerMessage(Buffer.from(out));
+    return !again.refused && sameJson(again.message, expected) ? out : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * writtenAgain, checked (X567): the message "read" (as readServerMessage
+ * gave it: its text and the value read from it, which a receipt or a filter
+ * uses) written again under "id" where it is given, and read back; its text
+ * where that is the value read, with "id" in place of the sender's, and
+ * null otherwise, or where anything throws.
+ */
+export function writtenChecked(read, id) {
+  try {
+    return agentText(valueAgain(read.text, id), id === undefined ? read.message : { ...read.message, id });
+  } catch {
+    return null;
+  }
+}
+
+let readerChecks = 0;
+
+/**
+ * The start's check of the JSON reader (X567): one text read twice must
+ * give the same value, the value it holds. Some Node.js releases (24.19.0
+ * among them) read a member name written with an escape as a name seen
+ * before in that place, so that one text read twice gives two values (the
+ * second re-check's case 8). Gives null where the reader is sound, or what
+ * was wrong. Each check uses a name of its own, so that no earlier check
+ * has set the reader up for it.
+ */
+export function jsonReaderFault() {
+  const name = `provared-reader-check-${process.pid}-${readerChecks++}`;
+  const text = `[{"${name}":1,"\\u0062":2},{"${name}":1,"\\\\":2}]`;
+  const want = JSON.stringify([{ [name]: 1, b: 2 }, { [name]: 1, '\\': 2 }]);
+  try {
+    const first = JSON.stringify(JSON.parse(text));
+    const second = JSON.stringify(JSON.parse(text));
+    if (first === want && second === want) return null;
+    return `This Node.js (${process.version}) reads one JSON text two ways: a member name written with an escape is read as another name seen before. The executor checks each message it writes for the agent against what it read, and hands on none that differs; but use a Node.js whose reader is sound.`;
+  } catch (e) {
+    return `This Node.js (${process.version}) could not read the executor's test of its JSON reader (${e.message}).`;
+  }
 }
 
 function readStrictly(line, { strictNumbers = true, elements = MAX_ELEMENTS, nullParams = false } = {}) {

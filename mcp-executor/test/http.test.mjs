@@ -94,8 +94,10 @@ test('both eras pass through; sessions are kept; tools/list is filtered as JSON 
     assert.equal(stream.type.split(';')[0], 'text/event-stream');
     assert.deepEqual(stream.events.map((e) => e.method ?? 'response'), ['notifications/progress', 'notifications/message', 'response'], 'each event is forwarded as it arrives, then the response');
     assert.equal(stream.json.id, 's-1');
-    assert.ok(stream.rawEvents[1].startsWith('id: ev-2\n') && !stream.rawEvents[1].includes(': a comment'), 'the event is the executor\'s own: its id line kept, the comment left out (X566)');
-    assert.ok(stream.rawEvents[2].startsWith('id: ev-3\n'), 'the response keeps its event id');
+    // The upstream's comment is not handed on; the executor's own keep-alive comes in its place (X568), before the event that held it.
+    assert.equal(stream.rawEvents[1], ': keep-alive', 'the keep-alive is the executor\'s own fixed comment (X568)');
+    assert.ok(stream.rawEvents[2].startsWith('id: ev-2\n') && !stream.body.includes(': a comment'), 'the event is the executor\'s own: its id line kept, the comment left out (X566)');
+    assert.ok(stream.rawEvents[3].startsWith('id: ev-3\n'), 'the response keeps its event id');
     assert.ok(!stream.body.includes(TOKEN) && stream.body.includes(CREDENTIAL_REMOVED), 'the credential is taken out of every event');
     const fail = await call(w, 'alpha', 'fail', {});
     assert.equal(fail.json.result.isError, true);

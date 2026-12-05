@@ -32,9 +32,9 @@ import { basename, delimiter, dirname, isAbsolute, resolve } from 'node:path';
 import { argumentsFingerprint, checkBook, countersign, denialCodes, entryLine, fingerprint, fromBase64url, identifierFingerprint, openRecorder, randomId, thumbprint } from 'provared';
 import { countersignatureFingerprint, loadCopyKey, openCopy, readCopy, stubIsSending, unfinished } from './copy.mjs';
 import { aboutSlip, bookFile, loadKeyFile, readIfThere, slipFrom, untilFree } from './files.mjs';
-import { CODES, MAX_LINE_BYTES, foldName, idKey, isId, misspelt, notificationLine, oneLine, readLines, readMessage, readServerMessage, repeatedName, responseLine, responseText, spliceId, topLevelId, unsafeInteger, writtenAgain } from './jsonrpc.mjs';
+import { CODES, MAX_LINE_BYTES, agentText, exactValue, foldName, idKey, isId, jsonReaderFault, misspelt, notificationLine, oneLine, readLines, readMessage, readServerMessage, repeatedName, responseLine, responseText, sameJson, spliceId, topLevelId, unsafeInteger, writtenChecked } from './jsonrpc.mjs';
 import { LOCK_WAIT_MS, lockFiles } from './lock.mjs';
-import { TOOL_CHANGED_ACTION, TOOL_PIN_DOCUMENT, describePins, exactly, loadPins, pinWarnings, pinnedTools, refusedAsChanged } from './pins.mjs';
+import { TOOL_CHANGED_ACTION, TOOL_PIN_DOCUMENT, describePins, loadPins, pinWarnings, pinnedTools, refusedAsChanged } from './pins.mjs';
 import { RULES_DOCUMENT, RULE_DOCUMENT, RULES_ENTRY_PREFIX, TOOL_NAME, lookUp, readPointer, readRules, rulesFingerprint, statesContentRules, testCall } from './rules.mjs';
 import { RECORDER_NAME } from './sealer-client.mjs';
 import { HTTP_STAMP_WARNING, STAMP_LONG, SEALER_BEHIND, SEALER_MAX_UNSENT, SEALER_MAX_UNSENT_MAX, SEALER_TIMEOUT, SEALER_TIMEOUT_MAX, SEALER_TIMEOUT_MIN, centralSealer, loadRecorder, localSealer, readRecorderKeyFile, readStampSettings, stampContext, stampFor, stampHook, stampWithoutAuthority } from './sealing.mjs';
@@ -1698,13 +1698,9 @@ export function serverIds() {
  */
 export function filteredList(text, m, clientId, settings, pins = null, agent = null) {
   if (!Object.hasOwn(m, 'result') || !isObject(m.result) || !Array.isArray(m.result.tools)) return null;
-  // Read again with every number kept as the server wrote it, so that filtering changes nothing else.
-  let exact;
-  try {
-    exact = exactly(text);
-  } catch {
-    exact = m;
-  }
+  // Read again with every number kept as the server wrote it, so that filtering changes nothing else; and that reading must be the value read first, which the strict reader checked (X567).
+  const exact = exactAs(text, m);
+  if (exact === null) return null;
   // The pinned tools first, on the whole page, so that a ruled tool listed twice is seen twice (X542).
   const listed = pins ? pinnedTools(exact.result.tools, settings, pins, agent) : exact.result.tools;
   // A tool with a second name in other capitals ("Name") is not shown, and a second list ("Tools") is left out: a client that ignores capitals would read those, and not what was filtered here (X241).
@@ -1714,7 +1710,26 @@ export function filteredList(text, m, clientId, settings, pins = null, agent = n
     return !settings.hideUnlisted;
   });
   const rest = Object.fromEntries(Object.entries(exact.result).filter(([name]) => name === 'tools' || foldName(name) !== 'tools'));
-  return { text: JSON.stringify({ ...exact, id: clientId, result: { ...rest, tools: shown } }), hidden: exact.result.tools.length - shown.length };
+  // Written on one line and read back: the list the agent is given is the one the filter made, or none (X567).
+  const value = { ...exact, id: clientId, result: { ...rest, tools: shown } };
+  const written = agentText(value);
+  if (written === null) return null;
+  return { text: written, value, hidden: exact.result.tools.length - shown.length };
+}
+
+/**
+ * "text" read again with every number kept as written (exactValue), where
+ * that reading is the value "m" read from it first; null where it is not,
+ * or where reading throws (X567). A filter works on what this gives, so
+ * that what it writes and what it judged are one value.
+ */
+export function exactAs(text, m) {
+  try {
+    const exact = exactValue(text);
+    return sameJson(exact, m) ? exact : null;
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -1730,12 +1745,14 @@ export function filteredList(text, m, clientId, settings, pins = null, agent = n
  *   forward(id, serverId, text)  an unlisted call sent on unchecked ("unlisted": "forward")
  *   track(call), untrack(call)   hold a call while it is in flight
  * The transport settles the outcome with call.settle(outcome), once:
- * {kind: 'answer', text, result, unsafe}, {kind: 'server-error', text,
- * errorText}, {kind: 'unreadable'} or {kind: 'error', text, code}. "text"
- * is the server's message as readServerMessage read it, which goes to the
- * client written afresh under the client's id (writtenAgain); of an
- * unreadable answer nothing goes, and the client is given the executor's
- * own error (X566).
+ * {kind: 'answer', text, message, result, unsafe}, {kind: 'server-error',
+ * text, message, errorText}, {kind: 'unreadable'} or {kind: 'error', text,
+ * code}. "text" and "message" are the server's message as
+ * readServerMessage read it; it goes to the client written afresh under the
+ * client's id, and read back before the receipt is written (writtenChecked):
+ * where it does not read back as "message", the outcome is 'unreadable'
+ * (X567). Of an unreadable answer nothing goes, and the client is given the
+ * executor's own error (X566).
  */
 export function callCore({ settings, content, pins = null, executorKeys, now }) {
   // The rules file in force, named in every receipt and denial by its fingerprint.
@@ -1881,6 +1898,14 @@ export function callCore({ settings, content, pins = null, executorKeys, now }) 
                 }, settings.timeout);
                 if (!link.send(call, forwarded)) call.settle({ kind: 'error', text: 'The tool server has ended, so the call could not be sent. Whether any of it reached the server is not known.', code: CODES.noAnswer });
               });
+              // The server's answer is written for the agent now, before the receipt, and read back: where what the agent would be given is not the value the receipt names, or anything throws, the answer is one the executor could not read (X567).
+              if (outcome.kind === 'answer' || outcome.kind === 'server-error') {
+                const written = writtenChecked({ text: outcome.text, message: outcome.message }, id);
+                if (written === null) {
+                  log({ event: 'server-answer-dropped', reason: 'read-differently', matched: 'call', call: callId });
+                  outcome = { kind: 'unreadable' };
+                } else outcome = { ...outcome, written };
+              }
               return outcome;
             },
             {
@@ -1945,7 +1970,7 @@ export function callCore({ settings, content, pins = null, executorKeys, now }) 
         }
         if (sent) {
           agent.stop(`a call was sent and its receipt could not be written (${e.message}).`, 'receipt-not-written');
-          if (outcome && (outcome.kind === 'answer' || outcome.kind === 'server-error')) link.answer(writtenAgain(outcome.text, id));
+          if (outcome && (outcome.kind === 'answer' || outcome.kind === 'server-error') && typeof outcome.written === 'string') link.answer(outcome.written);
           else answerError(CODES.notRecorded, 'The executor could not write the receipt of this call.');
           return;
         }
@@ -1980,8 +2005,8 @@ export function callCore({ settings, content, pins = null, executorKeys, now }) 
       if (outcome.kind === 'error') answerError(outcome.code ?? CODES.noAnswer, outcome.text, { 'red.prova/stub': done.stub.fingerprint });
       // An answer that could not be read strictly is not handed on: the agent is told so, under its id (X566).
       else if (outcome.kind === 'unreadable') answerError(CODES.noAnswer, UNREADABLE_NOT_HANDED, { 'red.prova/stub': done.stub.fingerprint });
-      // The server's answer, written afresh by the executor from what it read, under the agent's id (X566).
-      else link.answer(writtenAgain(outcome.text, id));
+      // The server's answer, written afresh by the executor from what it read, under the agent's id, and read back before the receipt (X566, X567).
+      else link.answer(outcome.written);
     } finally {
       if (call.timer) clearTimeout(call.timer);
       calls.delete(key);
@@ -2018,6 +2043,9 @@ export async function openExecutor(config, more = {}) {
   const p = await prepare(config, root, { now, offline, lockWait: more.lockWait });
   const { settings, about, content } = p;
   for (const w of p.warnings) log({ event: 'warning', message: w });
+  // The JSON reader is checked at each start; a fault is warned of, and the check of each message written for the agent is what protects (X567).
+  const readerFault = jsonReaderFault();
+  if (readerFault) log({ event: 'warning', code: 'json-reader-fault', node: process.version, message: readerFault });
   let agent;
   try {
     // A command at work on the files (offline) is not a start: it writes no late receipt by itself.
@@ -2121,8 +2149,11 @@ export async function openExecutor(config, more = {}) {
 
     const answerError = (id, code, message, data) => toClient(responseLine(id, { error: { code, message, ...(data === undefined ? {} : { data }) } }));
 
-    /** A response the server sent under the executor's id and the executor read strictly ("text", as readServerMessage gave it), written afresh under the client's id (X566). */
-    const forClient = (text, id) => Buffer.from(`${writtenAgain(text, id)}\n`);
+    /** A message the server sent and the executor read strictly ("read", as readServerMessage gave it), written afresh under "id" where it is given, and read back; null where it did not read back as what was read (X566, X567). */
+    const forClient = (read, id) => {
+      const text = writtenChecked(read, id);
+      return text === null ? null : Buffer.from(`${text}\n`);
+    };
 
     // The link the shared call handling uses: one line per message each way.
     const newServerId = serverIds();
@@ -2221,8 +2252,16 @@ export async function openExecutor(config, more = {}) {
       log({ event: 'tools-list-not-read' });
       answerError(entry.id, CODES.internal, LIST_NOT_READ);
     };
+    // No line of the server's ends the executor: what throws in handling one is logged, and the line goes no further (X567).
+    const guarded = (handle) => (line) => {
+      try {
+        handle(line);
+      } catch (e) {
+        log({ event: 'server-line-failed', error: String(e?.message ?? e).slice(0, 200) });
+      }
+    };
     readLines(child.stdout, {
-      onLine: (line) => {
+      onLine: guarded((line) => {
         const read = readServerMessage(line);
         if (read.refused) {
           // Not a message the executor can read strictly: nothing of it goes to the
@@ -2258,8 +2297,8 @@ export async function openExecutor(config, more = {}) {
             const call = entry.call;
             if (call.state === 'sent' && call.settle) {
               const unsafe = unsafeInteger(read.text) !== null;
-              if (Object.hasOwn(m, 'result')) call.settle({ kind: 'answer', text: read.text, result: m.result, unsafe });
-              else call.settle({ kind: 'server-error', text: read.text, errorText: `The tool server answered with an error: ${JSON.stringify(m.error)}` });
+              if (Object.hasOwn(m, 'result')) call.settle({ kind: 'answer', text: read.text, message: m, result: m.result, unsafe });
+              else call.settle({ kind: 'server-error', text: read.text, message: m, errorText: `The tool server answered with an error: ${JSON.stringify(m.error)}` });
               return;
             }
             log({ event: 'late-answer-dropped', id: m.id });
@@ -2274,21 +2313,27 @@ export async function openExecutor(config, more = {}) {
             if (filtered) {
               forget(m.id);
               if (filtered.hidden) log({ event: 'tools-hidden', hidden: filtered.hidden });
-              return toClient(Buffer.from(`${filtered.text}\n`));
+              return toClient(Buffer.from(`${oneLine(filtered.text)}\n`));
             }
             // A result that is not a list of tools as the executor reads one (no "tools", or not a list). The server's own error goes on, written afresh.
             if (Object.hasOwn(m, 'result')) return listNotRead(m.id, entry);
           }
           if (entry) {
             forget(m.id);
-            return toClient(forClient(read.text, entry.id));
+            const out = forClient(read, entry.id);
+            if (out) return toClient(out);
+            // Written again, it did not read back as what was read (X567): the request is answered with the executor's own error.
+            log({ event: 'server-line-not-read', code: 'read-differently', matched: entry.kind, dropped: true });
+            return answerError(entry.id, CODES.internal, NOT_ITS_ANSWER);
           }
           // A response under an id the executor did not give, or no longer holds, answers nothing the agent asked through the executor: a server could otherwise answer under an id it guesses the agent's client uses, past the filter of the list. An error too: it could stand in for the answer to a call (X561, X566).
           return log({ event: 'server-answer-dropped', reason: 'not-in-flight' });
         }
-        // A request or a notification of the server's own, written afresh (X566).
-        toClient(Buffer.from(`${writtenAgain(read.text)}\n`));
-      },
+        // A request or a notification of the server's own, written afresh and read back (X566, X567); dropped where it did not read back as what was read.
+        const out = forClient(read);
+        if (out) return toClient(out);
+        log({ event: 'server-line-not-read', code: 'read-differently', dropped: true });
+      }),
       onTooLong: (length) => log({ event: 'server-line-dropped', code: 'too-long', length }),
       onEnd: () => {},
     });
