@@ -59,7 +59,7 @@ npm install -g provared-mcp-executor   # Node.js 24.22.1 or a later 24, or 26 or
 ```
 
 **Use version 0.7.0 or later.** Every version up to 0.6.0 has two
-weaknesses fixed in 0.7.0 ([the security advisory](<advisory link>)): a
+weaknesses fixed in 0.7.0 ([the security advisory](https://github.com/provared/provared/security/advisories/GHSA-xvx9-8qfm-q3f5)): a
 tool server could answer under an id the guard did not give, and so show
 the agent tools the guard hides, or a result its receipt does not name;
 and, on the earlier Node.js 24 and 25 versions tried, a receipt could
