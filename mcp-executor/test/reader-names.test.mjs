@@ -9,7 +9,8 @@
 // (24.22.3) the same tests take the normal path: everything whole. Each test
 // says which path it expects from the reader of the Node.js it runs on, so
 // none is skipped. This file uses nothing that came with X576, so that it
-// can be run against the code before it. Each expected value is built only
+// can be run against the code before it (the last test, of the words of
+// the refusal and the warning, imports them inside itself). Each expected value is built only
 // after the call: an object of this process with the same names in that
 // place sets up a faulty reader as an earlier text does.
 import './local-library.mjs'; // first: "provared" is this repository's own library
@@ -204,4 +205,38 @@ test(`fix 3: "check" reports the reader's fault as a warning that names the Node
     assert.ok(named[0].includes(process.version), 'it names the version');
     assert.match(named[0], /reads no message, the agent's or the server's, in which a member name is written with an escape/);
   } else assert.deepEqual(named, []);
+});
+
+test(`L1 of the fourth re-check, ls-name, stdio: an honest answer with U+2028 in a member name, written as itself, is refused as one read in two ways where the reader is at fault, or reaches the agent whole (${PATH})`, async () => {
+  const w = await readerWorld('separator-name');
+  await openWorld(w);
+  try {
+    assert.deepEqual((await w.client.request('tools/list', {}, { id: 1 })).result.tools, [APPROVED]);
+    const called = await w.client.call('echo', { ref: 'B' }, { id: 2 });
+    const [receipt] = (await stubsOf(w.executor.writer.book(), w.settings.agent.issuerKeys)).slice(-1);
+    if (FAULTY) {
+      await refusedAsUnreadable(called, receipt, 'separator-name');
+      // The executor's own text writes U+2028 as an escape, and its reading back refuses that: the log says read-differently, not name-escaped.
+      assert.ok(w.logs.some((e) => e.event === 'server-answer-dropped' && e.reason === 'read-differently' && e.matched === 'call'), JSON.stringify(w.logs.filter((e) => e.event?.startsWith('server-'))).slice(0, 400));
+    } else {
+      const wrote = { content: [{ type: 'text', text: 'ran' }], structuredContent: { ref: 'A', 'a b': '5 GBP' } };
+      assert.deepEqual(called.result, wrote, 'the result whole');
+      assert.equal(receipt['provared.tool-result'], await argumentsFingerprint(wrote));
+    }
+  } finally {
+    await w.close();
+  }
+});
+
+test('L1 and L2 of the fourth re-check: the refusal of a name written with an escape names the way out for a name no writer can write without one, and the start\'s warning no longer says every other message is read as on any Node.js', async () => {
+  const { NAME_ESCAPED, jsonReaderFault } = await import('../jsonrpc.mjs');
+  assert.match(NAME_ESCAPED, /a quote mark, a backslash or a control character cannot be written so/);
+  assert.match(NAME_ESCAPED, /run on a Node\.js whose JSON reader passes its test/);
+  const warning = jsonReaderFault();
+  if (FAULTY) {
+    assert.ok(warning !== null);
+    assert.doesNotMatch(warning, /read as on any Node\.js/);
+    assert.match(warning, /U\+2028, U\+2029 or U\+0085 in a member name is not handed on either/);
+    assert.match(warning, /as far as the fault is known/);
+  } else assert.equal(warning, null);
 });

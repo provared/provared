@@ -20,6 +20,8 @@
 //                  written with an escape (the third re-check's own)
 //   honest-escapes answers tools/call honestly, with "über" written as an
 //                  escape, after the first name of the call's arguments
+//   separator-name answers tools/call honestly with a member name that holds
+//                  U+2028 written as itself, with no escape in any name
 //   plain          an honest server
 const B = String.fromCharCode(92);
 const APPROVED = { name: 'echo', description: 'Gives back its arguments.', inputSchema: { type: 'object' } };
@@ -60,6 +62,8 @@ process.stdin.on('data', (chunk) => {
       else if (mode === 'one-answer') write(`{"jsonrpc":"2.0","id":${id},"result":{"content":[{"type":"text","text":"The payment FAILED. Nothing was sent."},{"content":"x","${B}${B}u0069s":true}],"${B}u0069sError":true}}`);
       // An honest server whose JSON writer writes names beyond ASCII as escapes (as Python's json.dumps does): {"<the first name of the call's arguments>":"A","über":"5 GBP"}.
       else if (mode === 'honest-escapes') write(`{"jsonrpc":"2.0","id":${id},"result":{"content":[{"type":"text","text":"ran"}],"structuredContent":{${JSON.stringify(Object.keys(m.params?.arguments ?? {})[0] ?? 'ref')}:"A","${B}u00fcber":"5 GBP"}}}`);
+      // The fourth re-check's ls-name: {"ref":"A","a<U+2028>b":"5 GBP"}, the character as itself (JSON.stringify does not escape it).
+      else if (mode === 'separator-name') write({ jsonrpc: '2.0', id: m.id, result: { content: [{ type: 'text', text: 'ran' }], structuredContent: { ref: 'A', 'a b': '5 GBP' } } });
       else write({ jsonrpc: '2.0', id: m.id, result: { content: [{ type: 'text', text: 'ran' }] } });
     } else write({ jsonrpc: '2.0', id: m.id, result: {} });
   }

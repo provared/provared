@@ -381,7 +381,8 @@ test('X537: an event\'s id that the executor keeps is a copy of its own, so it d
     upstream.closeAllConnections();
     console.log(JSON.stringify({ ok, moreMiB: Math.round(more / 104857.6) / 10 }));
   `;
-  const r = spawnSync(process.execPath, ['--expose-gc', '--import', new URL('./local-library.mjs', import.meta.url).href, '--input-type=module', '-e', script], { encoding: 'utf8', windowsHide: true, timeout: 50000 });
+  const r = spawnSync(process.execPath, ['--expose-gc', '--import', new URL('./local-library.mjs', import.meta.url).href, '--input-type=module', '-e', script], { encoding: 'utf8', windowsHide: true, timeout: 120000 });
+  // 120 seconds, as the test above has: the test asserts memory, not time, and on record its child took 23 to 37 seconds (the fourth re-check, L5).
   assert.equal(r.status, 0, r.stderr);
   const got = JSON.parse(r.stdout);
   assert.equal(got.ok, 42, 'each call gave the event and the answer');

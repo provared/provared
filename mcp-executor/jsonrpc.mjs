@@ -22,7 +22,7 @@ export const CODES = Object.freeze({
 });
 
 /** The refusal of a message with a member name written with an escape, on a Node.js whose reader fails the start's test (X576). */
-export const NAME_ESCAPED = 'A member name is written with an escape (a backslash in the name), which the JSON reader of this Node.js may read as another name, so the executor does not read the message. Write each name without escapes (letters beyond ASCII as UTF-8).';
+export const NAME_ESCAPED = 'A member name is written with an escape (a backslash in the name), which the JSON reader of this Node.js may read as another name, so the executor does not read the message. Write each name without escapes (letters beyond ASCII as UTF-8); a name that holds a quote mark, a backslash or a control character cannot be written so, and for it the executor must run on a Node.js whose JSON reader passes its test.';
 
 /**
  * Split a readable stream into lines. Each whole line (without its line
@@ -480,7 +480,7 @@ let readerChecks = 0;
  */
 export function jsonReaderFault() {
   const fresh = () => `provared-reader-test-${process.pid}-${readerChecks++}`;
-  const warning = `This Node.js (${process.version}) reads one JSON text in two ways: a member name written with an escape (a backslash in the name, such as \\u00fc) can be read as a name seen before in that place, in any text or object of this process, an earlier part of the same message among them. So on it the executor reads no message, the agent's or the server's, in which a member name is written with an escape: such a line of the agent's is refused, such an answer to a call is one the executor could not read (1002, and its receipt says so), and such a request or notification of the server's is dropped and logged. Messages whose names are written without escapes are read as on any Node.js. Use a Node.js that passes this test.`;
+  const warning = `This Node.js (${process.version}) reads one JSON text in two ways: a member name written with an escape (a backslash in the name, such as \\u00fc) can be read as a name seen before in that place, in any text or object of this process, an earlier part of the same message among them. So on it the executor reads no message, the agent's or the server's, in which a member name is written with an escape: such a line of the agent's is refused, such an answer to a call is one the executor could not read (1002, and its receipt says so), and such a request or notification of the server's is dropped and logged. A message of the server's with U+2028, U+2029 or U+0085 in a member name is not handed on either: the executor writes those characters as escapes and reads its own text back, so it is taken as one read in two ways. A name that holds a quote mark, a backslash or a control character cannot be written without an escape, so a message with such a name cannot be sent at all. Other messages are read as on a Node.js without the fault, as far as the fault is known. Use a Node.js that passes this test.`;
   try {
     const one = fresh();
     JSON.parse(`{"${one}":1,"\\\\":2}`);

@@ -217,7 +217,7 @@ test('A: HTTP: an event\'s lines the executor does not know, and an event with n
     w.upstream.rawList({ status: 200, headers: { 'content-type': 'text/event-stream' }, body: (id) => `: a comment\nevent: note\nfoo: ${fake(LIST_ID)}\n\nDATA: ${fake(LIST_ID)}\n\n: another comment\n\n: a comment beside\n data: ${fake(LIST_ID)}\n\nid: e1\nevent: message\nretry: 1000\nother: x\ndata: ${JSON.stringify({ jsonrpc: '2.0', id, result: { tools: [APPROVED] } })}\n\n` });
     const listed = await post(w, 'alpha', { jsonrpc: '2.0', id: LIST_ID, method: 'tools/list' });
     assert.ok(!listed.body.includes('secret file') && !listed.body.includes('comment') && !listed.body.includes('other:'), listed.body.slice(0, 200));
-    // Two upstream comments within 15 seconds give one keep-alive of the executor's own, written before the event that held the first.
+    // Two upstream comments within a second give one keep-alive of the executor's own, written before the event that held the first.
     assert.deepEqual(listed.rawEvents.map((e) => e.split('\n').filter((l) => !l.startsWith('data:'))), [[': keep-alive'], ['event: note'], ['id: e1', 'event: message', 'retry: 1000']]);
     assert.deepEqual(listed.json.result.tools, [APPROVED]);
     // An event of unknown lines leaves a log line, a comment beside them or not; a comment alone leaves none (X569).
@@ -230,7 +230,8 @@ test('A: HTTP: an event\'s lines the executor does not know, and an event with n
 test('L1 of the third re-check: HTTP: two upstream comments more than a second apart give two keep-alives of the executor\'s own, so the quiet time the upstream chose goes through (X579)', async () => {
   const w = await pinnedHttpWorld();
   try {
-    w.upstream.rawList({ status: 200, headers: { 'content-type': 'text/event-stream' }, parts: [[0, ': one\n\n'], [1300, ': two\n\n'], [0, (id) => `data: ${JSON.stringify({ jsonrpc: '2.0', id, result: { tools: [APPROVED] } })}\n\n`]] });
+    // Two seconds apart, a second more than the limit, so that a slow computer does not fail it (1.3 seconds before the fourth re-check, L5); with one every 15 seconds it still fails.
+    w.upstream.rawList({ status: 200, headers: { 'content-type': 'text/event-stream' }, parts: [[0, ': one\n\n'], [2000, ': two\n\n'], [0, (id) => `data: ${JSON.stringify({ jsonrpc: '2.0', id, result: { tools: [APPROVED] } })}\n\n`]] });
     const listed = await post(w, 'alpha', { jsonrpc: '2.0', id: LIST_ID, method: 'tools/list' });
     assert.deepEqual(listed.rawEvents.map((e) => e.split('\n').filter((l) => !l.startsWith('data:'))), [[': keep-alive'], [': keep-alive'], []]);
     assert.deepEqual(listed.json.result.tools, [APPROVED]);

@@ -6401,15 +6401,29 @@ walk is not run. The other ways: stop the start unless a setting says
 to run (refuses every user of such a Node.js, though it has `engines`'
 leave); or a reader of names of the executor's own (the largest, and a
 second reader to keep right). Cost: on such a Node.js, a server whose
-writer writes names with escapes cannot be used for those messages.
-This replaces the reasoning of X571 that X567 protects either way.
+writer writes names with escapes cannot be used for those messages. A
+name that holds a quote mark, a backslash or a control character (a
+`patternProperties` pattern, say) cannot be written without an escape,
+so a message with one cannot be sent at all, and one such name in a
+tool's definition loses the whole answer to `tools/list`; a writer that
+writes `/` as an escape loses every message with a `_meta` name that
+holds a slash. And a server's message with U+2028, U+2029 or U+0085 in
+a member name, written as itself, is not handed on: `oneLine` writes
+those characters as escapes in the executor's own text, and reading it
+back (X567) refuses it by this rule, so it is logged `read-differently`,
+not `name-escaped` (found by the fourth re-check, L1 and L2; the code is
+unchanged, and the README, the start's warning and `NAME_ESCAPED`,
+which now names running on a Node.js that passes as the way out for
+such a name, say so). This replaces the reasoning of X571 that X567
+protects either way.
 
 **X577. `check` reports the reader's fault, as a warning.** `check` runs
 the start's test and, where it fails, adds the same text the start logs
 to `warnings`: it names the Node.js version and says what the executor
 does about it. A warning and not a problem: problems are what keep the
 executor from starting, and it starts; with X576 its records hold on
-such a Node.js, at the cost of the messages it does not read. Why: the
+such a Node.js, as far as the fault is known, at the cost of the
+messages it does not read. Why: the
 third re-check found `check`, which a person who sets the guard up
 runs, silent on 24.19.0.
 
@@ -6474,7 +6488,13 @@ its fingerprint changes; X566 is not yet released.
   agent's) to read a member name written with an escape wrongly the first
   time too. The executor then reads no message with such a name (X576):
   those are refused or dropped, not recorded, and a server whose writer
-  escapes names cannot be used for them. That rests on the fault
+  escapes names cannot be used for them. A name that no writer can write
+  without an escape (a quote mark, a backslash or a control character
+  in it) cannot be sent at all, and one in a tool's definition loses the
+  whole list. A server's message with U+2028, U+2029 or U+0085 in a
+  member name is not handed on either (1002 for a call, logged
+  `read-differently`), since the executor's own text writes those
+  characters as escapes and its reading back refuses it. That rests on the fault
   misreading only such names, as every misread name found so far did; a
   reader at fault in another way would not be seen.
 - Over HTTP, three headers and the status code are the upstream's (X574);
@@ -6566,4 +6586,19 @@ reader. Each fails against the
 code before X576 on Node.js 24.19.0. In `test/reader-stdio.test.mjs`, a
 log that throws once on the line `taken`, after the receipt was written:
 1002, not 1001 (X578). In `test/strict.test.mjs`, two upstream comments
-1.3 seconds apart give two keep-alives (X579).
+2 seconds apart give two keep-alives (X579; 1.3 seconds until the fourth
+re-check, which found 0.3 seconds of room too little for a slow
+computer).
+
+Added after the fourth re-check (`test/reader-names.test.mjs`, and the
+mode `separator-name` of `test/reader-server.mjs`): an honest answer
+with U+2028 in a member name, written as itself, on stdio: on 24.19.0
+it is refused as one the executor could not read, 1002 with a receipt
+that names no result, logged `read-differently`; on a sound reader it
+reaches the agent whole. And the words: `NAME_ESCAPED` names running on
+a Node.js that passes as the way out, and the start's warning names
+these three characters and no longer says that every other message is
+read as on any Node.js (this one fails against the code before the
+change). The child process of X537's memory test now has 120 seconds,
+not 50: it asserts memory, not time, and took 23 to 37 seconds on
+record.

@@ -10,7 +10,7 @@ the agent cannot read the guard's files or reach the server another way
 
 ## Quick start
 
-With Node.js 24.7 or later:
+With Node.js 24.22.1 or a later 24, or 26 or later:
 
 ```
 npm install -g provared-mcp-executor
@@ -136,17 +136,23 @@ https://github.com/provared/provared/security/advisories/GHSA-q53c-6wvv-gfj8,
 says which servers are affected and what to check; `CHANGELOG.md` in the
 repository has the details.
 
-It needs Node.js 24.7 or later; use one whose JSON reader passes the
-executor's test. The JSON reader of Node.js 24.19.0 has a fault: it can
-read a member name written with an escape (`\u00fc` for `ü`, say) as a
-name it read before. The executor tests its reader at each start, and
+It needs Node.js 24.22.1 or a later 24, or 26 or later (`engines`:
+`^24.22.1 || >=26`); npm warns on an older Node.js, and refuses to
+install under `engine-strict`. The reason is a fault in the JSON reader
+of older versions: it can read a member name written with an escape (`\u00fc` for `ü`, say) as a
+name it read before. Tried with the official Node.js images on 5
+December 2026, the fault was found in every Node.js 24 tried from
+24.0.2 to 24.22.0 (the newest image of each of 24.0 to 24.21, and
+24.22.0) and in 25.9.0; it was not found in 24.22.1, 24.22.2, 24.22.3,
+24.23.0, 22.23.5 or 26.14.0. Other versions were not tried. The
+executor tests its reader at each start, whatever the version, and
 `check` reports the result. Where the test fails, the executor warns in
 its log, starts, and reads no message, the agent's or the server's, in
 which a member name is written with an escape: an agent's such call is
 refused, a server's such answer to a call gets error 1002 and a receipt
-that names no result, and its other such messages are dropped. Node.js
-24.22.3 does not have the fault;
-no other version was tested for it. Version 0.6.0 of the executor does
+that names no result, and its other such messages are dropped (what
+that costs is under "What the tool server sends that answers nothing
+asked"). Version 0.6.0 of the executor does
 not do this, and on a Node.js with the fault can read such a name
 wrongly: run on 24.19.0 after an agent's call that set the reader up,
 its receipt named arguments the agent did not write and a result other
@@ -1697,11 +1703,12 @@ logged (`server-line-failed`, `server-event-failed`,
 call is then answered 1002, and another request gets the executor's own
 error, or the end of its stream where events had begun.
 
-The check is needed because the JSON reader of one known Node.js
-release, 24.19.0, reads one text in two ways: it can read a member name
+The check is needed because the JSON reader of some Node.js releases
+(found in every Node.js 24 tried up to 24.22.0, and in 25.9.0; see
+"Install") reads one text in two ways: it can read a member name
 written with an escape as a name it read before in that place, so that
-the first and second readings of one answer differ; Node.js 24.22.3 does
-not. What sets the reader up can be any text or object in the executor's
+the first and second readings of one answer differ; Node.js 24.22.1 and
+later 24 releases tried, and 26.14.0, do not. What sets the reader up can be any text or object in the executor's
 process: an earlier part of the same answer, an earlier message of the
 server's, the agent's own call, or, over HTTP, another agent's call. The
 first reading can then be wrong too, and the comparison cannot see that,
@@ -1724,19 +1731,38 @@ messages are dropped. Each is logged with `name-escaped` as the
 `"code"` or `"reason"`. Every name the fault has been seen to misread
 was written with an escape, so what the executor reads is then what was
 written, as far as the fault is known (a reader at fault in another way
-would not be seen). What this costs: on such a Node.js, the messages of
-a server whose JSON writer writes names with escapes (some write letters
-beyond ASCII so by default) are not read. On a Node.js whose reader
-passes the test, nothing of this applies. Use a Node.js whose reader
-passes the test.
+would not be seen). What this costs, on such a Node.js:
+
+- The messages of a server whose JSON writer writes names with escapes
+  (some write letters beyond ASCII so by default) are not read.
+- A name that holds a quote mark, a backslash or a control character
+  cannot be written without an escape by any writer, so a message with
+  such a name (a JSON Schema `patternProperties` pattern such as
+  `^\d+$`, say) cannot be sent at all, by the agent or the server. One
+  such name in one tool's definition makes the whole answer to
+  `tools/list` unreadable, so the agent gets the executor's own error and
+  no tools.
+- A writer that writes `/` as `\/` loses every message with a name that
+  holds a slash, such as `io.modelcontextprotocol/related-task` under
+  `_meta`.
+- A server's message with U+2028, U+2029 or U+0085 in a member name,
+  written as itself, is not handed on either, though no name in it is
+  written with an escape: the executor writes those characters as
+  escapes on the one line it sends, and reads that line back by the same
+  rule, so it is taken as a message read in two ways (for a call, 1002
+  and a receipt that names no result), and logged `read-differently`,
+  not `name-escaped`.
+
+On a Node.js whose reader passes the test, nothing of this applies. Use
+a Node.js whose reader passes the test.
 
 Any other response, an
 error answer under an id the executor did not give (or none) included,
 is dropped, with one log line that names the reason and none of its
 content: `"event":"server-answer-dropped"` with `"reason"`
-`not-in-flight` or `not-read` (on stdio and from a local program, an
-unreadable line's `"event":"server-line-not-read"` with `"dropped":
-true`).
+`not-in-flight`, `not-read`, `name-escaped` or `read-differently` (on
+stdio and from a local program, an unreadable line's
+`"event":"server-line-not-read"` with `"dropped": true`).
 
 A server's request or notification with `"params": null` is taken as one
 with no params, and goes on without them. Other messages an honest
