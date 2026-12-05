@@ -314,7 +314,8 @@ export const MAX_ELEMENTS = 100_000;
  * stops at the first of the two limits it passes. It calls nothing
  * that calls itself, and stops at the end of the text whatever the text
  * is, so it may be given a text not yet known to be JSON; the answer is
- * then of no meaning, but it comes.
+ * then of no meaning, but it comes. Where it passes both limits it also
+ * gives "elements", the number it counted.
  */
 export function walkText(text, { depth: maxDepth = Infinity, elements: maxElements = Infinity } = {}) {
   let depth = 0;
@@ -338,7 +339,7 @@ export function walkText(text, { depth: maxDepth = Infinity, elements: maxElemen
     else if (c === ',' && depth > 0) elements += 1;
     if (elements > maxElements) return { deep: false, many: true };
   }
-  return { deep: false, many: false };
+  return { deep: false, many: false, elements };
 }
 
 /** Whether a JSON text is nested more than "limit" levels deep. It walks the text and calls nothing that calls itself. */

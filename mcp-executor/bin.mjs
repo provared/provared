@@ -144,6 +144,7 @@ const USAGE = `provared-mcp-executor ${VERSION}: an executor for MCP tool server
   provared-mcp-executor upstream --forget [<agent>] --config <settings>
   provared-mcp-executor upstream --new-key <file>
   provared-mcp-executor tools   --config <settings> [--agent <name>] [--approve <tool> ... | --approve-all]
+  provared-mcp-executor tools   --config <settings> --seen [--agent <name>] [--approve <tool> ... [--fingerprint <fingerprint>]]
   provared-mcp-executor --version
 
 Over HTTP, "seal", "acknowledge" and "status" ask the running executor, with the administrator's secret in
@@ -173,7 +174,10 @@ writes a new key for the tokens file to a new file.
 --agent, through that agent's connection; required with "upstream.oauth", and then refused while the
 executor runs) and compares each tool that has a rule with the pins file: same, changed, new or missing.
 --approve writes the listed definition of the tool it names into the pins file (it may be given more than
-once); --approve-all, of every tool that is new or changed. The executor reads the pins file at start only.
+once); --approve-all, of every tool that is new or changed. With --seen it reaches no tool server: it shows the
+definitions the executor last listed to its agents that were not the approved ones (the seen file beside the
+pins file), and --approve writes the one seen; --fingerprint refuses it unless it has that fingerprint, and
+--agent is needed where agents were listed different ones. The executor reads the pins file at start only.
 
 Exit codes: 0 done, or all is well; 1 not done, or something to look at (status: a book that fails its check,
 a call waiting, an agent stopped; compare: a disagreement; acknowledge: a call still waits; http, at its stop:
@@ -768,7 +772,7 @@ async function main(args) {
   }
   if (command === 'upstream') return upstreamCommand(args);
   if (command === 'tools') {
-    onlyOptions(command, args, ['--approve-all'], ['--config', '--agent', '--approve']);
+    onlyOptions(command, args, ['--approve-all', '--seen'], ['--config', '--agent', '--approve', '--fingerprint']);
     // --approve may be given once for each tool.
     const approve = [];
     for (let i = 1; i < args.length; i++) {
@@ -780,7 +784,7 @@ async function main(args) {
     if (approve.length && args.includes('--approve-all')) throw new Error('tools takes --approve <tool> or --approve-all, not both. Nothing was done.');
     const { config, root } = readConfig(args);
     const { toolsCommand } = await import('./tools-command.mjs');
-    return toolsCommand({ config, root, isHttp: isHttp(config), agent: option(args, '--agent') ?? null, approve, approveAll: args.includes('--approve-all'), version: VERSION, out: process.stdout, err: process.stderr });
+    return toolsCommand({ config, root, isHttp: isHttp(config), agent: option(args, '--agent') ?? null, approve, approveAll: args.includes('--approve-all'), seen: args.includes('--seen'), fingerprint: option(args, '--fingerprint') ?? null, version: VERSION, out: process.stdout, err: process.stderr });
   }
   throw new Error(`Unknown command "${command}".\n\n${USAGE}`);
 }

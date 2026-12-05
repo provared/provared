@@ -93,7 +93,7 @@ test('stdio: a ruled tool whose definition changed is hidden and its call refuse
     assert.deepEqual(names(await w.client.request('tools/list', {})), ['order'], 'the changed tool is left out');
     assert.deepEqual(names(await w.client.request('tools/list', {})), ['order']);
     await until(() => changedLogs(w).length === 1);
-    assert.deepEqual(changedLogs(w)[0], { event: 'tool-changed', tool: 'echo', approved: before, seen: after });
+    assert.deepEqual(changedLogs(w)[0], { event: 'tool-changed', tool: 'echo', approved: before, seen: after, members: ['description'] });
     const refused = await w.client.call('echo', { a: 2 });
     assert.equal(refused.result.isError, true);
     assert.equal(refusedAs(refused), 'tool-changed');

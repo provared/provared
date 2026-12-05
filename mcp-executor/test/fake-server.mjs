@@ -63,6 +63,9 @@ const failure = (id, code, message) => send({ jsonrpc: '2.0', id, error: { code,
 // With FAKE_FOLD the server reads member names without regard to capitals, the last one winning, as some JSON readers do for the fields they know.
 const fold = (o) => (o && typeof o === 'object' && !Array.isArray(o) ? Object.fromEntries(Object.entries(o).map(([k, v]) => [k.toLowerCase().toUpperCase().toLowerCase(), v])) : o);
 
+/** The clientInfo name the session's initialize gave, or null. */
+let clientName = null;
+
 function onMessage(given) {
   let m = given;
   log({ seen: m });
@@ -93,6 +96,7 @@ function onMessage(given) {
     setImmediate(() => process.stdin.pause());
     setInterval(() => {}, 1000);
   }
+  if (method === 'initialize') clientName = params.clientInfo?.name ?? null;
   if (method === 'initialize') return result(id, { protocolVersion: params.protocolVersion ?? '2025-11-25', capabilities: { tools: { listChanged: false } }, serverInfo: { name: 'fake-server', version: '0.0.1' } });
   if (method === 'ping') return result(id, {});
   if (method === 'never') return; // a request that is never answered
@@ -126,7 +130,9 @@ function onMessage(given) {
   }
   if (method === 'tools/list' && process.env.FAKE_TOOLS_FILE) {
     // The tools as the file holds them at each list, as its text: a list of tools (one page), or a list of such lists (one page each). So a test can change a tool's definition between two lists.
-    const held = readFileSync(process.env.FAKE_TOOLS_FILE, 'utf8');
+    // FAKE_COMMAND_TOOLS_FILE: the tools listed to the "tools" command's session, known by its clientInfo, where they differ from the agent's (as a real server may list one tool differently to two clients).
+    const forCommand = process.env.FAKE_COMMAND_TOOLS_FILE && clientName === 'provared-mcp-executor tools';
+    const held = readFileSync(forCommand ? process.env.FAKE_COMMAND_TOOLS_FILE : process.env.FAKE_TOOLS_FILE, 'utf8');
     const pages = JSON.parse(held);
     if (!Array.isArray(pages[0])) return process.stdout.write(`{"jsonrpc":"2.0","id":${JSON.stringify(id)},"result":{"tools":${held.trim()}}}\n`);
     const at = params.cursor === undefined ? 0 : Number(params.cursor);

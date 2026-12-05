@@ -1802,7 +1802,8 @@ export function callCore({ settings, content, pins = null, executorKeys, now }) 
     timer.unref?.();
     const entry = { waiting: new Set([call]), end: (why) => finish({ failed: why }), done: null };
     const asking = (async () => {
-      const seen = { listed: new Map(), changeSeen: agent.changeSeen, log: agent.log };
+      // The agent's name, so that a definition seen changed is kept in the seen file for that agent (X583).
+      const seen = { name: agent.name, listed: new Map(), changeSeen: agent.changeSeen, log: agent.log };
       let cursor;
       for (let pages = 0; ; pages++) {
         if (pages >= MAX_LIST_PAGES) return { failed: `the tool server gave more than ${MAX_LIST_PAGES} pages of tools` };

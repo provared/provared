@@ -19,7 +19,7 @@ import { readHttpSettings, readUpstreamCredential, upstreamOnce } from './http.m
 import { foldName, misspelt, readMessage, testReader } from './jsonrpc.mjs';
 import { SESSION_IDLE, openLocalSessions } from './local.mjs';
 import { lockState } from './lock.mjs';
-import { MAX_LIST_PAGES, MAX_PINS_BYTES, definitionFingerprint, exactly, readPins, unsafeNumber } from './pins.mjs';
+import { MAX_LIST_PAGES, MAX_PINS_BYTES, definitionFingerprint, differingMembers, exactly, loadSeen, readPins, seenPath, unsafeNumber } from './pins.mjs';
 import { sameJson } from './rules.mjs';
 import { openUpstreamOAuth, printable } from './upstream-oauth.mjs';
 
@@ -277,16 +277,17 @@ function describe(rows) {
       continue;
     }
     if (r.status !== 'changed') continue;
-    const a = r.pin.definition;
-    const b = r.value;
-    const members = [...new Set([...Object.keys(a), ...Object.keys(b)])];
-    for (const k of members) {
-      const x = Object.hasOwn(a, k) ? a[k] : undefined;
-      const y = Object.hasOwn(b, k) ? b[k] : undefined;
-      if (x !== undefined && y !== undefined && sameJson(x, y)) continue;
-      lines.push(`  ${printable(k)}, approved: ${shown(x)}`);
-      lines.push(`  ${printable(k)}, listed:   ${shown(y)}`);
-    }
+    lines.push(...differences(r.pin.definition, r.value, 'listed:  '));
+  }
+  return lines;
+}
+
+/** The members of two definitions that differ, each with the approved value and the other ("word": "listed:  " or "seen:    "), in full (X546, X562). */
+function differences(a, b, word) {
+  const lines = [];
+  for (const k of differingMembers(a, b)) {
+    lines.push(`  ${printable(k)}, approved: ${shown(Object.hasOwn(a, k) ? a[k] : undefined)}`);
+    lines.push(`  ${printable(k)}, ${word} ${shown(Object.hasOwn(b, k) ? b[k] : undefined)}`);
   }
   return lines;
 }
@@ -297,21 +298,26 @@ function describe(rows) {
  * "approveAll": --approve-all. Writes to "out" and "err"; gives the exit
  * code: without --approve, 0 where every ruled tool is "same" and 1
  * otherwise; with it, 0 where the pins file was written and 1 where nothing
- * was (X554).
+ * was (X554). "seen" (--seen) works on the seen file instead of the tool
+ * server's list, and "fingerprint" (--fingerprint) goes with it (X584).
  */
-export async function toolsCommand({ config, root, isHttp, agent, approve, approveAll, version, out, err }) {
+export async function toolsCommand({ config, root, isHttp, agent, approve, approveAll, seen = false, fingerprint = null, version, out, err }) {
   const { settings, problems } = isHttp ? readHttpSettings(config, root) : readSettings(config, root);
   if (problems.length) throw new Error(`The settings have problems:\n- ${problems.join('\n- ')}`);
   if (!settings.pins) throw new Error('The settings name no pins file ("pins"), so there is nothing to compare with. Name one, such as "pins": "pins.json", and run this command again to make it. Nothing was done.');
   if (!isHttp && agent !== null) throw new Error('These settings are the stdio executor\'s, which has one agent: --agent is not taken. Nothing was done.');
   if (isHttp && agent !== null && !settings.agents.has(agent)) throw new Error(`The settings name no agent "${agent}" (they name ${[...settings.agents.keys()].join(', ')}). Nothing was done.`);
+  if (seen && approveAll) throw new Error('--seen approves the tools --approve names, one by one, not --approve-all. Nothing was done.');
+  if (fingerprint !== null && (!seen || approve.length !== 1)) throw new Error('--fingerprint goes with --seen and one --approve <tool>: it names the fingerprint of the seen definition to approve. Nothing was done.');
   const oauthUpstream = isHttp && Boolean(settings.upstream?.oauth);
-  if (oauthUpstream && agent === null) throw new Error(`Each agent reaches the upstream with its own tokens (upstream.oauth): name the agent whose connection to list the tools through, --agent <name> (one of ${[...settings.agents.keys()].join(', ')}). Nothing was done.`);
+  if (oauthUpstream && agent === null && !seen) throw new Error(`Each agent reaches the upstream with its own tokens (upstream.oauth): name the agent whose connection to list the tools through, --agent <name> (one of ${[...settings.agents.keys()].join(', ')}). Nothing was done.`);
   const pins = await currentPins(settings.pins);
   const log = (event) => err.write(`${JSON.stringify({ provared: 'mcp-executor', ...event })}\n`);
   // The reader is tested as at the executor's start: where it fails, no answer with a member name written with an escape is read, so no definition is approved from a misreading (X576).
   const readerFault = testReader();
   if (readerFault) log({ event: 'warning', code: 'json-reader-fault', node: process.version, message: readerFault });
+  // The definitions the executor saw listed to its agents (X583, X584): the tool server is not reached.
+  if (seen) return seenCommand({ settings, pins, agent, approve, fingerprint, out });
 
   let pages;
   let unwritten = false;
@@ -372,6 +378,16 @@ export async function toolsCommand({ config, root, isHttp, agent, approve, appro
     else if (r.status === 'same') out.write(`"${name}" is approved already, as listed.\n`);
     else writing.push(r);
   }
+  return writeApproved(settings, pins, writing, out);
+}
+
+/**
+ * Write the definitions chosen into the pins file (X554, X563): "writing",
+ * each {name, exact (the definition, numbers as written), value (the same,
+ * read as JSON reads it), listed (its fingerprint)}. Gives 0 where the file
+ * was written and 1 where nothing was.
+ */
+function writeApproved(settings, pins, writing, out) {
   if (writing.length === 0) {
     out.write(`Nothing was written to ${settings.pins}.\n`);
     return 1;
@@ -394,4 +410,51 @@ export async function toolsCommand({ config, root, isHttp, agent, approve, appro
   }
   out.write(`Approved, and written to ${settings.pins}: ${writing.map((r) => `"${r.name}" (${r.listed})`).join(', ')}. The executor reads the pins file at start only: restart it.\n`);
   return 0;
+}
+
+/** Who an entry of the seen file was listed to: an agent named over HTTP, or the stdio executor's one agent (null). */
+const listedTo = (e) => (e.agent === null ? 'the agent' : `agent ${shown(e.agent)}`);
+
+/**
+ * "tools --seen" (X584): the definitions the executor saw listed to its
+ * agents that were not the approved ones (the seen file, X583), each
+ * compared with the pins file as "tools" compares a listed one: "same"
+ * (approved since), "changed" (the members that differ, both values in
+ * full) or "new" (every member); with --agent, that agent's only. With
+ * --approve <tool>, the tool's seen definition is written into the pins
+ * file: refused where the tool has no rule, where none was seen, where
+ * agents were listed different definitions of it and --agent does not name
+ * one, and where --fingerprint names another. The tool server is not
+ * reached. Gives the exit code as "tools" does: without --approve, 0 where
+ * nothing seen differs from the approved definition.
+ */
+async function seenCommand({ settings, pins, agent, approve, fingerprint, out }) {
+  const file = await loadSeen(seenPath(settings.pins));
+  const entries = file.entries.filter((e) => agent === null || e.agent === agent);
+  const rows = entries.map((e) => {
+    const pin = settings.tools.has(e.tool) ? (pins.definitions.get(e.tool) ?? null) : null;
+    const status = !settings.tools.has(e.tool) ? 'unruled' : pin === null ? 'new' : sameJson(pin.definition, e.value) ? 'same' : 'changed';
+    return { ...e, pin, status };
+  });
+  if (rows.length === 0) out.write(`No definition is in the seen file ${file.path}${agent === null ? '' : ` for agent ${shown(agent)}`}. The executor writes one there when it lists a tool that has a rule to an agent with a definition other than the approved one.\n`);
+  for (const r of rows) {
+    out.write(`${r.status} ${printable(r.tool)}, as listed to ${listedTo(r)} at ${r.time}: approved ${r.pin?.fingerprint ?? 'none'}, seen ${r.fingerprint}\n`);
+    if (r.status === 'unruled') out.write('  no rule in "tools" names this tool, so it is not approved.\n');
+    if (r.status === 'new') for (const [k, v] of Object.entries(r.value)) out.write(`  ${printable(k)}, seen: ${shown(v)}\n`);
+    if (r.status === 'changed') for (const line of differences(r.pin.definition, r.value, 'seen:    ')) out.write(`${line}\n`);
+  }
+  if (approve.length === 0) return rows.every((r) => r.status === 'same') ? 0 : 1;
+
+  const writing = [];
+  for (const name of [...new Set(approve)]) {
+    const found = rows.filter((r) => r.tool === name);
+    const fingerprints = [...new Set(found.map((r) => r.fingerprint))];
+    if (!settings.tools.has(name)) out.write(`Refused: ${shown(name)} has no rule in "tools", so it is not approved.\n`);
+    else if (found.length === 0) out.write(`Refused: no definition of "${name}" is in the seen file${agent === null ? '' : ` for agent ${shown(agent)}`}, so there is nothing to approve.\n`);
+    else if (fingerprints.length > 1) out.write(`Refused: "${name}" was listed with different definitions to ${found.map((r) => `${listedTo(r)} (${r.fingerprint})`).join(', ')}: name the agent whose definition to approve, --agent <name>.\n`);
+    else if (fingerprint !== null && fingerprint !== fingerprints[0]) out.write(`Refused: the seen definition of "${name}" has the fingerprint ${fingerprints[0]}, not ${shown(fingerprint)}, so it is not approved.\n`);
+    else if (found[0].status === 'same') out.write(`"${name}" is approved already, as seen.\n`);
+    else writing.push({ name, exact: found[0].exact.definition, value: found[0].value, listed: found[0].fingerprint });
+  }
+  return writeApproved(settings, pins, writing, out);
 }
