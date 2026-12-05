@@ -6326,7 +6326,7 @@ the receipt and the agent agree on a result, or the server is sent
 arguments, that no one wrote. X576 now closes that for names written
 with an escape, the only ones the fault is known to misread.) Node.js
 24.19.0 has the fault and 24.22.3 does not; no other version was
-tested.
+tested when this was chosen (X581 gives the versions found since).
 
 **X572. A call that was sent is never answered 1001. This changes
 released behaviour.** 1001 says the call was not sent. Where a call was
@@ -6452,6 +6452,25 @@ reason. Why: it listed four reasons, none of them the one the
 comparison of X567 gives. The text is a receipt's `provared.error`, so
 its fingerprint changes; X566 is not yet released.
 
+Choice made after the fourth re-check (5 December 2026):
+
+**X581. The executor needs Node.js `^24.22.1 || >=26`. This changes
+released behaviour.** `engines.node` in `package.json` was `>=24.7`; it
+is now `^24.22.1 || >=26`, so npm warns on an older Node.js, and refuses
+to install under `engine-strict`. Why: the reader's fault of X571 was
+looked for with the official Node.js images on 5 December 2026, with
+three readings of the second re-check. It was found in every Node.js 24
+tried from 24.0.2 to 24.22.0 (the newest image of each of 24.0 to 24.21,
+and 24.22.0) and in 25.9.0; it was not found in 24.22.1, 24.22.2,
+24.22.3, 24.23.0, 22.23.5 or 26.14.0. Other versions were not tried. The
+range leaves out every version found faulty and 25 (no 25 was found
+sound), and 22, though 22.23.5 was sound, which the executor's
+`engines` have never named. The start's test (X571) and X576 stay: they
+guard any version not tried, and any Node.js run in spite of `engines`.
+The other way, keeping `>=24.7` and relying on the start's test alone,
+lets a person install the executor on a Node.js known to be faulty with
+no word from npm.
+
 ### 16.4 What it does not do
 
 - It checks what the agent is shown, not what the upstream does: an
@@ -6482,7 +6501,8 @@ its fingerprint changes; X566 is not yet released.
 - The pins file is protected only as the settings are: whoever can write
   it can approve a definition.
 - Approving needs a restart (X547).
-- On a Node.js whose JSON reader fails the start's test (24.19.0 does),
+- On a Node.js whose JSON reader fails the start's test (every Node.js
+  24 tried up to 24.22.0, and 25.9.0, do; X581),
   the reader can be set up by any text or object in the process (an
   earlier part of the same message, the agent's own call, another
   agent's) to read a member name written with an escape wrongly the first

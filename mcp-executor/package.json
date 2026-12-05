@@ -72,7 +72,7 @@
     "LICENSE-CC-BY-4.0.txt"
   ],
   "engines": {
-    "node": ">=24.7"
+    "node": "^24.22.1 || >=26"
   },
   "scripts": {
     "test": "node --disable-warning=ExperimentalWarning --test --test-timeout=60000 --test-force-exit test/*.test.mjs"

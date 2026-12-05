@@ -54,7 +54,7 @@ tried.
 keys. People decide what it means.
 
 ```
-npm install -g provared-mcp-executor   # Node.js 24.7 or later
+npm install -g provared-mcp-executor   # Node.js 24.22.1 or a later 24, or 26 or later
 ```
 
 **Use version 0.4.2 or later.** Every earlier version, 0.1.0 to 0.4.1,
