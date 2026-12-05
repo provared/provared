@@ -13,7 +13,7 @@ The folder `compose/` runs the guard with Docker Compose, beside Caddy,
 which gives it HTTPS (secure HTTP) with a certificate it gets itself. One
 command starts both.
 
-It describes only what is built, in version 0.7.0 (published on <date>). It
+It describes only what is built, in version 0.7.0 (published on 5 December 2026). It
 has been tried by the package's own tests, on one computer, with a
 stand-in client, and by the Docker check described under "What has been
 tried". The recipe has not been tried on a real server, with a publicly
@@ -452,7 +452,7 @@ passed 45 checks of 45.
 Not tried: a real server, a publicly signed certificate, DNS, a firewall,
 a reboot of the server or a restart of Docker itself (and so the order in
 which Docker starts the two then), the boot unit under systemd, the
-weekly timer, `npm ci` against 0.5.0, 0.5.1, 0.5.2, 0.5.3, 0.6.0 or 0.7.0 on npm (published on 21, 22, 23 and 28 November and 4 December and <date>), a shallow clone of a tag (the `git tag -v` command
+weekly timer, `npm ci` against 0.5.0, 0.5.1, 0.5.2, 0.5.3, 0.6.0 or 0.7.0 on npm (published on 21, 22, 23 and 28 November and 4 and 5 December 2026), a shallow clone of a tag (the `git tag -v` command
 was run on a full clone, against `v0.8.0`), and claude.ai with this
 recipe (the guard on its own was tried with claude.ai; see the start of
 this README).
