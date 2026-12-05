@@ -519,32 +519,42 @@ export const KEEP_ALIVE_MS = 15000;
  * value is one the executor checked (EVENT_ID, EVENT_TYPE, a whole number of
  * at most 9 digits), in the order they came. Nothing else goes: no comment,
  * no line of another field, no line the agent's reader could read otherwise
- * (X566). {head, id, comment}: the lines, each ended with a line feed, the
- * last id given, if any, and whether the event held a comment (a line that
- * begins with a colon), which is not handed on (X568).
+ * (X566). {head, id, comment, left}: the lines, each ended with a line
+ * feed, the last id given, if any, whether the event held a comment (a line
+ * that begins with a colon), which is not handed on (X568), and whether it
+ * held a line that is neither a comment, a data line nor one kept (X569).
  */
 function knownHead(raw) {
   const head = joiner();
   let id;
   let comment = false;
+  let left = false;
   for (let at = 0; at < raw.length; ) {
     const i = lineEnd(raw, at);
     if (i > at && raw.charCodeAt(at) === 58) comment = true;
     else if (i > at && !isDataLine(raw, at, i)) {
       const colon = raw.indexOf(':', at);
+      let kept = false;
       if (colon > at && colon < i) {
         const field = raw.slice(at, colon);
         const value = raw.slice(colon + (raw.charCodeAt(colon + 1) === 32 ? 2 : 1), i);
         if (field === 'id' && EVENT_ID.test(value)) {
           head.add(`id: ${value}\n`);
           id = value;
-        } else if (field === 'event' && EVENT_TYPE.test(value)) head.add(`event: ${value}\n`);
-        else if (field === 'retry' && /^[0-9]{1,9}$/.test(value)) head.add(`retry: ${value}\n`);
+          kept = true;
+        } else if (field === 'event' && EVENT_TYPE.test(value)) {
+          head.add(`event: ${value}\n`);
+          kept = true;
+        } else if (field === 'retry' && /^[0-9]{1,9}$/.test(value)) {
+          head.add(`retry: ${value}\n`);
+          kept = true;
+        }
       }
+      if (!kept) left = true;
     }
     at = breakEnd(raw, i);
   }
-  return { head: head.text(), id, comment };
+  return { head: head.text(), id, comment, left };
 }
 
 /**
@@ -642,7 +652,7 @@ export async function openHttpExecutor(config, more = {}) {
     throw e;
   }
   for (const w of warnings) log({ event: 'warning', message: w });
-  // The JSON reader is checked at each start; a fault is warned of, and the check of each message written for the agent is what protects (X567).
+  // The JSON reader is tested at each start; a fault is warned of and does not stop the start: the check of each message written for the agent is what protects (X567, X571).
   const readerFault = jsonReaderFault();
   if (readerFault) log({ event: 'warning', code: 'json-reader-fault', node: process.version, message: readerFault });
   const core = callCore({ settings, content: shared.content, pins: shared.pins, executorKeys: shared.executorKeys, now });
@@ -1329,15 +1339,15 @@ export async function openHttpExecutor(config, more = {}) {
             // Every event the agent is given is the executor's own (X566): the "id", "event" and "retry" lines it checked (knownHead), then one data line, a message it read strictly and wrote afresh. Nothing else of the upstream's event goes on.
             onEvent: guarded((event) => {
               if (finished) return;
-              const { head, id: eventId, comment } = knownHead(event.raw);
+              const { head, id: eventId, comment, left } = knownHead(event.raw);
               // The upstream's comments are not handed on; where it sent one, the agent is sent the executor's own fixed comment in its place, at most one every KEEP_ALIVE_MS, so that a quiet stream is not taken for a dead one (X568).
               if (comment) keepAlive();
               // An event with no message (no data, or empty data, as an event that only gives an id): its checked lines alone, where there are any.
               if (event.data === null || event.data === '') {
                 gaveEvent(agent, eventId);
                 if (head !== '') return toAgentScrubbed(`${head}\n`);
-                // Lines, none of them a comment or one the executor keeps: nothing of it goes, and the log says so (X569).
-                if (!comment) agent.log({ event: 'server-event-dropped', reason: 'no-data' });
+                // Lines the executor does not keep, a comment beside them or not: nothing of them goes, and the log says so (X569).
+                if (left) agent.log({ event: 'server-event-dropped', reason: 'no-data' });
                 return undefined;
               }
               const read = readServerMessage(Buffer.from(event.data));

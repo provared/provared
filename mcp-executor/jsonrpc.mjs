@@ -431,11 +431,14 @@ export function sameJson(a, b) {
  * value as "expected" (by default "value" itself: the value the receipt, or
  * the filter, used). Null where it is not, where the reader refuses it, or
  * where anything throws: the message is then one the executor could not
- * read. A sound JSON reader always reads back what JSON.stringify wrote;
+ * read. "value" itself is compared with "expected" first, with no reading
+ * between, so that a reader at fault cannot make a difference look like
+ * none. A sound JSON reader always reads back what JSON.stringify wrote;
  * this holds the executor to it on a reader that does not.
  */
 export function agentText(value, expected = value) {
   try {
+    if (expected !== value && !sameJson(value, expected)) return null;
     const out = oneLine(JSON.stringify(value));
     const again = readServerMessage(Buffer.from(out));
     return !again.refused && sameJson(again.message, expected) ? out : null;
@@ -462,25 +465,31 @@ export function writtenChecked(read, id) {
 let readerChecks = 0;
 
 /**
- * The start's check of the JSON reader (X567): one text read twice must
- * give the same value, the value it holds. Some Node.js releases (24.19.0
- * among them) read a member name written with an escape as a name seen
- * before in that place, so that one text read twice gives two values (the
- * second re-check's case 8). Gives null where the reader is sound, or what
- * was wrong. Each check uses a name of its own, so that no earlier check
- * has set the reader up for it.
+ * The start's test of the JSON reader (X571), the second re-check's cases 1
+ * and 8. Node.js 24.19.0 reads a member name written with an escape as a
+ * name it saw before in that place, so that one text read twice can give
+ * two values; 24.22.3 does not. Case 1: an object whose second name is one
+ * backslash, then one with the same first name whose second name is "b"
+ * written as an escape, which must come back as "b". Case 8: one text,
+ * read twice, must give the value it holds both times. Gives null where
+ * the reader passes, or the warning to log. Each case uses a first name
+ * of its own, so that no earlier reading has set the reader up for it.
  */
 export function jsonReaderFault() {
-  const name = `provared-reader-check-${process.pid}-${readerChecks++}`;
-  const text = `[{"${name}":1,"\\u0062":2},{"${name}":1,"\\\\":2}]`;
-  const want = JSON.stringify([{ [name]: 1, b: 2 }, { [name]: 1, '\\': 2 }]);
+  const fresh = () => `provared-reader-test-${process.pid}-${readerChecks++}`;
+  const warning = `This Node.js (${process.version}) reads one JSON text in two ways: a member name written with an escape can be read as a name seen before. The executor compares every message it writes for the agent with what it read, and treats a disagreement as a message it could not read, so some answers may be refused. Where an earlier text or object has set the reader up, what the executor reads first can itself be wrong, and the receipt and the agent then agree on it: use a Node.js that passes this test.`;
   try {
+    const one = fresh();
+    JSON.parse(`{"${one}":1,"\\\\":2}`);
+    const caseOne = JSON.stringify(JSON.parse(`{"${one}":1,"\\u0062":2}`)) === JSON.stringify({ [one]: 1, b: 2 });
+    const eight = fresh();
+    const text = `[{"${eight}":1,"\\u0062":2},{"${eight}":1,"\\\\":2}]`;
+    const want = JSON.stringify([{ [eight]: 1, b: 2 }, { [eight]: 1, '\\': 2 }]);
     const first = JSON.stringify(JSON.parse(text));
     const second = JSON.stringify(JSON.parse(text));
-    if (first === want && second === want) return null;
-    return `This Node.js (${process.version}) reads one JSON text two ways: a member name written with an escape is read as another name seen before. The executor checks each message it writes for the agent against what it read, and hands on none that differs; but use a Node.js whose reader is sound.`;
+    return caseOne && first === want && second === want ? null : warning;
   } catch (e) {
-    return `This Node.js (${process.version}) could not read the executor's test of its JSON reader (${e.message}).`;
+    return `${warning} (The test itself failed: ${e.message}.)`;
   }
 }
 

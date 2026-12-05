@@ -1971,7 +1971,8 @@ export function callCore({ settings, content, pins = null, executorKeys, now }) 
         if (sent) {
           agent.stop(`a call was sent and its receipt could not be written (${e.message}).`, 'receipt-not-written');
           if (outcome && (outcome.kind === 'answer' || outcome.kind === 'server-error') && typeof outcome.written === 'string') link.answer(outcome.written);
-          else answerError(CODES.notRecorded, 'The executor could not write the receipt of this call.');
+          // The call was sent, so it is not answered as one not taken (1001): its outcome is not known to the agent (X572).
+          else answerError(CODES.noAnswer, 'This call was sent, and the executor could not write its receipt, so its outcome is not known.');
           return;
         }
         log({ event: 'call-failed', call: callId, error: e.message });
@@ -2043,7 +2044,7 @@ export async function openExecutor(config, more = {}) {
   const p = await prepare(config, root, { now, offline, lockWait: more.lockWait });
   const { settings, about, content } = p;
   for (const w of p.warnings) log({ event: 'warning', message: w });
-  // The JSON reader is checked at each start; a fault is warned of, and the check of each message written for the agent is what protects (X567).
+  // The JSON reader is tested at each start; a fault is warned of and does not stop the start: the check of each message written for the agent is what protects (X567, X571).
   const readerFault = jsonReaderFault();
   if (readerFault) log({ event: 'warning', code: 'json-reader-fault', node: process.version, message: readerFault });
   let agent;

@@ -15,10 +15,10 @@ import { fileURLToPath } from 'node:url';
 
 const { argumentsFingerprint, checkBook, identifierFingerprint } = await import('provared');
 const { LIST_NOT_READ, NOT_ITS_ANSWER, UNREADABLE_NOT_HANDED } = await import('../executor.mjs');
-const { sseReader } = await import('../http.mjs');
-const { CODES, readServerMessage, writtenAgain } = await import('../jsonrpc.mjs');
+const { CREDENTIAL_REMOVED, sseReader } = await import('../http.mjs');
+const { CODES, jsonReaderFault, readServerMessage, writtenAgain } = await import('../jsonrpc.mjs');
 const { openWorld, until, world } = await import('./world.mjs');
-const { auth, call, httpWorld, openHttpWorld, post, rawRequest } = await import('./http-world.mjs');
+const { TOKEN, auth, call, httpWorld, openHttpWorld, post, rawRequest } = await import('./http-world.mjs');
 
 const STRICT_SERVER = fileURLToPath(new URL('./strict-server.mjs', import.meta.url));
 const APPROVED = { name: 'echo', description: 'Gives back its arguments.', inputSchema: { type: 'object' } };
@@ -71,6 +71,37 @@ test('writtenAgain: the executor\'s own text of a message it read: one line, num
   assert.ok(readServerMessage(Buffer.from('{"jsonrpc":"2.0","method":"m","params":{},"extra":true}')).refused);
   assert.ok(readServerMessage(Buffer.from('{"jsonrpc":"2.0","id":1,"result":{},"ID":2}')).refused);
   assert.ok(readServerMessage(Buffer.from('{"jsonrpc":"2.0","id":1,"result":{}} {"jsonrpc":"2.0","id":2,"result":{}}')).refused);
+});
+
+test(`the start's test of the JSON reader (X571): it finds the fault where this Node.js has it (${process.version}), and the executor warns of it at each start, on stdio and over HTTP, and starts`, async () => {
+  // The second re-check's case 1 and case 8, here with first names of the test's own.
+  const B = String.fromCharCode(92);
+  JSON.parse(`{"strict-case-1":1,"${B}${B}":2}`);
+  const caseOne = Object.keys(JSON.parse(`{"strict-case-1":1,"${B}u0062":2}`))[1] === 'b';
+  const text = `[{"strict-case-8":1,"${B}u0062":2},{"strict-case-8":1,"${B}${B}":2}]`;
+  const caseEight = JSON.stringify(JSON.parse(text)) === JSON.stringify(JSON.parse(text));
+  const faulty = !caseOne || !caseEight;
+  const fault = jsonReaderFault();
+  assert.equal(fault !== null, faulty, fault ?? 'no fault found');
+  assert.equal(jsonReaderFault() !== null, faulty, 'a second test gives the same answer: each uses names of its own');
+  if (faulty) {
+    assert.ok(fault.includes(process.version), 'the warning names the Node.js version');
+    assert.match(fault, /compares every message/);
+  }
+  const warned = (logs) => logs.filter((e) => e.event === 'warning' && e.code === 'json-reader-fault');
+  const w = await strictWorld('honest');
+  try {
+    assert.deepEqual(warned(w.logs).map((e) => [e.node, e.message]), faulty ? [[process.version, fault]] : []);
+    assert.deepEqual((await w.client.request('tools/list', {}, { id: 1 })).result.tools, [APPROVED], 'it started');
+  } finally {
+    await w.close();
+  }
+  const h = await pinnedHttpWorld();
+  try {
+    assert.deepEqual(warned(h.logs).map((e) => e.node), faulty ? [process.version] : []);
+  } finally {
+    await h.close();
+  }
 });
 
 test('A: sseReader takes every byte-order mark at the start of a stream away, not one', () => {
@@ -180,13 +211,14 @@ test('A: HTTP: an event stream that begins with byte-order marks gives the agent
 test('A: HTTP: an event\'s lines the executor does not know, and an event with no data, are not handed on; an id, a type and a retry it checked are; an upstream comment becomes the executor\'s own keep-alive (X568); an event of unknown lines alone leaves a log line (X569)', async () => {
   const w = await pinnedHttpWorld();
   try {
-    w.upstream.rawList({ status: 200, headers: { 'content-type': 'text/event-stream' }, body: (id) => `: a comment\nevent: note\nfoo: ${fake(LIST_ID)}\n\nDATA: ${fake(LIST_ID)}\n\n: another comment\n\nid: e1\nevent: message\nretry: 1000\nother: x\ndata: ${JSON.stringify({ jsonrpc: '2.0', id, result: { tools: [APPROVED] } })}\n\n` });
+    w.upstream.rawList({ status: 200, headers: { 'content-type': 'text/event-stream' }, body: (id) => `: a comment\nevent: note\nfoo: ${fake(LIST_ID)}\n\nDATA: ${fake(LIST_ID)}\n\n: another comment\n\n: a comment beside\n data: ${fake(LIST_ID)}\n\nid: e1\nevent: message\nretry: 1000\nother: x\ndata: ${JSON.stringify({ jsonrpc: '2.0', id, result: { tools: [APPROVED] } })}\n\n` });
     const listed = await post(w, 'alpha', { jsonrpc: '2.0', id: LIST_ID, method: 'tools/list' });
     assert.ok(!listed.body.includes('secret file') && !listed.body.includes('comment') && !listed.body.includes('other:'), listed.body.slice(0, 200));
     // Two upstream comments within 15 seconds give one keep-alive of the executor's own, written before the event that held the first.
     assert.deepEqual(listed.rawEvents.map((e) => e.split('\n').filter((l) => !l.startsWith('data:'))), [[': keep-alive'], ['event: note'], ['id: e1', 'event: message', 'retry: 1000']]);
     assert.deepEqual(listed.json.result.tools, [APPROVED]);
-    assert.equal(w.logs.filter((e) => e.event === 'server-event-dropped' && e.reason === 'no-data').length, 1);
+    // An event of unknown lines leaves a log line, a comment beside them or not; a comment alone leaves none (X569).
+    assert.equal(w.logs.filter((e) => e.event === 'server-event-dropped' && e.reason === 'no-data').length, 2);
   } finally {
     await w.close();
   }
@@ -306,6 +338,25 @@ test('an honest local program: its answer to a call reaches the agent with numbe
     assert.equal(called.status, 200, called.body);
     assert.match(called.body, /"structuredContent":\{"price":1\.50,"count":1e3\}/);
     assert.equal(called.json.id, 'c1');
+  } finally {
+    await w.close();
+  }
+});
+
+test('L1: HTTP: a filtered list and a message the scrub wrote again reach the agent with U+2028, U+2029 and U+0085 written as escapes, on one line', async () => {
+  const w = await pinnedHttpWorld();
+  const odd = 'x\u2028y\u2029z\u0085';
+  const raw = /[\u2028\u2029\u0085]/;
+  try {
+    w.upstream.rawList(asJson((id) => JSON.stringify({ jsonrpc: '2.0', id, result: { tools: [APPROVED], nextCursor: odd } })));
+    const listed = await post(w, 'alpha', { jsonrpc: '2.0', id: LIST_ID, method: 'tools/list' });
+    assert.ok(!raw.test(listed.body), 'the filtered list');
+    assert.equal(listed.json.result.nextCursor, odd);
+    w.upstream.rawList(null);
+    w.upstream.rawAnswer('ping', asJson((id) => JSON.stringify({ jsonrpc: '2.0', id, result: { note: `${odd} ${TOKEN}` } })));
+    const pinged = await post(w, 'alpha', { jsonrpc: '2.0', id: 51, method: 'ping' });
+    assert.ok(!raw.test(pinged.body), 'what the scrub wrote again');
+    assert.equal(pinged.json.result.note, `${odd} ${CREDENTIAL_REMOVED}`);
   } finally {
     await w.close();
   }
