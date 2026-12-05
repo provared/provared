@@ -108,7 +108,7 @@
 
 <ol>
   <li>With nothing to install: <a href="try/">try a record in your browser</a>. An agent orders under a limit, and the checker finds where it went over.</li>
-  <li>See the guard work, with no passkey and no settings, on a computer with Node.js 24.7 or later:
+  <li>See the guard work, with no passkey and no settings, on a computer with Node.js 24.22.1 or later (or 26 or later):
 <pre>npm install -g provared-mcp-executor
 provared-mcp-executor demo</pre>
   It runs the guard in front of a made-up tool. Its records prove nothing about anyone.</li>
@@ -126,7 +126,7 @@ provared-mcp-executor demo</pre>
 
 <p><strong>Use version 0.4.2 or later.</strong> Every earlier version, 0.1.0 to 0.4.1, has two weaknesses: in front of some tool servers, an agent could have a tool run that the guard never checked. Version 0.4.2, published on 15 November 2026, fixes both, and npm marks the earlier versions as deprecated. <a href="https://github.com/provared/provared/security/advisories/GHSA-q53c-6wvv-gfj8">The security advisory</a> says which servers are affected and what to check.</p>
 
-<p>The guard is the npm package provared-mcp-executor. "Executor" is the Internet-Draft's word for software, other than the agent, that acts for it and refuses what the permission does not allow. It needs Node.js 24.7 or later, and nothing but the Provared library. <a href="https://github.com/provared/provared/blob/main/mcp-executor/README.md">Its README</a> sets it up in five steps: write its settings, make its keys, sign the permission with your passkey at <a href="https://sign.prova.red/">sign.prova.red</a>, check the settings, and name the guard in the agent's MCP client where the tool server was named. For a client whose settings are JSON:</p>
+<p>The guard is the npm package provared-mcp-executor. "Executor" is the Internet-Draft's word for software, other than the agent, that acts for it and refuses what the permission does not allow. It needs Node.js 24.22.1 or later (or 26 or later), and nothing but the Provared library. <a href="https://github.com/provared/provared/blob/main/mcp-executor/README.md">Its README</a> sets it up in five steps: write its settings, make its keys, sign the permission with your passkey at <a href="https://sign.prova.red/">sign.prova.red</a>, check the settings, and name the guard in the agent's MCP client where the tool server was named. For a client whose settings are JSON:</p>
 
 <pre>{
   "mcpServers": {
