@@ -191,7 +191,8 @@ test('the whole list has one limit of time, "timeout": a server that names a nex
     const got = await call(w, 'alpha', 'echo', {}, { signal: AbortSignal.timeout(8000) });
     const took = Date.now() - began;
     assert.equal(got.json?.error?.code, NOT_RECORDED, got.body);
-    assert.match(got.json.error.message, /no whole list within 1500 ms|no answer within \d+ ms/);
+    // The list's limit and the last page's, which is what was left of it, end at the same moment: either may be the one named.
+    assert.match(got.json.error.message, /no whole list within 1500 ms|no whole answer within \d+ ms/);
     assert.ok(took >= 1400 && took < 4000, `${took} ms`);
     const atAnswer = pages;
     await pause(1200);
