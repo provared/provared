@@ -308,6 +308,41 @@ export const MAX_DEPTH = 256;
 export const MAX_ELEMENTS = 100_000;
 
 /**
+ * The characters a terminal may show as nothing, or that change how it
+ * shows the text around them (X523, widened by X587): a format character
+ * (Cf: U+00AD, U+200B to U+200F, U+202A to U+202E, U+2066 to U+2069,
+ * U+FEFF, the tag characters and the like), a line or paragraph separator
+ * (Zl, Zp), half of a surrogate pair alone (Cs), a mark drawn on the
+ * character before it (Mn, Me: the variation selectors U+FE00 to U+FE0F
+ * and U+E0100 to U+E01EF, and U+034F, among them), a space other than
+ * U+0020 (Zs: U+00A0 and U+3000 among them), a code point Unicode marks as
+ * shown as nothing (Default_Ignorable_Code_Point: the fillers U+115F,
+ * U+1160, U+3164 and U+FFA0 among them), and the blank braille pattern
+ * U+2800. Each matches one character. With DEL and the C1 controls, as
+ * escapeUnseen writes them.
+ */
+const UNSEEN = /[\x7f-\x9f\p{Cf}\p{Zl}\p{Zp}\p{Cs}\p{Mn}\p{Me}\p{Default_Ignorable_Code_Point}⠀]|(?! )\p{Zs}/gu;
+const escapeOne = (c) => [...Array(c.length).keys()].map((k) => `\\u${c.charCodeAt(k).toString(16).padStart(4, '0')}`).join('');
+
+/** A text for the terminal or the log: each control character (C0, DEL, C1) and each character UNSEEN names written as \u and four hex digits, as JSON would (X517, X523, X587). */
+export function printable(text) {
+  let out = '';
+  for (const c of String(text)) out += c.codePointAt(0) < 0x20 ? escapeOne(c) : c;
+  return out.replace(UNSEEN, escapeOne);
+}
+
+/**
+ * A JSON text with each character UNSEEN names written as \u escapes (X562,
+ * X587). They can stand only inside strings, so the parsed value, and with
+ * it every fingerprint, is the same; a person who opens the file sees them.
+ * The C0 controls are left as they are: JSON escapes those inside strings,
+ * and the line ends between members are its own.
+ */
+export function escapeUnseen(text) {
+  return text.replace(UNSEEN, escapeOne);
+}
+
+/**
  * One walk of a text: whether it is nested more than "depth" levels deep,
  * and whether it holds more than "elements" elements (each item of a list
  * and each member name of an object, at every depth), {deep, many}: it

@@ -27,9 +27,10 @@
 
 import { argumentsFingerprint } from 'provared';
 import { randomBytes } from 'node:crypto';
-import { closeSync, existsSync, fsyncSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
+import { open, rename, rm } from 'node:fs/promises';
 import { untilFree } from './files.mjs';
-import { MAX_DEPTH, MAX_ELEMENTS, MAX_LINE_BYTES, escapedName, foldName, misspelt, refusingEscapedNames, repeatedName, walkText } from './jsonrpc.mjs';
+import { MAX_DEPTH, MAX_ELEMENTS, MAX_LINE_BYTES, escapedName, foldName, misspelt, printable, refusingEscapedNames, repeatedName, walkText } from './jsonrpc.mjs';
 import { sameJson } from './rules.mjs';
 
 /** The document, in every receipt and denial of a call to a ruled tool, whose fingerprint is that of the tool's approved definition (a label). */
@@ -144,7 +145,7 @@ export function readPins(input) {
  * itself (X548: the SHA-256 of its parsed content in the one form of RFC
  * 8785). Gives {path, fingerprint, definitions: Map of name to {definition,
  * fingerprint}, seen: the seen file beside it (seenFile; nothing is read or
- * written until a list holds a changed tool)}. Throws where the file is
+ * written until a list holds a ruled tool)}. Throws where the file is
  * missing or empty (with the command that makes it) or has problems.
  */
 export async function loadPins(path) {
@@ -219,7 +220,9 @@ function named(t) {
  * tool, whether it was listed as approved; X544), and a change is logged
  * once for each fingerprint seen (X543), with the names of the members that
  * differ (X585), and its definition kept in the seen file for the agent
- * (X583). Gives the tools to show.
+ * (X583); a ruled tool listed as approved takes the agent's entry for it
+ * out of the seen file (X587). The seen file is written once for the
+ * whole list, after it has been judged (X587). Gives the tools to show.
  */
 export function pinnedTools(tools, settings, pins, agent) {
   const ruled = new Map([...settings.tools.keys()].map((n) => [foldName(n), n]));
@@ -230,6 +233,8 @@ export function pinnedTools(tools, settings, pins, agent) {
     if (ruled.has(folded)) count.set(folded, (count.get(folded) ?? 0) + 1);
   }
   const twice = new Set();
+  // What the list tells the seen file, in the order listed: {tool, approved: true}, or {tool, keep: a promise of {definition, fingerprint}, or null where nothing is to be kept}.
+  const seen = [];
   const kept = tools.filter((t) => {
     if (!named(t)) return true;
     const folded = foldName(t.name);
@@ -246,10 +251,13 @@ export function pinnedTools(tools, settings, pins, agent) {
     const value = JSON.parse(raw);
     const same = pin !== null && !unsafe && sameJson(value, pin.definition);
     agent.listed.set(t.name, same);
-    if (same) agent.changeSeen.delete(t.name);
-    else seenChanged(agent, t.name, pin, unsafe ? null : value, t, pins.seen ?? null);
+    if (same) {
+      agent.changeSeen.delete(t.name);
+      seen.push({ tool: t.name, approved: true });
+    } else seen.push({ tool: t.name, keep: seenChanged(agent, t.name, pin, unsafe ? null : value, t) });
     return same;
   });
+  if (pins.seen && seen.length) pins.seen.judged(agent, seen);
   for (const name of twice) {
     agent.listed.set(name, false);
     if (agent.changeSeen.get(name) !== 'twice') {
@@ -270,24 +278,42 @@ export function differingMembers(a, b) {
 }
 
 /**
+ * A member's name for the "tool-changed" line (X585, X587): the server's
+ * text, written through printable (each control and unseen character as a
+ * \u escape) and cut to at most 100 characters as written, never inside
+ * an escape.
+ */
+export function loggedName(name) {
+  let out = '';
+  for (const c of name) {
+    const piece = printable(c);
+    if (out.length + piece.length > MAX_LOGGED_NAME) break;
+    out += piece;
+  }
+  return out;
+}
+
+/**
  * Log a ruled tool seen changed, once for each fingerprint seen in a row
  * (X543), naming the members that differ from the approved definition
- * (X585: names only, at most 20, each cut to 100 characters; "more" counts
- * those left out); and keep the definition seen in the seen file for this
- * agent (X583), where it could be fingerprinted. The fingerprint is worked
- * out after the list has gone on: the digest is asynchronous, and nothing
- * waits for the log or the file.
+ * (X585: names only, at most 20, each at most 100 characters as escaped;
+ * "more" counts those left out). Gives a promise of what the seen file is
+ * to keep for this agent (X583): {definition, fingerprint}, or null where
+ * the definition could not be fingerprinted or this fingerprint was logged
+ * already. The fingerprint is worked out after the list has gone on: the
+ * digest is asynchronous, and the list's answer waits for neither the log
+ * nor the file.
  */
-function seenChanged(agent, name, pin, value, exact, seenStore) {
+function seenChanged(agent, name, pin, value, exact) {
   const approved = pin?.fingerprint ?? null;
-  (value === null ? Promise.resolve(null) : definitionFingerprint(value).catch(() => null)).then((seen) => {
+  return (value === null ? Promise.resolve(null) : definitionFingerprint(value).catch(() => null)).then((seen) => {
     const key = seen ?? 'unreadable';
-    if (agent.changeSeen.get(name) === key) return;
+    if (agent.changeSeen.get(name) === key) return null;
     agent.changeSeen.set(name, key);
     const differ = pin !== null && value !== null ? differingMembers(pin.definition, value) : null;
-    const members = differ === null ? {} : { members: differ.slice(0, MAX_LOGGED_MEMBERS).map((k) => [...k].slice(0, MAX_LOGGED_NAME).join('')), ...(differ.length > MAX_LOGGED_MEMBERS ? { more: differ.length - MAX_LOGGED_MEMBERS } : {}) };
+    const members = differ === null ? {} : { members: differ.slice(0, MAX_LOGGED_MEMBERS).map(loggedName), ...(differ.length > MAX_LOGGED_MEMBERS ? { more: differ.length - MAX_LOGGED_MEMBERS } : {}) };
     agent.log({ event: 'tool-changed', tool: name, approved, seen, ...members });
-    if (seen !== null && seenStore) seenStore.keep(agent, name, exact, seen);
+    return seen === null ? null : { definition: exact, fingerprint: seen };
   });
 }
 
@@ -423,20 +449,34 @@ export async function loadSeen(path) {
   return { path, entries };
 }
 
-/** Write a file whole (X583): to a temporary file of a name of its own beside it, only its owner may read (0600), flushed to the disk, then renamed over it. */
-function writeWhole(path, text) {
+/** The errors Windows gives while another program (a virus scanner, say) holds a file open for a moment: tried again for up to ten seconds, as untilFree does (files.mjs), but without holding the thread. */
+const BUSY = ['EPERM', 'EBUSY', 'EACCES'];
+async function untilFreeLater(step, seconds = 10) {
+  const deadline = Date.now() + seconds * 1000;
+  for (let wait = 10; ; wait = Math.min(wait * 2, 200)) {
+    try {
+      return await step();
+    } catch (e) {
+      if (!BUSY.includes(e.code) || Date.now() >= deadline) throw e;
+      await new Promise((done) => setTimeout(done, wait));
+    }
+  }
+}
+
+/** Write a file whole (X583), without holding the thread while the disk works (X587): to a temporary file of a name of its own beside it, only its owner may read (0600), flushed to the disk, then renamed over it. */
+async function writeWholeLater(path, text) {
   const temporary = `${path}.${randomBytes(8).toString('hex')}.tmp`;
   try {
-    const fd = untilFree(() => openSync(temporary, 'wx', 0o600));
+    const file = await untilFreeLater(() => open(temporary, 'wx', 0o600));
     try {
-      writeFileSync(fd, text);
-      fsyncSync(fd);
+      await file.writeFile(text);
+      await file.sync();
     } finally {
-      closeSync(fd);
+      await file.close();
     }
-    untilFree(() => renameSync(temporary, path));
+    await untilFreeLater(() => rename(temporary, path));
   } catch (e) {
-    if (existsSync(temporary)) rmSync(temporary, { force: true });
+    await rm(temporary, { force: true }).catch(() => {});
     throw e;
   }
 }
@@ -444,77 +484,139 @@ function writeWhole(path, text) {
 /** The text of a seen file: one entry to a line. */
 const seenText = (lines) => `{"version": 1, "entries": [\n${lines.join(',\n')}\n]}\n`;
 
+/** An entry as the seen file holds it in memory: {agent, tool, fingerprint}, its line, and what the line adds to the file's bytes and elements (for the bounds). */
+const sized = (entry, line) => ({ ...entry, line, bytes: Buffer.byteLength(line) + 2, elements: walkText(line).elements + 1 });
+
 /**
- * Keep one definition seen (X583): the seen file read again, the entry for
- * this agent and tool put last in place of any earlier one, and the file
- * written whole. Nothing is written where the entry already holds this
- * fingerprint, so its time is when the agent was first listed this
- * definition. A file that cannot be read is written afresh, and the log
- * says so. Where the file would pass its bounds the oldest entries are left
- * out, and the log says so. Never throws: a failure is logged.
+ * The seen file of one executor (X583, X587). Its entries are held in
+ * memory: read once, strictly (readSeen), when the first list is judged
+ * after the start, and from then on written whole from memory.
+ *
+ * "judged(agent, items)" takes what one list of tools (one page) told it
+ * for that agent ("agent.name", null for the stdio executor; "agent.log"):
+ * for each ruled tool, in the order listed, {tool, approved: true}, which
+ * takes the agent's entry for the tool out (X587), or {tool, keep: a
+ * promise of {definition, fingerprint}, or null}, which puts the entry
+ * last in place of any earlier one, unless it holds that fingerprint
+ * already, so that its time stays when the agent was first listed it.
+ * Where anything changed, the file is then written once for the list,
+ * after the list's answer has gone, and without holding the thread while
+ * the disk works. Lists are taken one at a time, in the order judged.
+ * "keep(agent, tool, definition, fingerprint)" is a list of one.
+ * "settled()" waits for every list judged so far, and its write.
+ *
+ * A failure is logged and stops nothing; a write that fails is made again,
+ * from memory, at the next change. It never touches the pins file, and
+ * approves nothing.
  */
-function keepSeen(path, agent, tool, definition, fingerprint, now) {
-  const log = (event) => {
+export function seenFile(path, now = Date.now) {
+  let chain = Promise.resolve();
+  /** JSON [agent, tool] to its entry (sized), the oldest first; null until read. */
+  let entries = null;
+  const logTo = (agent) => (event) => {
     try {
       agent.log(event);
     } catch {
       // The log's own failure stops nothing.
     }
   };
-  try {
-    const own = JSON.stringify(definition);
-    if (Buffer.byteLength(own) > MAX_PINS_BYTES) return log({ event: 'seen-not-written', tool, file: path, reason: `the definition is longer than ${MAX_PINS_BYTES} bytes, more than a pins file may hold` });
-    let kept = [];
-    const bytes = readOrNull(path);
-    if (bytes !== null && bytes.length > 0) {
-      const read = readSeen(bytes);
-      if (read.problems.length) log({ event: 'warning', code: 'seen-file-unreadable', message: `The seen file ${path} could not be read (${read.problems.join(' ')}), so it is written afresh.` });
-      else kept = read.entries;
+
+  /**
+   * Read the file, once: strictly. One that cannot be read is written
+   * afresh at the next change, every entry it held lost, and the log says
+   * so. Gives false, and keeps nothing, where the disk would not give the
+   * file (a folder in its place, say), so that nothing is written over it;
+   * the next list tries again.
+   */
+  function load(log, tools) {
+    let bytes;
+    try {
+      bytes = readOrNull(path);
+    } catch (e) {
+      if (tools.length) log({ event: 'seen-not-written', tools, file: path, reason: `the seen file could not be read: ${e.message}` });
+      return false;
     }
-    const name = agent.name ?? null;
-    const before = kept.find((e) => e.agent === name && e.tool === tool);
-    if (before && before.fingerprint === fingerprint) return undefined;
-    const entries = kept.filter((e) => e !== before).map((e) => e.exact);
-    entries.push({ agent: name, tool, fingerprint, time: new Date(now).toISOString(), definition });
-    const lines = entries.map((e) => JSON.stringify(e));
-    // Bounds: the oldest entries are left out first; the new one is last.
-    const sizes = lines.map((l) => Buffer.byteLength(l) + 2);
-    const counts = lines.map((l) => walkText(l).elements + 1);
-    let bytesNow = sizes.reduce((a, b) => a + b, 32);
-    let elementsNow = counts.reduce((a, b) => a + b, 2);
+    entries = new Map();
+    if (bytes === null || bytes.length === 0) return true;
+    const read = readSeen(bytes);
+    if (read.problems.length) {
+      log({ event: 'warning', code: 'seen-file-unreadable', message: `The seen file ${path} could not be read (${read.problems.join(' ')}), so it is written afresh at the next change, without the entries it held.` });
+      return true;
+    }
+    for (const e of read.entries) entries.set(JSON.stringify([e.agent, e.tool]), sized({ agent: e.agent, tool: e.tool, fingerprint: e.fingerprint }, JSON.stringify(e.exact)));
+    return true;
+  }
+
+  /** A new entry, or null where it is not kept (logged). It is read alone as the whole file is read: an entry that passes, beside others that passed, within the bounds counted when writing, makes a file that passes too, so the whole text is not read again (X587). */
+  function entryOf(log, agent, tool, { definition, fingerprint }, at) {
+    if (Buffer.byteLength(JSON.stringify(definition)) > MAX_PINS_BYTES) {
+      log({ event: 'seen-not-written', tool, file: path, reason: `the definition is longer than ${MAX_PINS_BYTES} bytes, more than a pins file may hold` });
+      return null;
+    }
+    const line = JSON.stringify({ agent, tool, fingerprint, time: new Date(at).toISOString(), definition });
+    const check = readSeen(Buffer.from(seenText([line])));
+    if (check.problems.length) {
+      log({ event: 'seen-not-written', tool, file: path, reason: `the entry would not read back: ${check.problems.join(' ')}` });
+      return null;
+    }
+    return sized({ agent, tool, fingerprint }, line);
+  }
+
+  /** Write the file whole from memory: past a bound the oldest entries are left out first, and the log says so. */
+  async function write(log, tools) {
+    let bytes = 32;
+    let elements = 2;
+    for (const e of entries.values()) {
+      bytes += e.bytes;
+      elements += e.elements;
+    }
     let dropped = 0;
-    while (lines.length - dropped > 1 && (lines.length - dropped > MAX_SEEN_ENTRIES || bytesNow > MAX_SEEN_BYTES || elementsNow > MAX_ELEMENTS)) {
-      bytesNow -= sizes[dropped];
-      elementsNow -= counts[dropped];
+    for (const [key, e] of entries) {
+      if (entries.size <= 1 || (entries.size <= MAX_SEEN_ENTRIES && bytes <= MAX_SEEN_BYTES && elements <= MAX_ELEMENTS)) break;
+      entries.delete(key);
+      bytes -= e.bytes;
+      elements -= e.elements;
       dropped += 1;
     }
-    const text = seenText(lines.slice(dropped));
-    const check = readSeen(Buffer.from(text));
-    if (check.problems.length) return log({ event: 'seen-not-written', tool, file: path, reason: `the file would not read back: ${check.problems.join(' ')}` });
-    writeWhole(path, text);
     if (dropped) log({ event: 'warning', code: 'seen-file-full', message: `The seen file ${path} was at its bounds (${MAX_SEEN_ENTRIES} entries, ${MAX_SEEN_BYTES} bytes, ${MAX_ELEMENTS} elements): the ${dropped} oldest entries were left out.` });
-  } catch (e) {
-    log({ event: 'seen-not-written', tool, file: path, reason: e.message });
+    try {
+      await writeWholeLater(path, seenText([...entries.values()].map((e) => e.line)));
+    } catch (e) {
+      log({ event: 'seen-not-written', tools, file: path, reason: e.message });
+    }
   }
-  return undefined;
-}
 
-/**
- * The seen file of one executor (X583): "keep(agent, tool, definition,
- * fingerprint)" keeps the definition of a ruled tool, as listed to that
- * agent ("agent.name", null for the stdio executor; "agent.log"), that is
- * not the approved one. One write at a time, in the order asked; nothing
- * waits for it, and a failure is logged and stops nothing. It never
- * touches the pins file, and approves nothing.
- */
-export function seenFile(path, now = Date.now) {
-  let chain = Promise.resolve();
+  async function apply(agent, items, at) {
+    const log = logTo(agent);
+    const name = agent.name ?? null;
+    const got = await Promise.all(items.map((i) => (i.approved ? null : Promise.resolve(i.keep).catch(() => null))));
+    if (entries === null && !load(log, items.filter((_, k) => got[k] !== null).map((i) => i.tool))) return;
+    const changed = [];
+    items.forEach((item, k) => {
+      const key = JSON.stringify([name, item.tool]);
+      if (item.approved) {
+        if (entries.delete(key)) changed.push(item.tool);
+        return;
+      }
+      if (got[k] === null || entries.get(key)?.fingerprint === got[k].fingerprint) return;
+      const entry = entryOf(log, name, item.tool, got[k], at);
+      if (entry === null) return;
+      entries.delete(key);
+      entries.set(key, entry);
+      changed.push(item.tool);
+    });
+    if (changed.length) await write(log, changed);
+  }
+
+  const judged = (agent, items) => {
+    const at = now();
+    chain = chain.then(() => apply(agent, items, at)).catch((e) => logTo(agent)({ event: 'seen-not-written', file: path, reason: e.message }));
+    return chain;
+  };
   return {
     path,
-    keep(agent, tool, definition, fingerprint) {
-      const at = now();
-      chain = chain.then(() => keepSeen(path, agent, tool, definition, fingerprint, at));
-      return chain;
-    },
+    judged,
+    keep: (agent, tool, definition, fingerprint) => judged(agent, [{ tool, keep: Promise.resolve({ definition, fingerprint }) }]),
+    settled: () => chain,
   };
 }

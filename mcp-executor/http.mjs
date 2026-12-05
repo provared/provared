@@ -2558,6 +2558,8 @@ export async function openHttpExecutor(config, more = {}) {
       const endsNotWritten = door ? door.close() : [];
       // And the tokens file's, where renewed tokens are in memory only: the command "http" then ends with 1 (X478).
       const tokensNotWritten = upstreamOAuth ? upstreamOAuth.close() : false;
+      // With "pins": the seen file's writes for the lists judged so far, its last (X587).
+      if (pins?.seen) await pins.seen.settled();
       // Nothing more is written: another program may now open the files.
       await releaseAll();
       return upstreamOAuth ? { endsNotWritten, tokensNotWritten } : { endsNotWritten };

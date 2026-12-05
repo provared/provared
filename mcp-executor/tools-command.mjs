@@ -16,12 +16,12 @@ import { chmodSync, closeSync, existsSync, fsyncSync, openSync, readFileSync, re
 import { readProgramEnvironment, readSettings, resolveProgram } from './executor.mjs';
 import { untilFree } from './files.mjs';
 import { readHttpSettings, readUpstreamCredential, upstreamOnce } from './http.mjs';
-import { foldName, misspelt, readMessage, testReader } from './jsonrpc.mjs';
+import { escapeUnseen, foldName, misspelt, printable, readMessage, testReader } from './jsonrpc.mjs';
 import { SESSION_IDLE, openLocalSessions } from './local.mjs';
 import { lockState } from './lock.mjs';
 import { MAX_LIST_PAGES, MAX_PINS_BYTES, definitionFingerprint, differingMembers, exactly, loadSeen, readPins, seenPath, unsafeNumber } from './pins.mjs';
 import { sameJson } from './rules.mjs';
-import { openUpstreamOAuth, printable } from './upstream-oauth.mjs';
+import { openUpstreamOAuth } from './upstream-oauth.mjs';
 
 /** The revision of the protocol the command asks for in its "initialize" (X555). */
 export const TOOLS_PROTOCOL_VERSION = '2025-11-25';
@@ -38,17 +38,8 @@ function named(t) {
   return isObject(t) && typeof t.name === 'string' && misspelt(t, ['name']) === null;
 }
 
-/** A value for the terminal: its JSON text, with no control character as it is (X517). */
+/** A value for the terminal: its JSON text, with no control or unseen character as it is (X517, X587). A member's name is shown so too, in quotation marks, so that no name can pass for a line of its own (X587). */
 const shown = (v) => (v === undefined ? '(absent)' : printable(JSON.stringify(v)));
-
-/** A character that printable writes as \u escapes and that JSON.stringify leaves as it is: DEL, a C1 control, a format character, a line or paragraph separator. */
-const UNSEEN_IN_JSON = /[\x7f-\x9f\p{Cf}\p{Zl}\p{Zp}]/gu;
-/**
- * A JSON text with each such character written as \u escapes (X562). They
- * can stand only inside strings, so the parsed value, and with it every
- * fingerprint, is the same; a person who opens the file sees them.
- */
-const escapeUnseen = (text) => text.replace(UNSEEN_IN_JSON, (c) => [...Array(c.length).keys()].map((k) => `\\u${c.charCodeAt(k).toString(16).padStart(4, '0')}`).join(''));
 
 /** A local program, as the stdio executor or an HTTP executor's local sessions start it: one session. */
 async function localLink(settings, log, agent) {
@@ -273,7 +264,7 @@ function describe(rows) {
     if (r.twice) lines.push('  listed twice in one page, or beside a name that differs only in capitals: the executor leaves every one of them out of the list, whatever is approved.');
     if (r.pages) lines.push('  listed on more than one page: the executor judges each page and keeps what the last one listed, so the command does not approve it. The definition shown is the first.');
     if (r.status === 'new') {
-      for (const [k, v] of Object.entries(r.value)) lines.push(`  ${printable(k)}, listed: ${shown(v)}`);
+      for (const [k, v] of Object.entries(r.value)) lines.push(`  ${shown(k)}, listed: ${shown(v)}`);
       continue;
     }
     if (r.status !== 'changed') continue;
@@ -286,8 +277,8 @@ function describe(rows) {
 function differences(a, b, word) {
   const lines = [];
   for (const k of differingMembers(a, b)) {
-    lines.push(`  ${printable(k)}, approved: ${shown(Object.hasOwn(a, k) ? a[k] : undefined)}`);
-    lines.push(`  ${printable(k)}, ${word} ${shown(Object.hasOwn(b, k) ? b[k] : undefined)}`);
+    lines.push(`  ${shown(k)}, approved: ${shown(Object.hasOwn(a, k) ? a[k] : undefined)}`);
+    lines.push(`  ${shown(k)}, ${word} ${shown(Object.hasOwn(b, k) ? b[k] : undefined)}`);
   }
   return lines;
 }
@@ -299,7 +290,8 @@ function differences(a, b, word) {
  * code: without --approve, 0 where every ruled tool is "same" and 1
  * otherwise; with it, 0 where the pins file was written and 1 where nothing
  * was (X554). "seen" (--seen) works on the seen file instead of the tool
- * server's list, and "fingerprint" (--fingerprint) goes with it (X584).
+ * server's list, and "fingerprint" (--fingerprint) goes with it, and must be
+ * given to approve (X584, X587).
  */
 export async function toolsCommand({ config, root, isHttp, agent, approve, approveAll, seen = false, fingerprint = null, version, out, err }) {
   const { settings, problems } = isHttp ? readHttpSettings(config, root) : readSettings(config, root);
@@ -309,6 +301,8 @@ export async function toolsCommand({ config, root, isHttp, agent, approve, appro
   if (isHttp && agent !== null && !settings.agents.has(agent)) throw new Error(`The settings name no agent "${agent}" (they name ${[...settings.agents.keys()].join(', ')}). Nothing was done.`);
   if (seen && approveAll) throw new Error('--seen approves the tools --approve names, one by one, not --approve-all. Nothing was done.');
   if (fingerprint !== null && (!seen || approve.length !== 1)) throw new Error('--fingerprint goes with --seen and one --approve <tool>: it names the fingerprint of the seen definition to approve. Nothing was done.');
+  // So that no definition is approved that was not read first (X587): "tools --seen" prints the fingerprint to give.
+  if (seen && approve.length > 0 && fingerprint === null) throw new Error('--seen --approve <tool> needs --fingerprint <fingerprint>: the fingerprint of the seen definition you read, as "tools --seen" prints it after "seen". Nothing was done.');
   const oauthUpstream = isHttp && Boolean(settings.upstream?.oauth);
   if (oauthUpstream && agent === null && !seen) throw new Error(`Each agent reaches the upstream with its own tokens (upstream.oauth): name the agent whose connection to list the tools through, --agent <name> (one of ${[...settings.agents.keys()].join(', ')}). Nothing was done.`);
   const pins = await currentPins(settings.pins);
@@ -424,7 +418,7 @@ const listedTo = (e) => (e.agent === null ? 'the agent' : `agent ${shown(e.agent
  * --approve <tool>, the tool's seen definition is written into the pins
  * file: refused where the tool has no rule, where none was seen, where
  * agents were listed different definitions of it and --agent does not name
- * one, and where --fingerprint names another. The tool server is not
+ * one, and where --fingerprint (which must be given) names another. The tool server is not
  * reached. Gives the exit code as "tools" does: without --approve, 0 where
  * nothing seen differs from the approved definition.
  */
@@ -436,11 +430,11 @@ async function seenCommand({ settings, pins, agent, approve, fingerprint, out })
     const status = !settings.tools.has(e.tool) ? 'unruled' : pin === null ? 'new' : sameJson(pin.definition, e.value) ? 'same' : 'changed';
     return { ...e, pin, status };
   });
-  if (rows.length === 0) out.write(`No definition is in the seen file ${file.path}${agent === null ? '' : ` for agent ${shown(agent)}`}. The executor writes one there when it lists a tool that has a rule to an agent with a definition other than the approved one.\n`);
+  if (rows.length === 0) out.write(`No definition is in the seen file ${file.path}${agent === null ? '' : ` for agent ${shown(agent)}`}. The executor writes one there when it lists a tool that has a rule to an agent with a definition other than the approved one, and takes it out when it lists that tool to that agent as approved.\n`);
   for (const r of rows) {
     out.write(`${r.status} ${printable(r.tool)}, as listed to ${listedTo(r)} at ${r.time}: approved ${r.pin?.fingerprint ?? 'none'}, seen ${r.fingerprint}\n`);
     if (r.status === 'unruled') out.write('  no rule in "tools" names this tool, so it is not approved.\n');
-    if (r.status === 'new') for (const [k, v] of Object.entries(r.value)) out.write(`  ${printable(k)}, seen: ${shown(v)}\n`);
+    if (r.status === 'new') for (const [k, v] of Object.entries(r.value)) out.write(`  ${shown(k)}, seen: ${shown(v)}\n`);
     if (r.status === 'changed') for (const line of differences(r.pin.definition, r.value, 'seen:    ')) out.write(`${line}\n`);
   }
   if (approve.length === 0) return rows.every((r) => r.status === 'same') ? 0 : 1;

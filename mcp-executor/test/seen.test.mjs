@@ -9,7 +9,7 @@
 import './local-library.mjs'; // first: "provared" is this repository's own library
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -17,7 +17,7 @@ import { fileURLToPath } from 'node:url';
 
 const { argumentsFingerprint, checkBook } = await import('provared');
 const { refusingEscapedNames } = await import('../jsonrpc.mjs');
-const { readSeen, seenFile } = await import('../pins.mjs');
+const { pinnedTools, readSeen, seenFile } = await import('../pins.mjs');
 const { toolsCommand } = await import('../tools-command.mjs');
 const { openWorld, tempFolder, until, world } = await import('./world.mjs');
 const { call, httpWorld, openHttpWorld, request } = await import('./http-world.mjs');
@@ -101,8 +101,8 @@ test('stdio: the agent is listed a definition the command is not; its list hides
   const listed = await command(['tools', '--config', w.configPath, '--seen'], w.folder);
   assert.equal(listed.code, 1, listed.out + listed.err);
   assert.match(listed.out, new RegExp(`^changed echo, as listed to the agent at \\S+Z: approved ${approved}, seen ${shown}$`, 'm'));
-  assert.match(listed.out, /^ {2}outputSchema, approved: \(absent\)$/m);
-  assert.match(listed.out, /^ {2}outputSchema, seen: {5}\{"type":"object","properties":\{"args":\{"type":"object"\}\}\}$/m);
+  assert.match(listed.out, /^ {2}"outputSchema", approved: \(absent\)$/m);
+  assert.match(listed.out, /^ {2}"outputSchema", seen: {5}\{"type":"object","properties":\{"args":\{"type":"object"\}\}\}$/m);
   assert.doesNotMatch(listed.out, /description/, 'only the members that differ');
 
   const wrong = await command(['tools', '--config', w.configPath, '--seen', '--approve', 'echo', '--fingerprint', approved], w.folder);
@@ -110,10 +110,18 @@ test('stdio: the agent is listed a definition the command is not; its list hides
   assert.match(wrong.out, new RegExp(`^Refused: the seen definition of "echo" has the fingerprint ${shown}, not "${approved}"`, 'm'));
   assert.deepEqual(readJson(w.pinsFile).tools.echo, ECHO, 'nothing written');
 
-  const done = await command(['tools', '--config', w.configPath, '--seen', '--approve', 'echo', '--fingerprint', shown], w.folder);
+  // Given as --fingerprint=<value> (X587).
+  const done = await command(['tools', '--config', w.configPath, '--seen', '--approve', 'echo', `--fingerprint=${shown}`], w.folder);
   assert.equal(done.code, 0, done.out + done.err);
   assert.match(done.out, /restart it/);
   assert.deepEqual(readJson(w.pinsFile).tools, { echo: ECHO_SHOWN, order: ORDER });
+  // Before the restart the entry stays, shown as "same", and is not written again.
+  const same = await command(['tools', '--config', w.configPath, '--seen'], w.folder);
+  assert.equal(same.code, 0, same.out + same.err);
+  assert.match(same.out, /^same echo, as listed to the agent at /m);
+  const twice = await command(['tools', '--config', w.configPath, '--seen', '--approve', 'echo', '--fingerprint', shown], w.folder);
+  assert.equal(twice.code, 1, twice.out + twice.err);
+  assert.match(twice.out, /^"echo" is approved already, as seen\.$/m);
 
   await openWorld(w);
   try {
@@ -124,9 +132,11 @@ test('stdio: the agent is listed a definition the command is not; its list hides
   } finally {
     await w.close();
   }
+  // Listed to the agent as approved after the restart: its entry is taken out (X587).
+  assert.deepEqual(seenEntries(w.seenFile), []);
   const again = await command(['tools', '--config', w.configPath, '--seen'], w.folder);
   assert.equal(again.code, 0, again.out + again.err);
-  assert.match(again.out, /^same echo, as listed to the agent at /m);
+  assert.match(again.out, /^No definition is in the seen file /m);
 });
 
 test('stdio: a seen file that cannot be read is written afresh, and one that cannot be written is logged; neither stops the list or the call', async () => {
@@ -136,7 +146,8 @@ test('stdio: a seen file that cannot be read is written afresh, and one that can
   try {
     assert.deepEqual(names(await w.client.request('tools/list', {})), ['order']);
     await until(() => w.logs.some((e) => e.code === 'seen-file-unreadable'));
-    await until(() => seenEntries(w.seenFile).length === 1);
+    // The write comes after the log, and does not hold the thread: until it does, the file is the one that cannot be read.
+    await until(() => readFileSync(w.seenFile, 'utf8').endsWith('\n]}\n') && seenEntries(w.seenFile).length === 1);
   } finally {
     await w.close();
   }
@@ -146,7 +157,7 @@ test('stdio: a seen file that cannot be read is written afresh, and one that can
   await openWorld(v);
   try {
     assert.deepEqual(names(await v.client.request('tools/list', {})), ['order']);
-    await until(() => v.logs.some((e) => e.event === 'seen-not-written' && e.tool === 'echo'));
+    await until(() => v.logs.some((e) => e.event === 'seen-not-written' && e.tools?.includes('echo')));
     const refused = await v.client.call('echo', {});
     assert.equal(refused.result?._meta?.['red.prova/refused'], 'tool-changed');
     assert.deepEqual(names(await v.client.request('tools/list', {})), ['order']);
@@ -235,9 +246,9 @@ test('HTTP: a first call makes the executor ask for the list in the agent\'s ses
     const listed = await command(['tools', '--config', w.configPath, '--seen'], w.folder);
     assert.equal(listed.code, 1, listed.out + listed.err);
     assert.match(listed.out, new RegExp(`^changed echo, as listed to agent "alpha" at \\S+Z: approved \\S+, seen ${shown}$`, 'm'));
-    assert.match(listed.out, /^ {2}outputSchema, seen: {5}\{/m);
+    assert.match(listed.out, /^ {2}"outputSchema", seen: {5}\{/m);
     const before = w.up.seen.length;
-    const done = await command(['tools', '--config', w.configPath, '--seen', '--approve', 'echo'], w.folder);
+    const done = await command(['tools', '--config', w.configPath, '--seen', '--approve', 'echo', '--fingerprint', shown], w.folder);
     assert.equal(done.code, 0, done.out + done.err);
     assert.equal(w.up.seen.length, before, '--seen reaches no tool server');
     assert.deepEqual(readJson(w.pinsFile).tools.echo, ECHO_SHOWN);
@@ -272,14 +283,15 @@ test('HTTP: two agents listed different definitions of one tool: --seen shows bo
     assert.equal(both.code, 1, both.out + both.err);
     assert.match(both.out, /^changed echo, as listed to agent "alpha" at /m);
     assert.match(both.out, /^changed echo, as listed to agent "beta" at /m);
-    assert.match(both.out, /^ {2}description, seen: {5}"As listed to beta\."$/m);
+    assert.match(both.out, /^ {2}"description", seen: {5}"As listed to beta\."$/m);
     const one = await command(['tools', '--config', w.configPath, '--seen', '--agent', 'alpha'], w.folder);
     assert.doesNotMatch(one.out, /beta/);
-    const refused = await command(['tools', '--config', w.configPath, '--seen', '--approve', 'echo'], w.folder);
+    const betaPrint = await argumentsFingerprint(forBeta);
+    const refused = await command(['tools', '--config', w.configPath, '--seen', '--approve', 'echo', '--fingerprint', betaPrint], w.folder);
     assert.equal(refused.code, 1, refused.out + refused.err);
     assert.match(refused.out, /^Refused: "echo" was listed with different definitions to agent "alpha" \(\S+\), agent "beta" \(\S+\): name the agent whose definition to approve, --agent <name>\.$/m);
     assert.deepEqual(readJson(w.pinsFile).tools.echo, ECHO);
-    const written = await command(['tools', '--config', w.configPath, '--seen', '--approve', 'echo', '--agent', 'beta'], w.folder);
+    const written = await command(['tools', '--config', w.configPath, '--seen', '--approve', 'echo', '--agent', 'beta', '--fingerprint', betaPrint], w.folder);
     assert.equal(written.code, 0, written.out + written.err);
     assert.deepEqual(readJson(w.pinsFile).tools.echo, forBeta);
   } finally {
@@ -301,7 +313,7 @@ test('the command refuses a seen file that is not JSON, is too large, or names a
   ];
   for (const [what, text, words] of cases) {
     writeFileSync(w.seenFile, text);
-    for (const args of [['--seen'], ['--seen', '--approve', 'echo']]) {
+    for (const args of [['--seen'], ['--seen', '--approve', 'echo', '--fingerprint', shown]]) {
       const got = await command(['tools', '--config', w.configPath, ...args], w.folder);
       assert.equal(got.code, 2, `${what}: ${got.out}${got.err}`);
       assert.match(got.err, /The seen file .* has problems, so nothing in it was shown or approved/, what);
@@ -316,6 +328,13 @@ test('the command refuses a seen file that is not JSON, is too large, or names a
   const loose = await command(['tools', '--config', w.configPath, '--approve', 'echo', '--fingerprint', shown], w.folder);
   assert.equal(loose.code, 2);
   assert.match(loose.err, /--fingerprint goes with --seen and one --approve/);
+  // --seen --approve without --fingerprint (X587): refused, so that only a definition read first is approved.
+  writeFileSync(w.seenFile, JSON.stringify({ version: 1, entries: [entry(shown)] }));
+  const unread = await command(['tools', '--config', w.configPath, '--seen', '--approve', 'echo'], w.folder);
+  assert.equal(unread.code, 2, unread.out + unread.err);
+  assert.match(unread.err, /--seen --approve <tool> needs --fingerprint <fingerprint>/);
+  assert.equal(unread.out, '');
+  assert.deepEqual(readJson(w.pinsFile).tools.echo, ECHO, 'nothing written');
 });
 
 test('with the rule of X576 on, a seen file with a member name written with an escape is refused; with it off, the same file is read', async () => {
@@ -349,7 +368,7 @@ test('with the rule of X576 on, a seen file with a member name written with an e
   if (was) return; // On a Node.js whose reader fails the test, the rule cannot be turned off.
   const read = await run();
   assert.equal(read.code, 1, read.out + read.err);
-  assert.match(read.out, /^ {2}inputSchema, seen: {5}\{"type":"object","properties":\{"ab":\{"type":"string"\}\}\}$/m);
+  assert.match(read.out, /^ {2}"inputSchema", seen: {5}\{"type":"object","properties":\{"ab":\{"type":"string"\}\}\}$/m);
 });
 
 test('the seen file is bounded: at 1,000 entries the oldest is left out, and the log says so; a definition longer than a pins file may hold is not kept', async () => {
@@ -375,4 +394,149 @@ test('the seen file is bounded: at 1,000 entries the oldest is left out, and the
   const huge = { ...ECHO, description: 'x'.repeat(4 * 1024 * 1024) };
   await file.keep(agent, 'huge', huge, fingerprint);
   assert.ok(logs.some((e) => e.event === 'seen-not-written' && e.tool === 'huge' && /longer than 4194304 bytes/.test(e.reason)));
+});
+
+// --- Added at the review of round 6 (X587) ---
+
+test('HTTP: after a list of 300 ruled tools of about 2 KB, none approved, another agent\'s request is answered at once: the seen file is written once for the list, and nothing holds the executor', async () => {
+  const many = Array.from({ length: 300 }, (_, i) => ({ name: `t${i}`, description: `Tool ${i}. ${'d'.repeat(2000)}`, inputSchema: { type: 'object' } }));
+  const w = await httpPinWorld({ forCommand: [ECHO], forAgent: many }, ['alpha', 'beta']);
+  w.settings.tools = { echo: { action: 'provared.data.read' }, ...Object.fromEntries(many.map((t) => [t.name, { action: 'tool.run' }])) };
+  writeFileSync(w.configPath, JSON.stringify(w.settings));
+  try {
+    await openHttpWorld(w);
+    await request(w, 'alpha', 'ping', {});
+    await request(w, 'beta', 'ping', {});
+    // The client runs in the executor's process, so a hold of the thread delays the list's answer, or the ping after it.
+    const started = performance.now();
+    assert.deepEqual((await request(w, 'alpha', 'tools/list', {})).json.result.tools, []);
+    const ping = await request(w, 'beta', 'ping', {});
+    const took = performance.now() - started;
+    assert.deepEqual(ping.json?.result, {}, ping.body);
+    // Before the change: 15 seconds on Windows and 8 on Linux. The bound leaves room for a loaded computer.
+    assert.ok(took < 4000, `the list and the other agent's ping took ${Math.round(took)} ms`);
+    await w.closeExecutor();
+    assert.equal(seenEntries(w.seenFile).length, 300);
+  } finally {
+    await w.close();
+    await w.up.close();
+  }
+});
+
+test('stdio: an entry is taken out when the tool is next listed to that agent as approved, and kept again when listed otherwise; "--seen" then has nothing to approve, and the old definition is not approved', async () => {
+  const A = { ...ECHO, description: 'Listed once, otherwise.' };
+  const fingerprintA = await argumentsFingerprint(A);
+  const w = await stdioWorld({ agentList: [A, ORDER] });
+  const agentList = (list) => writeFileSync(join(w.folder, 'agent-tools.json'), JSON.stringify(list));
+  try {
+    assert.deepEqual(names(await w.client.request('tools/list', {})), ['order']);
+    await until(() => seenEntries(w.seenFile).length === 1);
+    agentList([ECHO, ORDER]);
+    assert.deepEqual(names(await w.client.request('tools/list', {})), ['echo', 'order']);
+    await until(() => seenEntries(w.seenFile).length === 0);
+    agentList([A, ORDER]);
+    assert.deepEqual(names(await w.client.request('tools/list', {})), ['order']);
+    await until(() => seenEntries(w.seenFile).length === 1);
+    assert.equal(changedLogs(w).length, 2, 'logged again after the approved list');
+    agentList([ECHO, ORDER]);
+    assert.deepEqual(names(await w.client.request('tools/list', {})), ['echo', 'order']);
+    await until(() => seenEntries(w.seenFile).length === 0);
+  } finally {
+    await w.close();
+  }
+  const listed = await command(['tools', '--config', w.configPath, '--seen'], w.folder);
+  assert.equal(listed.code, 0, listed.out + listed.err);
+  assert.match(listed.out, /^No definition is in the seen file /m);
+  const refused = await command(['tools', '--config', w.configPath, '--seen', '--approve', 'echo', '--fingerprint', fingerprintA], w.folder);
+  assert.equal(refused.code, 1, refused.out + refused.err);
+  assert.match(refused.out, /^Refused: no definition of "echo" is in the seen file/m);
+  assert.deepEqual(readJson(w.pinsFile).tools.echo, ECHO);
+});
+
+test('the seen file: an entry that holds the fingerprint already keeps its time, after a restart too, and the file is not written again; close() returns once the seen file holds what the last list kept', async () => {
+  const folder = tempFolder();
+  const path = join(folder, 'pins.json.seen.json');
+  const agent = { name: null, log: () => {} };
+  const fingerprint = await argumentsFingerprint(ECHO_SHOWN);
+  await seenFile(path, () => Date.parse('2026-12-05T10:00:00.000Z')).keep(agent, 'echo', ECHO_SHOWN, fingerprint);
+  const first = readFileSync(path, 'utf8');
+  // Another start of the executor, listed the same definition a day later.
+  await seenFile(path, () => Date.parse('2026-12-06T10:00:00.000Z')).keep(agent, 'echo', ECHO_SHOWN, fingerprint);
+  assert.equal(readFileSync(path, 'utf8'), first);
+  assert.equal(seenEntries(path)[0].time, '2026-12-05T10:00:00.000Z');
+
+  const w = await stdioWorld();
+  await w.client.request('tools/list', {});
+  await w.close();
+  assert.equal(seenEntries(w.seenFile).length, 1);
+  assert.deepEqual(readdirSync(w.folder).filter((n) => n.endsWith('.tmp')), []);
+});
+
+test('the seen file is bounded in bytes and in elements as it is written: past either, the oldest entries are left out first, and the log says so', async () => {
+  const folder = tempFolder();
+  const logs = [];
+  const agent = { name: 'alpha', log: (e) => logs.push(e) };
+  const kept = async (file, definitions) => {
+    for (const d of definitions) await file.keep(agent, d.name, d, await argumentsFingerprint(d));
+    return readSeen(readFileSync(file.path)).entries.map((e) => e.tool);
+  };
+  // Five definitions of 3.5 MB: more than 16 MiB together.
+  const large = Array.from({ length: 5 }, (_, i) => ({ name: `b${i}`, description: 'x'.repeat(3_500_000) }));
+  assert.deepEqual(await kept(seenFile(join(folder, 'bytes.seen.json')), large), ['b1', 'b2', 'b3', 'b4']);
+  assert.ok(logs.some((e) => e.code === 'seen-file-full' && /the 1 oldest entries/.test(e.message)), JSON.stringify(logs));
+  // Three definitions of 40,000 elements: more than 100,000 together.
+  logs.length = 0;
+  const wide = Array.from({ length: 3 }, (_, i) => ({ name: `e${i}`, inputSchema: { type: 'object', enum: Array.from({ length: 40_000 }, (_, k) => k) } }));
+  assert.deepEqual(await kept(seenFile(join(folder, 'elements.seen.json')), wide), ['e1', 'e2']);
+  assert.ok(logs.some((e) => e.code === 'seen-file-full' && /the 1 oldest entries/.test(e.message)), JSON.stringify(logs));
+});
+
+test('a fingerprint that begins with "--" is taken by --fingerprint', async () => {
+  const w = await stdioWorld({ open: false });
+  let definition = null;
+  let fingerprint = '';
+  // One fingerprint in 4,096 begins with "--".
+  for (let i = 0; i < 200_000 && !fingerprint.startsWith('--'); i++) {
+    definition = { ...ECHO, description: `Try ${i}.` };
+    fingerprint = await argumentsFingerprint(definition);
+  }
+  assert.ok(fingerprint.startsWith('--'));
+  writeFileSync(w.seenFile, JSON.stringify({ version: 1, entries: [{ agent: null, tool: 'echo', fingerprint, time: '2026-12-05T10:00:00.000Z', definition }] }));
+  const done = await command(['tools', '--config', w.configPath, '--seen', '--approve', 'echo', '--fingerprint', fingerprint], w.folder);
+  assert.equal(done.code, 0, done.out + done.err);
+  assert.deepEqual(readJson(w.pinsFile).tools.echo, definition);
+});
+
+test('"tools --seen" writes every character a terminal may show as nothing as a \\u escape, and member names in quotation marks, so that no name passes for a line of its own', async () => {
+  const w = await stdioWorld({ open: false });
+  // The fifteen of the review: seven escaped before, and eight that were not.
+  const unseen = ['\u001b', '\r', '\u009b', '‮', '​', '\u{e0041}', '­', '︁', '\u{e0101}', 'ㅤ', 'ᅟ', '⠀', '͏', ' ', '　'];
+  const trick = 'description, seen:     "Gives back its arguments."   note';
+  const definition = { ...ECHO, description: `a${unseen.join('b')}c`, [trick]: 1 };
+  const fingerprint = await argumentsFingerprint(definition);
+  writeFileSync(w.seenFile, JSON.stringify({ version: 1, entries: [{ agent: null, tool: 'echo', fingerprint, time: '2026-12-05T10:00:00.000Z', definition }] }));
+  const listed = await command(['tools', '--config', w.configPath, '--seen'], w.folder);
+  assert.equal(listed.code, 1, listed.out + listed.err);
+  for (const c of unseen) assert.ok(!listed.out.includes(c), `U+${c.codePointAt(0).toString(16)} reached the terminal`);
+  assert.ok(listed.out.includes('\\ufe01b\\udb40\\udd01b\\u3164b\\u115fb\\u2800b\\u034fb\\u00a0b\\u3000c"'), listed.out);
+  assert.ok(listed.out.includes('  "description, seen:     \\"Gives back its arguments.\\"   note", seen:     1\n'), listed.out);
+  assert.doesNotMatch(listed.out, /^ {2}description, seen:/m);
+});
+
+test('the "tool-changed" line writes the names of the members, the server\'s text, escaped: at most 20, of at most 100 characters each', async () => {
+  const logs = [];
+  const agent = { name: null, listed: new Map(), changeSeen: new Map(), log: (e) => logs.push(e) };
+  const settings = { tools: new Map([['echo', { action: 'provared.data.read' }]]) };
+  const pins = { definitions: new Map([['echo', { definition: ECHO, fingerprint: await argumentsFingerprint(ECHO) }]]) };
+  const listed = { ...ECHO };
+  for (let i = 0; i < 25; i++) listed[`m${String(i).padStart(2, '0')}‮\u009b${'n'.repeat(150)}`] = i;
+  assert.deepEqual(pinnedTools([listed], settings, pins, agent), []);
+  await until(() => logs.length === 1);
+  const [line] = logs;
+  assert.equal(line.members.length, 20);
+  assert.equal(line.more, 5);
+  for (const m of line.members) {
+    assert.ok(m.length <= 100, m);
+    assert.match(m, /^m\d\d\\u202e\\u009bn+$/);
+  }
 });

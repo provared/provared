@@ -144,7 +144,7 @@ const USAGE = `provared-mcp-executor ${VERSION}: an executor for MCP tool server
   provared-mcp-executor upstream --forget [<agent>] --config <settings>
   provared-mcp-executor upstream --new-key <file>
   provared-mcp-executor tools   --config <settings> [--agent <name>] [--approve <tool> ... | --approve-all]
-  provared-mcp-executor tools   --config <settings> --seen [--agent <name>] [--approve <tool> ... [--fingerprint <fingerprint>]]
+  provared-mcp-executor tools   --config <settings> --seen [--agent <name>] [--approve <tool> --fingerprint <fingerprint>]
   provared-mcp-executor --version
 
 Over HTTP, "seal", "acknowledge" and "status" ask the running executor, with the administrator's secret in
@@ -176,8 +176,9 @@ executor runs) and compares each tool that has a rule with the pins file: same, 
 --approve writes the listed definition of the tool it names into the pins file (it may be given more than
 once); --approve-all, of every tool that is new or changed. With --seen it reaches no tool server: it shows the
 definitions the executor last listed to its agents that were not the approved ones (the seen file beside the
-pins file), and --approve writes the one seen; --fingerprint refuses it unless it has that fingerprint, and
---agent is needed where agents were listed different ones. The executor reads the pins file at start only.
+pins file), and --approve writes the one seen, with --fingerprint, which refuses it unless it has that
+fingerprint (--fingerprint=<fingerprint> is taken too); --agent is needed where agents were listed different
+ones. The executor reads the pins file at start only.
 
 Exit codes: 0 done, or all is well; 1 not done, or something to look at (status: a book that fails its check,
 a call waiting, an agent stopped; compare: a disagreement; acknowledge: a call still waits; http, at its stop:
@@ -238,6 +239,21 @@ function option(args, name) {
   if (args.indexOf(name, at + 1) !== -1) throw new Error(`${name} is given twice.`);
   const value = args[at + 1];
   if (value === undefined || value.startsWith('--')) throw new Error(`${name} needs a value.`);
+  return value;
+}
+
+/**
+ * The value of "tools --fingerprint", or null (X587). A fingerprint is 43
+ * characters of base64url, and one in 4,096 begins with "--": such a value
+ * is taken as the fingerprint, not as an option. "--fingerprint=<value>"
+ * is taken too (the caller splits it).
+ */
+function fingerprintOption(args) {
+  const at = args.indexOf('--fingerprint');
+  if (at === -1) return null;
+  if (args.indexOf('--fingerprint', at + 1) !== -1) throw new Error('--fingerprint is given twice.');
+  const value = args[at + 1];
+  if (value === undefined || value === '' || (value.startsWith('--') && !/^[A-Za-z0-9_-]{43}$/.test(value))) throw new Error('--fingerprint needs a value: the fingerprint "tools --seen" prints after "seen".');
   return value;
 }
 
@@ -772,19 +788,21 @@ async function main(args) {
   }
   if (command === 'upstream') return upstreamCommand(args);
   if (command === 'tools') {
-    onlyOptions(command, args, ['--approve-all', '--seen'], ['--config', '--agent', '--approve', '--fingerprint']);
+    // "--fingerprint=<value>" is taken as "--fingerprint <value>" (X587).
+    const words = args.flatMap((a) => (a.startsWith('--fingerprint=') ? ['--fingerprint', a.slice('--fingerprint='.length)] : [a]));
+    onlyOptions(command, words, ['--approve-all', '--seen'], ['--config', '--agent', '--approve', '--fingerprint']);
     // --approve may be given once for each tool.
     const approve = [];
-    for (let i = 1; i < args.length; i++) {
-      if (args[i] !== '--approve') continue;
-      const name = args[i + 1];
+    for (let i = 1; i < words.length; i++) {
+      if (words[i] !== '--approve' || words[i - 1] === '--fingerprint') continue;
+      const name = words[i + 1];
       if (name === undefined || name.startsWith('--')) throw new Error('--approve needs the name of a tool. Nothing was done.');
       approve.push(name);
     }
-    if (approve.length && args.includes('--approve-all')) throw new Error('tools takes --approve <tool> or --approve-all, not both. Nothing was done.');
-    const { config, root } = readConfig(args);
+    if (approve.length && words.includes('--approve-all')) throw new Error('tools takes --approve <tool> or --approve-all, not both. Nothing was done.');
+    const { config, root } = readConfig(words);
     const { toolsCommand } = await import('./tools-command.mjs');
-    return toolsCommand({ config, root, isHttp: isHttp(config), agent: option(args, '--agent') ?? null, approve, approveAll: args.includes('--approve-all'), seen: args.includes('--seen'), fingerprint: option(args, '--fingerprint') ?? null, version: VERSION, out: process.stdout, err: process.stderr });
+    return toolsCommand({ config, root, isHttp: isHttp(config), agent: option(words, '--agent') ?? null, approve, approveAll: words.includes('--approve-all'), seen: words.includes('--seen'), fingerprint: fingerprintOption(words), version: VERSION, out: process.stdout, err: process.stderr });
   }
   throw new Error(`Unknown command "${command}".\n\n${USAGE}`);
 }

@@ -2540,6 +2540,8 @@ export async function openExecutor(config, more = {}) {
       timer?.stop();
       // Every call that was sent has settled; let the writer finish writing their stubs (and a seal that was asked for before the end).
       await agent.inTurn(() => {});
+      // With "pins": the seen file's writes for the lists judged so far, its last (X587).
+      if (p.pins?.seen) await p.pins.seen.settled();
       // Nothing more is written: another program may now open the files.
       await agent.release();
       outputOpen = false;
