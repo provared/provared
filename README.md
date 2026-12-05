@@ -58,12 +58,15 @@ keys. People decide what it means.
 npm install -g provared-mcp-executor   # Node.js 24.22.1 or a later 24, or 26 or later
 ```
 
-**Use version 0.7.0 or later.** Every version up to 0.6.0 has a weakness
-fixed in 0.7.0: a tool server could answer under an id the guard did not
-give, and so show the agent tools the guard hides, or a result its
-receipt does not name ([the security advisory](<advisory link>)).
-Versions 0.3.0 to 0.5.3 also have weaknesses fixed in 0.5.2 and 0.6.0,
-which the change log lists. And versions 0.1.0 to 0.4.1 have two more:
+**Use version 0.7.0 or later.** Every version up to 0.6.0 has two
+weaknesses fixed in 0.7.0 ([the security advisory](<advisory link>)): a
+tool server could answer under an id the guard did not give, and so show
+the agent tools the guard hides, or a result its receipt does not name;
+and, on the earlier Node.js 24 and 25 versions tried, a receipt could
+name arguments the agent did not write, or a result other than the one
+the agent was handed. Versions 0.3.0 to 0.5.3 also have weaknesses fixed
+in 0.5.2 and 0.6.0, which the change log lists. And versions 0.1.0 to
+0.4.1 have two more:
 in front of some tool servers, an agent could have a tool run that the
 guard never checked. Version 0.4.2, published on
 15 November 2026, fixes both, and npm marks the earlier versions as

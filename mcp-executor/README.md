@@ -1773,8 +1773,12 @@ it from the agent):
    with `--seen`, and do not use `--approve-all`. Where two agents, or two
    clients of one agent, are listed different definitions, only one can
    be approved: the tool stays hidden from the others, and their calls
-   to it are refused.
-4. Restart the executor.
+   to it are refused (for two clients of one agent, while the last list
+   to that agent hid it: the executor remembers lists for each agent,
+   not each session).
+4. Restart the executor, then have the agent list its tools again: a
+   client that keeps its own copy of the list shows the tool only once
+   it lists again.
 
 What it does not do:
 

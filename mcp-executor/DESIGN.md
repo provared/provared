@@ -6570,8 +6570,8 @@ session, through claude.ai, with an `outputSchema` it left out for the
 command, and the agent's list hid it as changed. The command's
 `initialize` was tried with two protocol revisions and several sets of
 capabilities and was answered the same each time, so what made the
-difference is not known (the client's `clientInfo` or capabilities, as
-it sends them, are likely). So the administrator could not approve the
+difference is not known (several sets of capabilities were tried
+without effect; the `clientInfo` claude.ai sends was not). So the administrator could not approve the
 definition the agent was in fact shown, and with that upstream pins
 could not be used. The guard failed closed. What the agent is shown is
 what pinning is about (16.1), so that is what is offered for approval.
