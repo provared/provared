@@ -68,6 +68,7 @@ export function unsafeNumber(text) {
 
 /** Whether the whole part of a JSON number's value lies beyond 2^53 - 1, worked out exactly from its digits. */
 function beyondSafe(token) {
+  // eslint-disable-next-line security/detect-unsafe-regex -- no repetition inside repetition can match the same text two ways (runs of digits kept apart by a full stop and an "e" the digits cannot match), so matching takes time in step with the text.
   const m = /^-?([0-9]+)(?:\.([0-9]+))?(?:[eE]([+-]?[0-9]+))?$/.exec(token);
   if (!m) return false;
   const digits = (m[1] + (m[2] ?? '')).replace(/^0+/, '');

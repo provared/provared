@@ -79,7 +79,9 @@ test(`the start's test of the JSON reader (X571): it finds the fault where this 
   JSON.parse(`{"strict-case-1":1,"${B}${B}":2}`);
   const caseOne = Object.keys(JSON.parse(`{"strict-case-1":1,"${B}u0062":2}`))[1] === 'b';
   const text = `[{"strict-case-8":1,"${B}u0062":2},{"strict-case-8":1,"${B}${B}":2}]`;
-  const caseEight = JSON.stringify(JSON.parse(text)) === JSON.stringify(JSON.parse(text));
+  const firstReading = JSON.stringify(JSON.parse(text));
+  const secondReading = JSON.stringify(JSON.parse(text));
+  const caseEight = firstReading === secondReading;
   const faulty = !caseOne || !caseEight;
   const fault = jsonReaderFault();
   assert.equal(fault !== null, faulty, fault ?? 'no fault found');

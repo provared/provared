@@ -449,18 +449,20 @@ test('stdio: a changed tool is logged again once it was listed as approved in be
 });
 
 test('the command: a new tool is shown member by member, unseen characters escaped; the pins file holds them as \\u escapes, and its fingerprint is that of the definition as listed', async () => {
-  const hiddenText = `Gives back its arguments.‮${String.fromCodePoint(0xe0061, 0xe0062)}\u0085`;
+  const hiddenText = `Gives back its arguments.\u202e${String.fromCodePoint(0xe0061, 0xe0062)}\u0085`;
   const NEW = { ...ECHO, description: hiddenText };
   const w = await pinWorld({ list: [NEW, ORDER], approved: null, config: { tools: { echo: PIN_TOOLS.echo } }, open: false });
   const shown = await command(['tools', '--config', w.configPath], w.folder);
   assert.equal(shown.code, 1);
   assert.ok(shown.out.includes('  description, listed: "Gives back its arguments.\\u202e\\udb40\\udc61\\udb40\\udc62\\u0085"'), shown.out);
   assert.ok(shown.out.includes('  inputSchema, listed: {"type":"object"}'), shown.out);
-  assert.ok(!/[\u0085‮]|\p{Cs}|[\u{e0000}-\u{e007f}]/u.test(shown.out), 'nothing unseen reaches the terminal');
+  // eslint-disable-next-line security/detect-unsafe-regex -- no repetition at all: one character is matched, so matching takes time in step with the text.
+  assert.ok(!/[\u0085\u202e]|\p{Cs}|[\u{e0000}-\u{e007f}]/u.test(shown.out), 'nothing unseen reaches the terminal');
   const made = await command(['tools', '--config', w.configPath, '--approve-all'], w.folder);
   assert.equal(made.code, 0, made.out + made.err);
   const text = readFileSync(w.pinsFile, 'utf8');
-  assert.ok(!/[\u0085‮]|[\u{e0000}-\u{e007f}]/u.test(text), 'the file holds none of them as they are');
+  // eslint-disable-next-line security/detect-unsafe-regex -- no repetition at all: one character is matched, so matching takes time in step with the text.
+  assert.ok(!/[\u0085\u202e]|[\u{e0000}-\u{e007f}]/u.test(text), 'the file holds none of them as they are');
   assert.ok(text.includes('\\u202e\\udb40\\udc61\\udb40\\udc62\\u0085'));
   assert.deepEqual(JSON.parse(text).tools.echo, NEW);
   const keys = await command(['keys', '--config', w.configPath], w.folder);
