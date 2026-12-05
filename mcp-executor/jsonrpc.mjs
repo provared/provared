@@ -321,7 +321,7 @@ export const MAX_ELEMENTS = 100_000;
  * U+2800. Each matches one character. With DEL and the C1 controls, as
  * escapeUnseen writes them.
  */
-const UNSEEN = /[\x7f-\x9f\p{Cf}\p{Zl}\p{Zp}\p{Cs}\p{Mn}\p{Me}\p{Default_Ignorable_Code_Point}⠀]|(?! )\p{Zs}/gu;
+const UNSEEN = /[\x7f-\x9f\p{Cf}\p{Zl}\p{Zp}\p{Cs}\p{Mn}\p{Me}\p{Default_Ignorable_Code_Point}\u{2800}]|(?! )\p{Zs}/gu;
 const escapeOne = (c) => [...Array(c.length).keys()].map((k) => `\\u${c.charCodeAt(k).toString(16).padStart(4, '0')}`).join('');
 
 /** A text for the terminal or the log: each control character (C0, DEL, C1) and each character UNSEEN names written as \u and four hex digits, as JSON would (X517, X523, X587). */

@@ -510,7 +510,7 @@ test('a fingerprint that begins with "--" is taken by --fingerprint', async () =
 test('"tools --seen" writes every character a terminal may show as nothing as a \\u escape, and member names in quotation marks, so that no name passes for a line of its own', async () => {
   const w = await stdioWorld({ open: false });
   // The fifteen of the review: seven escaped before, and eight that were not.
-  const unseen = ['\u001b', '\r', '\u009b', '‮', '​', '\u{e0041}', '­', '︁', '\u{e0101}', 'ㅤ', 'ᅟ', '⠀', '͏', ' ', '　'];
+  const unseen = [0x1b, 0x0d, 0x9b, 0x202e, 0x200b, 0xe0041, 0xad, 0xfe01, 0xe0101, 0x3164, 0x115f, 0x2800, 0x034f, 0xa0, 0x3000].map((n) => String.fromCodePoint(n));
   const trick = 'description, seen:     "Gives back its arguments."   note';
   const definition = { ...ECHO, description: `a${unseen.join('b')}c`, [trick]: 1 };
   const fingerprint = await argumentsFingerprint(definition);
@@ -529,7 +529,9 @@ test('the "tool-changed" line writes the names of the members, the server\'s tex
   const settings = { tools: new Map([['echo', { action: 'provared.data.read' }]]) };
   const pins = { definitions: new Map([['echo', { definition: ECHO, fingerprint: await argumentsFingerprint(ECHO) }]]) };
   const listed = { ...ECHO };
-  for (let i = 0; i < 25; i++) listed[`m${String(i).padStart(2, '0')}‮\u009b${'n'.repeat(150)}`] = i;
+  // Each name: "m", two digits, U+202E, U+009B and 150 letters.
+  const unseen = String.fromCodePoint(0x202e, 0x9b);
+  for (let i = 0; i < 25; i++) listed[`m${String(i).padStart(2, '0')}${unseen}${'n'.repeat(150)}`] = i;
   assert.deepEqual(pinnedTools([listed], settings, pins, agent), []);
   await until(() => logs.length === 1);
   const [line] = logs;
