@@ -1597,13 +1597,13 @@ What it does:
   remembers what that list would have left. Then the call goes on or is
   refused as above, as is a call to a tool the list does not hold. The
   list goes to no agent. Where it cannot be had or read, the call is not
-  sent, nothing is written, nothing of the list is remembered, the agent
-  gets the error 1001, and the log says
+  sent, nothing is written to the book, nothing of the list is
+  remembered, the agent gets the error 1001, and the log says
   `"code":"tools-list-not-fetched"`. The whole list has one limit of
   time, `timeout`. It stops before its next page where every call
   waiting for it has been withdrawn, and at once where the HTTP executor
   stops; a call that waited for it is then answered 1001, and nothing is
-  written. A call to a pinned tool that comes while such a list is under
+  written to the book. A call to a pinned tool that comes while such a list is under
   way for its server waits for it, even where its tool was listed
   before. The cost: one request for each page, while the call waits; one
   list for each session where calls in two sessions come at once; and a
@@ -1675,13 +1675,13 @@ What it does not do:
   receipt's `executor.tool` names the definition approved at the
   executor, not the one the model held. After setting `pins` or
   approving, have each client list its tools again before it calls
-  them; the executor cannot make it.
+  them; the executor cannot make a client do so.
 - A call made after the tool server changed a definition, and before
   the agent or the executor lists the tools again, goes on to the
   ordinary checks under the last list the executor saw; its receipt
   still names `executor.tool`. The executor learns of a change only from
-  a list: the one it asks for itself before a first call narrows this to
-  changes made after the last list, not to none.
+  a list. The one it asks for itself before a first call helps only up
+  to that list: a change made after it is missed until the next list.
 - The executor remembers what was last listed for each agent, not for
   each session. Over HTTP an agent can hold several sessions, each with
   its own local program or upstream session; a list in one decides the
