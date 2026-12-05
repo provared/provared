@@ -1650,8 +1650,8 @@ export async function openHttpExecutor(config, more = {}) {
       await take(req, res);
     } catch (e) {
       log({ event: 'executor-error', error: e.message });
-      // Once something has been sent to the upstream, the executor does not say it was not (X521).
-      if (!res.headersSent) refuse(res, 500, null, CODES.notRecorded, `${e?.unscrubbed ? UNSCRUBBED : 'The executor met something it did not expect.'} ${sentOn.has(res) ? SENT_NOT_KNOWN : 'The message did not reach the upstream.'}`);
+      // Once something has been sent to the upstream, the executor does not say it was not (X521), nor answers 1001, which says the call was not sent (X572).
+      if (!res.headersSent) refuse(res, 500, null, sentOn.has(res) ? CODES.noAnswer : CODES.notRecorded,`${e?.unscrubbed ? UNSCRUBBED : 'The executor met something it did not expect.'} ${sentOn.has(res) ? SENT_NOT_KNOWN : 'The message did not reach the upstream.'}`);
       else res.destroy();
     }
   }

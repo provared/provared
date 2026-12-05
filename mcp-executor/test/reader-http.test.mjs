@@ -47,13 +47,13 @@ async function pinnedHttpWorld() {
 }
 
 /** An HTTP world in front of reader-server.mjs as a local program, with pins: the world and a session's headers. */
-async function localReaderWorld(mode) {
+async function localReaderWorld(mode, more = {}) {
   const w = await httpWorld({ agents: ['alpha'], open: false });
   delete w.settings.upstream;
   Object.assign(w.settings, { tools: RULES, pins: 'pins.json', server: { command: process.execPath, args: [READER_SERVER], env: { READER_MODE: { value: mode } } } });
   writeFileSync(join(w.folder, 'pins.json'), JSON.stringify({ version: 1, tools: { echo: APPROVED } }));
   writeFileSync(w.configPath, JSON.stringify(w.settings));
-  await openHttpWorld(w, { serverStderr: null });
+  await openHttpWorld(w, { serverStderr: null, ...more });
   const begun = await post(w, 'alpha', { jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'test', version: '1' } } });
   assert.equal(begun.status, 200, begun.body);
   return { w, headers: { 'mcp-session-id': begun.headers.get('mcp-session-id'), 'mcp-protocol-version': '2025-11-25' } };
@@ -176,6 +176,23 @@ test(`M1, crash: in front of an upstream, a number under such a name in the answ
     // The executor is still there.
     const pinged = await post(w, 'alpha', { jsonrpc: '2.0', id: 9, method: 'ping' });
     assert.deepEqual([pinged.status, pinged.json?.id, pinged.json?.error], [200, 9, undefined]);
+  } finally {
+    await w.close();
+  }
+});
+
+test('M1: in front of a local program, a fault after the call was sent (here, the scrub of its answer throws) is answered 1002 (its outcome not known), never 1001 ("not sent")', async () => {
+  // The scrub fails on the answer to the call alone, so that the session can begin.
+  const scrubbed = (text) => {
+    if (text.includes('"ran"')) throw new Error('a fault after the call was sent');
+    return text;
+  };
+  const { w, headers } = await localReaderWorld('plain', { scrubbed });
+  try {
+    const got = await post(w, 'alpha', { jsonrpc: '2.0', id: 'c1', method: 'tools/call', params: { name: 'echo', arguments: {} } }, { headers });
+    assert.equal(got.json?.error?.code, CODES.noAnswer, got.body);
+    assert.match(got.json.error.message, /outcome is not known/);
+    assert.equal((await post(w, 'alpha', { jsonrpc: '2.0', id: 2, method: 'tools/list' }, { headers })).json.result.tools.length, 1, 'the executor is still there');
   } finally {
     await w.close();
   }
