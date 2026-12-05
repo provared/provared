@@ -13,7 +13,7 @@ The folder `compose/` runs the guard with Docker Compose, beside Caddy,
 which gives it HTTPS (secure HTTP) with a certificate it gets itself. One
 command starts both.
 
-It describes only what is built, in version 0.6.0 (published on 4 December 2026). It
+It describes only what is built, in version 0.7.0 (published on <date>). It
 has been tried by the package's own tests, on one computer, with a
 stand-in client, and by the Docker check described under "What has been
 tried". The recipe has not been tried on a real server, with a publicly
@@ -98,7 +98,7 @@ tag's signature before using it. The repository's release tags are named
 `v` and the version of the Provared library, such as `v0.8.0`; the guard
 has no tags of its own. Use the newest release tag whose
 `mcp-executor/recipes/claude-ai/compose/package.json` names the guard's
-version you want: `v0.9.1` names 0.5.0, and 0.6.0 comes with the next release tag. `v0.9.0` also names 0.5.0, but its lockfile was made before 0.5.0 was on npm, so `npm ci` stops on it. On the server,
+version you want: `v0.9.1` names 0.5.0, and 0.7.0 comes with the next release tag. `v0.9.0` also names 0.5.0, but its lockfile was made before 0.5.0 was on npm, so `npm ci` stops on it. On the server,
 with git, for the tag `<tag>`:
 
 ```
@@ -360,7 +360,7 @@ x-packed: &packed
   additional_contexts:
     executor-file: ./pack
   args:
-    EXECUTOR: file:/tmp/executor/provared-mcp-executor-0.6.0.tgz
+    EXECUTOR: file:/tmp/executor/provared-mcp-executor-0.7.0.tgz
 services:
   folders:
     build: *packed
@@ -374,7 +374,7 @@ file and its hash, and keeps the library's entry, whose hash is still
 checked. The lockfile beside `compose.yaml` is not changed.
 
 **The lockfile's entries are npm's.** Both were made from npm after
-`provared` 0.9.0 and `provared-mcp-executor` 0.6.0 were published, with the
+`provared` 0.9.0 and `provared-mcp-executor` 0.7.0 were published, with the
 hashes npm gives, and `npm ci` checks them. The release rule, in this order:
 
 1. Publish `provared`, then `provared-mcp-executor`.
@@ -383,7 +383,7 @@ hashes npm gives, and `npm ci` checks them. The release rule, in this order:
 3. `node tools/release/check-recipe-lock.mjs --registry`, from the top of
    the repository: it stops where a `package-lock.provisional.json` is
    beside the lockfile, or where the lockfile's hash for the executor is not
-   the one `npm view provared-mcp-executor@0.6.0 dist.integrity` gives.
+   the one `npm view provared-mcp-executor@0.7.0 dist.integrity` gives.
 4. Only then cut the release tag that "Getting the recipe" points at.
 
 ### How the containers are held in
@@ -511,7 +511,7 @@ this README).
   connection was approved and for which client; the agent's book holds
   only the receipts of its calls.
 - **The recipe sets up a fixed token.** The guard this recipe builds
-  (0.6.0) sends an upstream HTTP server a bearer token read from a file.
+  (0.7.0) sends an upstream HTTP server a bearer token read from a file.
   The guard can also sign in to an upstream through OAuth ("OAuth towards
   the upstream" in the guard's README), but this recipe does not set that
   up, and it has not been tried in the recipe. A local
