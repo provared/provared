@@ -493,10 +493,11 @@ handed on: the answer to `initialize` or `server/discover` loses
 (other extensions kept), and each tool of a `tools/list` loses
 `execution.taskSupport`, in any capitals, every number kept as the
 upstream wrote it; an answer with a result that cannot be read for this is
-not handed on (X457), and one that holds no result (a JSON-RPC error, an
-empty body, or a page that is not JSON) goes on as it came, with its
-status, unless it answers a `tools/list` that `hideUnlisted` filters
-(X463). `allowTasks` is a settings error unless the settings name
+not handed on (X457), and one that holds no result keeps its status: an
+empty body goes on as it came, the upstream's error under the request's
+id goes on written again, and anything else (a page that is not JSON, an
+error under another id or a null one) is replaced by the executor's own
+error under the agent's id (X463, X566). `allowTasks` is a settings error unless the settings name
 exactly one agent: several agents share one caller at the tool server, so
 one agent could reach another's task (X461). With `allowTasks`, the
 extension goes on; the task id in the answer to a request that asked for
@@ -1121,7 +1122,9 @@ cannot read, as X241 treats a member it does not know: where it answers
 a call, the receipt says the answer could not be read and names no
 result, and the line goes to the agent as it was; where it answers
 another request, it is handed on as it was; a notification or a request
-of the server's is handed on as it was.
+of the server's is handed on as it was. (Amended by X566: none of these
+is handed on. A call or another request in flight gets the executor's own
+error; anything else is dropped and logged.)
 
 One answer is not handed on: the server's answer to a `tools/list` that
 the executor is to filter (`hideUnlisted`) and cannot read, whether it
@@ -1256,9 +1259,13 @@ the request's id. Two things follow from the review's re-check.
 An upstream may refuse a request it could not read, or a session it does
 not know, with a 4xx and a JSON-RPC error under a null id. As X250 was
 first built, the agent was given -32603 in place of the upstream's
-words. Now a JSON body that is an error answer and nothing more is
-handed on as it was, with its status and content type, under whatever
-id it has (`errorAnswer` in `jsonrpc.mjs`): one object whose members are
+words. (Amended by X566: the agent is given the executor's own error
+under its id again, with the upstream's status; an error under any id
+but the request's could stand in for another answer. The rest of this
+paragraph is as built in 0.4.2.) Then a JSON body that was an error
+answer and nothing more was handed on as it was, with its status and
+content type, under whatever id it had (`errorAnswer` in `jsonrpc.mjs`,
+since taken out): one object whose members are
 `jsonrpc` (`"2.0"`), `id` (text, a whole number or null) and `error` (an
 object with a whole number `code` and a text `message`), each once and
 written exactly so, nested no deeper than 256 levels, with no member
@@ -1567,7 +1574,10 @@ framing over any byte stream); stage 2 if wanted.
 unchanged, in both directions.** `server/discover`, `initialize`, `ping`,
 resources, prompts, progress and log notifications, a legacy server's own
 requests to the client (sampling, elicitation) and the client's answers to
-them: each line is handed on as it was written. Why: the executor then
+them: each line is handed on as it was written. (Amended by X566 for
+what goes from the server to the client: each message is read strictly
+and written again, its members and numbers as they were; the client's
+lines to the server are unchanged.) Why: the executor then
 needs no knowledge of either era's handshake and does not have to follow
 every revision; what it does not read it cannot get wrong. The other way:
 to speak MCP to each side and rebuild each message; more code in a
@@ -1589,9 +1599,9 @@ server refuse it.
 the client as it is.** Why: the server is the side the executor acts for;
 the client judges its answers, as it would without the executor. A line
 over the limit is dropped and logged; a call waiting for it ends by the
-timeout. (Amended by X561: such a line, where its id names no request in
-flight, is now dropped and logged, unless it is an error answer and
-nothing more.)
+timeout. (Amended by X561 and X566: such a line is never handed on. Where
+its id names a request in flight, that request gets the executor's own
+error; otherwise it is dropped and logged.)
 
 **X6. A line of 16 MiB at most, both ways.** Why: a bound on memory; a
 tool result larger than that is rare. The other way: no limit.
@@ -1813,7 +1823,9 @@ own, unique for the session and not guessable, and the answer comes back
 under the client's id, spliced into the server's raw bytes.** (As first
 built after the first review, only tool calls were renamed, the ids were
 a plain count, and the answer was re-serialised; the second review found
-both faults, R1 and R2.) Cancellations are renamed the same way, and a
+both faults, R1 and R2. Amended by X566: the answer is written again
+once more, keeping every number as the server wrote it, which R1 asked
+for.) Cancellations are renamed the same way, and a
 late answer under a settled id is dropped (the last 10,000 settled ids are
 kept). Why: a server that answers after a timeout or a cancellation would
 otherwise have its answer taken for a later call's that reuses the
@@ -1885,7 +1897,10 @@ as the server wrote it; a tool call then gets a receipt naming
 `provared.error` with the fixed text UNREADABLE_ANSWER.** Why: the client
 is the judge of its server's answers; the record must still say what the
 executor saw (R1). The other way: drop the line and let the call time out,
-with a false timeout in the receipt.
+with a false timeout in the receipt. (Amended by X566: the line no longer
+goes to the client; the call is answered at once with the executor's own
+error, and the receipt names the fixed text UNREADABLE_NOT_HANDED.
+UNREADABLE_ANSWER stays true of the receipts written up to 0.6.0.)
 
 **X51. A filtered `tools/list` is the one answer the executor rebuilds,
 and it keeps every number as the server wrote it** (read with Node.js's
@@ -2456,21 +2471,23 @@ body, or in the event of a stream that carries it, after which the stream
 to the upstream is closed (nothing more is wanted, and an unending stream
 after the answer would otherwise hold the call open). Every other event
 passes to the agent as it was, including a response under another id
-(X5; amended by X561: a response under another id, or an event that
-cannot be read strictly, is now dropped and logged, unless it is an error
-answer and nothing more); a JSON body under another id, or that is not a message, ends the
+(X5; amended by X561 and X566: a response under another id, or an event
+that cannot be read strictly, is now dropped and logged, an error too,
+and what goes on is an event the executor writes); a JSON body under another id, or that is not a message, ends the
 call at once with "not its response", since no further answer can come on
 that exchange, where stdio waits for the timeout. A stream that ends
 without the response, a dropped connection and a non-2xx status without a
 JSON-RPC error under the call's id (X116) are outcomes of "no answer"
 (1002) with a receipt naming `provared.error`. A
 response that cannot be read strictly but whose top-level id is the call's
-is handed to the agent as it was, with the receipt of `UNREADABLE_ANSWER`,
-as on stdio. The event that carried the outcome keeps its other lines
-(`id:`, `event:`, comments) in the final event the agent gets; the
+is not handed on (X566): the agent gets the executor's own error, and the
+receipt names `UNREADABLE_NOT_HANDED`, as on stdio. The event that carried
+the outcome keeps its `id:`, `event:` and `retry:` lines, as X566 checks
+them, in the final event the agent gets; the
 executor's own answer, where the stream had begun, is the final event.
 Notifications and the agent's responses are relayed as they are, with the
-upstream's status (202). A `tools/list` answer is filtered in a JSON body
+upstream's status (202); what the upstream answers to them goes on only
+as X566 has it. A `tools/list` answer is filtered in a JSON body
 and in a stream alike (`filteredList`, shared with stdio).
 
 **X107. Limits.** The agent's POST body up to `bodyLimit`, 4 MiB by
@@ -2487,8 +2504,8 @@ names of every object, counted in one walk of the text before it is read),
 past which it is refused before anything of it is built, since a message
 of many small elements costs many times its bytes once read; a message
 of the tool server's held to the same number, past which it is not read
-(X453): a call's answer is handed on as it came, its receipt naming the
-unreadable answer, as for any answer the executor cannot read, and a list
+(X453): a call's answer is not handed on, its receipt naming the
+unreadable answer, as for any answer the executor cannot read (X566), and a list
 to be filtered is answered with an error (X250); a request, or a call sent
 on unchecked (`"unlisted": "forward"`), that only passes through lets go
 of the message as read once it has been sent on, keeping its text alone;
@@ -5523,7 +5540,9 @@ lines are joined with line breaks, as an SSE client joins them, and the
 joined text is scrubbed (X521); where that took something out, it is
 written again as one `data:` line for each of its lines, in the place of
 the first, every line of that event then ending with a line feed, and an
-event in which nothing was found goes on as it came. An event the
+event in which nothing was found goes on as it came. (Amended by X566: no
+event goes on as it came; each is written by the executor, its data one
+line.) An event the
 executor writes itself has one `data:` line for each line of its data.
 Why: a JSON text written over several lines holds, joined, a token that
 no one line holds; a line break inside one `data:` line would end it
@@ -6056,14 +6075,11 @@ response, and any line or event that cannot be read strictly, is dropped,
 with one log line that names the reason and holds none of its content
 (`"event":"server-answer-dropped"` with `"reason"` `not-in-flight` or
 `not-read`; on stdio, where an unreadable line was already logged, that
-line `"event":"server-line-not-read"` with `"dropped": true`). An error
-answer and nothing more, as `errorAnswer` reads one (X260), still goes
-on: it holds no result for any reader. A line or event that cannot be read
-strictly but whose top-level id names a request in flight is handled as
-before (a call's receipt says its answer could not be read, a list to be
-filtered is refused, any other answer goes on under the agent's id): the
-fixed text that receipt names says the line was handed on, and changing
-it would change what released receipts mean. By way:
+line `"event":"server-line-not-read"` with `"dropped": true`). (Replaced
+in its wording by X566: an error answer and nothing more no longer goes
+on under an id not in flight, and a line or event that cannot be read
+strictly is never handed on, whatever its id; what reaches the agent is
+written again by the executor.) By way:
 
 - stdio: each line, as above.
 - HTTP, an event stream that answers a request: any event but the one
@@ -6141,6 +6157,80 @@ so which definition counts depends on the order of the pages. The same
 holds now for a tool listed twice in one page: without `--approve` the
 command ends with 0 only where every ruled tool is `same`, listed once.
 
+Choice made after the re-check of X561 (5 December 2026):
+
+**X566. The executor never hands the agent bytes it did not write
+itself. This changes released behaviour: it replaces the wording of
+X561, and amends X5, X50, X106, X260, X524 and the handling of an answer
+that holds no result where the offer of tasks is taken out (section 3).**
+Every message from the tool server that reaches the agent is one the
+executor read strictly (the six top-level members `jsonrpc`, `id`,
+`method`, `params`, `result`, `error`, none twice, no name folded to one
+the executor reads) and then wrote out again itself, from what it read:
+every number as the server wrote it (the raw-number reader of X51), on
+one line through `oneLine` on stdio, and over HTTP as the one `data:` line
+of an event the executor builds, with only the `id`, `event` and `retry`
+lines it knows and whose values it checked (an id of 1 to 512 visible
+ASCII characters, a type of 1 to 128 letters, digits and `_.:-`, a retry
+of 1 to 9 digits). Every U+FEFF at the start of an event stream is taken
+away before it is read, not one. An event with no data goes on as its
+checked lines alone, or not at all. So:
+
+- A response goes to the agent only under an id of the executor's that is
+  in flight, written again under the agent's id. Any other response, an
+  error answer and nothing more included, under any id or a null one, is
+  dropped with one log line (`server-answer-dropped`, `not-in-flight`).
+- A line, body or event the executor cannot read strictly is never handed
+  on. Where its top-level id is an executor id in flight, the agent gets
+  the executor's own error under its id: for a call, 1002 (no answer)
+  with the new fixed text `UNREADABLE_NOT_HANDED`, which the receipt names
+  too; for a list to be filtered, `LIST_NOT_READ` (or, where only the
+  offer of tasks is taken out of it, `CAPABILITIES_NOT_READ`); for any
+  other request, -32603 with `NOT_ITS_ANSWER`, or the error of the filter
+  that request goes through (`CAPABILITIES_NOT_READ`, `TASKS_NOT_READ`). Otherwise it is dropped. Every one of
+  these paths writes one log line with none of the content:
+  `server-line-not-read` with `"dropped": true` on stdio and for a local
+  program, `server-answer-dropped` with `not-read` over HTTP, each with
+  `matched` where an id in flight was found.
+- A request or a notification of the server's with `"params": null` is
+  read as one with no params, and written so. The other forms that are not
+  strict (params that are a list, text or a number; a member beyond the
+  six) are still not read, so such a message is dropped and logged.
+- Over HTTP, a JSON body that answers a request is the executor's own
+  JSON (`application/json; charset=utf-8`), whatever content type the
+  upstream gave. A JSON body under a null id, or another, that answered a
+  request is replaced by the executor's error under the agent's id, with
+  the upstream's status, as a page that is not JSON already was; a body
+  that answered a notification is dropped, and the status alone goes on.
+- `errorAnswer` is gone: nothing uses it.
+
+`UNREADABLE_ANSWER`, the fixed text that says the line was handed to the
+agent as it was, is no longer written: it stays true of the receipts
+written with it up to 0.6.0, and the executor keeps it, so released
+receipts keep their meaning. X50 is amended so: the line no longer goes
+to the client, and the receipt names `UNREADABLE_NOT_HANDED`.
+
+Why: the re-check of X561 found four ways past it, each through bytes the
+executor handed on without having written them. A message read strictly
+could hold a bare carriage return between two values, so a client that
+ends a line there read a second message (B). A line kept for an id in
+flight could hold `"ID"` beside `"id"`, or a second object after the
+first, which a reader that folds names or reads one value after another
+took for an answer under a guessed id (C). An error and nothing more,
+under a guessed id, stood in for the answer to a call (D). An event
+stream that began with three byte-order marks gave the agent an event the
+executor had not read, which a standard reader then read as a response
+under the agent's id (A). Writing every message out again closes the
+class, not each case: what the agent reads is what the executor read.
+What changes for a client: it no longer receives an error under an id it
+did not ask with, a message the executor cannot read strictly, comments
+or unknown fields of an event, or the server's own layout of a message
+(white space, escapes; numbers keep their digits). An honest server's
+requests, notifications, progress and answers still reach it. The other
+way: keep the exception of X561 and check each case (a carriage return,
+a folded name, text after the object, a byte-order mark); each was found
+only after the last was closed.
+
 ### 16.4 What it does not do
 
 - It checks what the agent is shown, not what the upstream does: an
@@ -6203,3 +6293,16 @@ over 4 MiB, a file changed while it ran, its mode, `--approve` with
 `--approve-all`, and `--agent` with stdio settings; and, for X561, a
 server that answers under ids it guesses, over stdio and over HTTP
 (`test/unasked.test.mjs`).
+
+Added after the re-check of X561, for X566 (`test/strict.test.mjs`, with
+the made-up stdio server `test/strict-server.mjs`): a notification with
+a bare carriage return round an inner response; an answer under an id in
+flight with `"ID"` beside `"id"`, or a second object after the first
+(nothing, a space, U+2028 or a carriage return between), on stdio, over
+HTTP as a body and as an event, and from a local program; a bare error
+under a guessed id before a call's real answer, on stdio and in an event
+stream; an event stream that begins with one to four byte-order marks;
+an event's comment and unknown lines; `"params": null`, params as a list
+and a member beyond the six; numbers written `1.50`, `1e3`, `-0.0` and
+beyond 2^53 - 1 in notifications and answers. Each of the cases of a
+server that means harm fails against the code before X566.

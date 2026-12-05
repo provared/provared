@@ -310,8 +310,9 @@ What the executor does with each request:
   only in capitals (see `tools` under "The settings"). A request's method
   sent with no id, such as a `tools/call` sent as a notification, is not
   sent on and is refused (400).
-- The upstream's answer comes back as it came: a JSON body, or a stream of
-  events forwarded one by one as they arrive. The response under the call's
+- The upstream's answer comes back as a JSON body, or a stream of events
+  forwarded one by one as they arrive, each message written again by the
+  executor (see "What the tool server sends that answers nothing asked"). The response under the call's
   id is the outcome and ends the call; a response under another id is never
   taken as the outcome, and is not handed on (see "What the tool server
   sends that answers nothing asked"). The stream to the upstream is closed once the
@@ -322,8 +323,8 @@ What the executor does with each request:
   its status, under the agent's id; a non-2xx with no such body is
   recorded as "outcome not known", and its body is not relayed.
 - Legacy sessions pass through: the `Mcp-Session-Id` the upstream gives
-  comes back as it is, the GET stream of server messages and `initialize`
-  pass through, and a session belongs to the agent that opened it and, for
+  comes back as it is, the GET stream of server messages (each written
+  again, as below) and `initialize` pass through, and a session belongs to the agent that opened it and, for
   an agent that connects through OAuth, to the connection it was begun
   under. Another agent's request under it, a request under it from another
   connection (the session is then forgotten), or an unknown id (after a
@@ -398,10 +399,10 @@ What the executor does with each request:
   refused (400) before it is read, on stdio as over HTTP (the number is
   fixed: no setting changes it, so a call whose arguments hold more, such
   as 34,000 rows of three fields, is refused wherever it is sent); a message of the
-  tool server's of more than 100,000 elements is not read either: a call's
-  answer is handed on as it came and its receipt says the answer could not
-  be read (no fingerprint of the result), another answer is handed on as
-  it came, and a `tools/list` that is to be filtered is answered with an
+  tool server's of more than 100,000 elements is not read either, nor
+  handed on: a call is answered with the executor's own error and its
+  receipt says the answer could not be read (no fingerprint of the
+  result), and another request is answered with the executor's own
   error; an answer of the upstream over 16 MiB, or an event of its stream
   over 16 Mi characters, is cut off (an event is counted as each piece of
   the stream comes in, so one that ends in the piece that takes it over
@@ -474,8 +475,10 @@ The settings (`executor-http.example.json` is a start): `name`, `service`,
   tool in a `tools/list` loses
   `execution.taskSupport`. A tool the upstream marks as one that must be
   called as a task may then fail when called. An answer that holds no
-  result (a JSON-RPC error, an empty body, or a page that is not JSON) is
-  handed on as it came, with its status.
+  result keeps its status: an empty body goes on as it came, the
+  upstream's JSON-RPC error under the request's id goes on, and anything
+  else (a page that is not JSON, an error under another id or a null one)
+  is replaced by the executor's own error -32603 under the agent's id.
 - `server`, in place of `upstream` and never beside it: a local program,
   with `shutdownWait` and `sessions` (below).
 - `agents`: one member for each agent, by name (1 to 64 lower-case letters,
@@ -1283,10 +1286,11 @@ GitHub. The rest is tested against the stand-ins only.
   Default true. Where the executor cannot read the server's answer to
   `tools/list` so as to leave them out, it does not hand the answer on:
   the request is answered with the error -32603 under its id. The
-  server's own error goes on as it is, over HTTP with its status. An
-  answer the executor cannot match to the request (on stdio a line with
-  an id given twice, no id, a list of messages or a byte order mark; over
-  HTTP an event with no id or another's) is handed on as it was.
+  server's own error under the request's id goes on, over HTTP with its
+  status. An answer the executor cannot match to the request (on stdio a
+  line with an id given twice, no id, a list of messages or a byte order
+  mark; over HTTP an event with no id or another's) is not handed on (see
+  "What the tool server sends that answers nothing asked").
 - `timeout`: how long the server is given to answer a call, in
   milliseconds (default 300,000; from 1,000 to 86,400,000). After it the
   executor cancels the call and writes the receipt with an error.
@@ -1512,10 +1516,13 @@ With pinned tools, the administrator approves each ruled tool's
 definition once. From then on, a tool whose definition is not the
 approved one is hidden from every list, and its calls are refused once it
 has been listed otherwise, until someone approves it again or the tool
-server lists the approved one. The executor hands the agent no answer
-from the tool server that is not the answer to a request it sent (see
-"What the tool server sends that answers nothing asked"), so a list
-cannot reach the agent past it.
+server lists the approved one. The executor hands the agent only
+messages it read strictly and wrote again itself, and a response only as
+the answer to a request it sent and is still waiting on (see "What the
+tool server sends that answers nothing asked"). The tests show that a
+list sent under an id the server guesses, as a second message on one
+line, behind a carriage return or behind byte-order marks, does not reach
+the agent past it.
 
 What it does:
 
@@ -1648,15 +1655,30 @@ and easy to guess: a server could otherwise answer `tools/list` under such
 an id before its real answer, and the agent's client would take that for
 the list, unfiltered and unpinned.
 
-In every configuration, a message from the tool server reaches the agent
-only where it reads strictly as a request or a notification, or is the
-response to a request the executor sent and is still waiting on. Any
-other response, and any line or event that cannot be read strictly, is
-dropped, with one log line that names the reason and none of its content:
-`"event":"server-answer-dropped"` with `"reason"` `not-in-flight` or
-`not-read` (on stdio, an unreadable line's `"event":"server-line-not-read"`
-with `"dropped": true`). A JSON-RPC error and nothing more (the members
-`jsonrpc`, `id` and `error` only) still goes on, under any id or none.
+In every configuration, the executor hands the agent no bytes it did not
+write itself. A message from the tool server reaches the agent only where
+the executor reads it strictly (UTF-8, one JSON object, only the members
+`jsonrpc`, `id`, `method`, `params`, `result` and `error`, no name given
+twice) as a request, a notification, or the response to a request it
+sent and is still waiting on; it then writes the message again itself,
+with the same members and values and every number as the server wrote
+it, on one line on stdio, and over HTTP as the one `data:` line of an
+event of its own, keeping only the event's `id`, `event` and `retry`
+lines, and only where their values are plain. Byte-order marks at the
+start of an event stream are all taken away. Any other response, an
+error answer under an id the executor did not give (or none) included,
+is dropped, with one log line that names the reason and none of its
+content: `"event":"server-answer-dropped"` with `"reason"`
+`not-in-flight` or `not-read` (on stdio and from a local program, an
+unreadable line's `"event":"server-line-not-read"` with `"dropped":
+true`).
+
+A server's request or notification with `"params": null` is taken as one
+with no params, and goes on without them. Other messages an honest
+server may send that are not strict are dropped and logged: `params`
+that is a list, text or a number, and a member beyond the six (an
+`"extra": true` beside `method`, say). A request of the server's dropped
+so gets no answer from the client.
 
 - On stdio, each line.
 - Over HTTP, in a stream of events that answers a request, every event
@@ -1666,16 +1688,22 @@ with `"dropped": true`). A JSON-RPC error and nothing more (the members
   the agent is given the executor's own error -32603 under its id instead.
 - Over HTTP, a body that answers a notification or the agent's response:
   the status alone goes on.
-- A local program's sessions already worked this way, and drop such an
-  error too.
+- A local program's sessions already dropped such responses; they now
+  write every message again too.
 
-A line that cannot be read strictly, but whose id is that of a request in
-flight, is handled as before: a call's receipt says its answer could not
-be read, a list of tools to be filtered is refused, and any other answer
-goes on under the agent's id.
+A line, body or event that cannot be read strictly, but whose id is that
+of a request in flight, is not handed on either: the agent gets the
+executor's own error under its id instead. For a call, that error is
+1002 with the words of `UNREADABLE_NOT_HANDED`, and its receipt names the
+same text and no result; for a list of tools to be filtered, -32603 with
+the words of `LIST_NOT_READ`; for any other request, -32603 with the
+words of `NOT_ITS_ANSWER`.
 
 This is a change: up to version 0.6.0, such a response or line was handed
-on as it came.
+on as it came, and messages the executor read went on as the server
+wrote them. A client now gets the same members and values, but not the
+server's own white space or escapes, nor an event's comments or other
+lines.
 
 ## What the executor does with each call
 
@@ -1729,7 +1757,8 @@ on as it came.
    write, a whole number beyond 9,007,199,254,740,991) gets
    `provared.error` with a fixed text saying so; so does an answer the
    executor could not read as a message at all (not JSON, a member name
-   given twice), which still reaches the client as it was. The
+   given twice), which does not reach the client: the client gets the
+   executor's own error 1002 with that same text. The
    `inputResponses` and `requestState` of a retried multi round-trip call
    are not bound: only `arguments` are.
 7. **A call that was sent always gets its stub**, whatever happened: the
@@ -1743,19 +1772,18 @@ on as it came.
    what the executor knew of the outcome instead; the call stays
    unfinished, the executor takes no more calls, and the next start writes
    the receipt from the copy with that outcome.
-8. **The answer to the client** is the server's own bytes, with the
-   client's id spliced in place of the executor's and nothing else
-   changed: numbers keep their digits and spellings, however large. (The
-   one answer the executor rebuilds is a filtered `tools/list`, in which
-   each number is still written as the server wrote it.) Where there is
-   none,
+8. **The answer to the client** is the server's answer as the executor
+   read it, written again by the executor on one line under the client's
+   id: the same members and values, and numbers keep their digits and
+   spellings, however large; white space and escapes are the executor's.
+   (A filtered `tools/list` is rebuilt the same way, less the tools it
+   leaves out.) Where there is none,
    the client gets a JSON-RPC error of the executor's own: code 1002 (no
    answer: the time ran out, the agent cancelled, or the server ended) with
    the stub's fingerprint in `data`. A line from the server that is not one
    JSON object (a batch, a bare value), or that names `id` twice at its
-   top level, is not a message: it is handed on to the client as it is,
-   matched with no call, and the call ends by the timeout with a "no
-   answer" receipt. Code 1001 means the call was not taken: the executor
+   top level, is not a message: it is dropped and logged, matched with no
+   call, and the call ends by the timeout with a "no answer" receipt. Code 1001 means the call was not taken: the executor
    could not record it, is stopped, or has too many calls waiting. The
    same holds for a line the executor cannot read as a message for another
    reason (not UTF-8, not JSON) whose top-level `id` it cannot find; a
