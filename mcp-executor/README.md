@@ -1694,8 +1694,13 @@ it starts the stdio executor's program, or an HTTP executor's local
 program, with its environment; or it asks the HTTP upstream with
 `upstream.credential`. Where the settings name `upstream.oauth`, it needs
 `--agent <name>` and uses that agent's own tokens, renewed as the
-executor renews them. Then it takes the state file's lock, so it is
-refused while the executor runs. For each ruled tool it prints one line:
+executor renews them. Only there does it take a lock: the state file's
+(`oauth.state`), before it reads the tokens, so it is refused while an
+executor with that state file runs on the same computer (on Linux, two
+containers that share a folder but not a network do not see each other's
+lock, so there it is not refused). With a program
+or `upstream.credential` it takes no lock, and may run while the executor
+runs. For each ruled tool it prints one line:
 `same`, `changed`, `new` (no approved definition) or `missing` (not
 listed by the tool server), with both fingerprints. For each `changed`
 tool it then prints each member that differs, with the approved and the
@@ -1729,6 +1734,11 @@ disk and with the old file's mode, then renamed over the old file. Where
 the pins file changed while the command ran, nothing is written and it
 says so. The executor reads the pins file at start only:
 restart it after approving.
+
+To run the command without `--approve` in continuous integration (CI), on
+a schedule and on each pull request, see
+[the CI recipe](recipes/ci-tool-check/README.md) (in the repository, not
+in the npm package).
 
 A tool server may describe a tool differently to different clients: in
 a try with a real client and server, the server listed a tool to the

@@ -1,0 +1,89 @@
+# An example: compare the tool server's tool definitions with the approved
+# ones in the guard's pins file, with "provared-mcp-executor tools", which
+# writes nothing without --approve. See README.md beside this file.
+#
+# To use it, copy it into .github/workflows/ of the repository that holds
+# the guard's settings and pins file, and set the two paths under "env".
+#
+# When: every day at 06:30 UTC, on each pull request, and by hand. GitHub
+# may delay or drop a scheduled run, and turns the schedule off in a public
+# repository after 60 days with no activity. Check that it still runs.
+#
+# It fails where the command ends with 1 (a ruled tool is not "same", or is
+# listed more than once, or the guard could not load its library), and with
+# any other code but 0 (2: the command could not run, such as settings with
+# problems, a credential it could not read, or a tool server it could not
+# reach).
+#
+# Permissions: read the repository. The tool server's credential comes from
+# the secret GUARD_UPSTREAM_TOKEN. GitHub Actions does not give secrets to a
+# pull request from a fork, unless a private repository's setting "Send
+# secrets to workflows from pull requests" is on. Leave it off. Without the
+# secret the check fails. A pull request from Dependabot is treated the same
+# way.
+
+name: guard-tool-check
+
+on:
+  schedule:
+    - cron: '30 6 * * *'
+  pull_request:
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  tools:
+    name: Tool definitions against the pins file
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    env:
+      # The guard's settings, as the executor uses them, or a copy for this
+      # check with the same "tools", "pins" and tool server.
+      GUARD_SETTINGS: guard/executor.json
+      # The file the settings name in "upstream", "credential", "file". A
+      # path in the settings is read from the settings file's folder.
+      GUARD_CREDENTIAL_FILE: guard/secrets/upstream-token
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24.22.1
+
+      - name: Install the guard
+        run: npm install --global --ignore-scripts provared-mcp-executor@0.7.0
+
+      - name: Write the tool server's credential to the file the settings name
+        env:
+          UPSTREAM_TOKEN: ${{ secrets.GUARD_UPSTREAM_TOKEN }}
+        run: |
+          set -eu
+          if [ -z "$UPSTREAM_TOKEN" ]; then
+            echo "::error::The secret GUARD_UPSTREAM_TOKEN is not set, or is not given to this run."
+            exit 2
+          fi
+          umask 077
+          mkdir -p "$(dirname "$GUARD_CREDENTIAL_FILE")"
+          printf '%s' "$UPSTREAM_TOKEN" > "$GUARD_CREDENTIAL_FILE"
+
+      - name: Compare the listed tools with the pins file
+        run: |
+          set +e
+          provared-mcp-executor tools --config "$GUARD_SETTINGS"
+          code=$?
+          set -e
+          if [ "$code" -eq 1 ]; then
+            echo "::error::A ruled tool is not as approved in the pins file, or is listed more than once, or the guard could not load its library. Read the lines above."
+          elif [ "$code" -ne 0 ]; then
+            echo "::error::The command could not run (exit code $code). Read the lines above."
+          fi
+          exit "$code"
+
+      - name: Take the credential file away
+        if: always()
+        run: rm -f "$GUARD_CREDENTIAL_FILE"
