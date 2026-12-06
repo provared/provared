@@ -1696,7 +1696,9 @@ program, with its environment; or it asks the HTTP upstream with
 `--agent <name>` and uses that agent's own tokens, renewed as the
 executor renews them. Only there does it take a lock: the state file's
 (`oauth.state`), before it reads the tokens, so it is refused while an
-executor with that state file runs on the same computer. With a program
+executor with that state file runs on the same computer (on Linux, two
+containers that share a folder but not a network do not see each other's
+lock, so there it is not refused). With a program
 or `upstream.credential` it takes no lock, and may run while the executor
 runs. For each ruled tool it prints one line:
 `same`, `changed`, `new` (no approved definition) or `missing` (not

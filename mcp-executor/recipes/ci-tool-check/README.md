@@ -1,11 +1,13 @@
 # Checking pinned tools in continuous integration
 
-With pinned tools, the guard hides a ruled tool whose definition is not the
-one approved in the pins file, and refuses its calls once it has seen it
-listed so (see "Pinned tools" in the guard's README). The guard learns of
-a change only when the tools are listed. This example runs the guard's `tools` command in continuous
-integration (CI), so that a changed definition fails a job even when no
-agent has listed the tools.
+The guard is `provared-mcp-executor`. A ruled tool is one that has a rule
+in the settings' `tools`. With pinned tools, the guard hides a ruled tool
+whose definition is not the one approved in the pins file, and refuses its
+calls once it has seen it listed so (see "Pinned tools" in the guard's
+README). The guard learns of a change only when the tools are listed.
+This example runs the guard's `tools` command in continuous integration
+(CI), so that a changed definition fails a job even when no agent has
+listed the tools.
 
 `tool-check.yml` is a GitHub Actions workflow. Every day, on each pull
 request, and when started by hand, it runs:
@@ -14,12 +16,17 @@ request, and when started by hand, it runs:
 provared-mcp-executor tools --config <settings file>
 ```
 
+GitHub may delay or drop a scheduled run, and turns the schedule off in a
+public repository after 60 days with no activity. Check that it still
+runs.
+
 It runs the command without `--approve`, so the command writes neither
-the pins file nor the seen file. It approves nothing.
+the pins file nor the seen file (the file beside the pins file where the
+guard keeps a definition it hid from an agent). It approves nothing.
 
 It has not been run in GitHub Actions. Its YAML was checked to parse, and
-each statement here was checked against the guard's code in this
-repository.
+each statement here was checked against the code of
+`provared-mcp-executor` 0.7.0.
 
 ## What it checks
 
@@ -45,8 +52,8 @@ repository.
   also ends with 1, before it reads anything, where the guard's own
   library cannot be loaded; it says so.)
 - It compares with the pins file in the job's checkout. On a pull
-  request, that is the pins file and the settings as the pull request
-  leaves them.
+  request, that is the pins file and the settings as they would be with
+  the pull request merged.
 
 ## What it does not check
 
@@ -71,8 +78,10 @@ repository.
 1. Keep the guard's settings and its pins file in the repository. The
    check needs a settings file that the command can read in the job: the
    settings the guard uses, or a copy of them for the check with the same
-   `tools`, `pins` and tool server. A path in the settings is read from
-   the settings file's folder.
+   `tools`, `pins` and tool server. The copy must still be complete
+   settings, and needs at least one ruled tool: with none, the check
+   passes having checked nothing. A path in the settings is read from the
+   settings file's folder.
 2. Name the credential file in the settings with a path the job can write,
    such as `"upstream": {"url": "…", "credential": {"file":
    "secrets/upstream-token"}}`, and keep that path out of the repository
@@ -101,10 +110,12 @@ guard. So:
 
 - Use a credential that can only read, where the tool server offers one.
   The check only lists tools: it calls none.
-- GitHub Actions does not give secrets to a pull request from a fork. The
-  check then cannot reach the server, and fails. Do not work round this
-  with `pull_request_target`: that would give the credential to a job
-  that runs code from the fork.
+- GitHub Actions does not give secrets to a pull request from a fork,
+  unless a private repository's setting "Send secrets to workflows from
+  pull requests" is on. Leave it off. Without the secret the check fails.
+  A pull request from Dependabot is treated the same way. Do not work
+  round this with `pull_request_target` and a checkout of the pull
+  request's head: the fork's settings would then run with the credential.
 - Whoever can push a branch to the repository can change the settings or
   the workflow on it, and so send the credential to another address. Give
   push access, and the secret, to those you would trust with the
@@ -119,7 +130,9 @@ with its own tokens. Then the command:
   connection;
 - needs that agent's tokens: the tokens file and the key it is read with;
 - takes the state file's lock (`oauth.state`) first, so it is refused
-  while an executor with that state file runs on the same computer;
+  while an executor with that state file runs on the same computer (on
+  Linux, two containers that share a folder but not a network do not see
+  each other's lock);
 - renews the agent's tokens where they are due, or after a refusal (HTTP
   401), as the executor does, and writes the renewed ones to the tokens
   file in the job.

@@ -5,17 +5,22 @@
 # To use it, copy it into .github/workflows/ of the repository that holds
 # the guard's settings and pins file, and set the two paths under "env".
 #
-# When: every day at 06:30 UTC, on each pull request, and by hand.
+# When: every day at 06:30 UTC, on each pull request, and by hand. GitHub
+# may delay or drop a scheduled run, and turns the schedule off in a public
+# repository after 60 days with no activity. Check that it still runs.
 #
 # It fails where the command ends with 1 (a ruled tool is not "same", or is
-# listed more than once), and with any other code but 0 (2: the command could
-# not run, such as settings with problems, a credential it could not read, or
-# a tool server it could not reach).
+# listed more than once, or the guard could not load its library), and with
+# any other code but 0 (2: the command could not run, such as settings with
+# problems, a credential it could not read, or a tool server it could not
+# reach).
 #
 # Permissions: read the repository. The tool server's credential comes from
-# the secret GUARD_UPSTREAM_TOKEN, which GitHub Actions does not give to a
-# pull request from a fork: there the check cannot reach the server, and
-# fails.
+# the secret GUARD_UPSTREAM_TOKEN. GitHub Actions does not give secrets to a
+# pull request from a fork, unless a private repository's setting "Send
+# secrets to workflows from pull requests" is on. Leave it off. Without the
+# secret the check fails. A pull request from Dependabot is treated the same
+# way.
 
 name: guard-tool-check
 
@@ -73,7 +78,7 @@ jobs:
           code=$?
           set -e
           if [ "$code" -eq 1 ]; then
-            echo "::error::A ruled tool is not as approved in the pins file, or is listed more than once. Read the lines above."
+            echo "::error::A ruled tool is not as approved in the pins file, or is listed more than once, or the guard could not load its library. Read the lines above."
           elif [ "$code" -ne 0 ]; then
             echo "::error::The command could not run (exit code $code). Read the lines above."
           fi
