@@ -7277,3 +7277,14 @@ form) and 10 fail. With the filter and the refusal taken out of the
 changed code (`pinnedMethod` false, `pinnedRefusal` null): 6 pass (the
 pins file, `check` and the two command tests, which test the reading and
 the command, and the two without `pins`) and 7 fail.
+
+Changed: seven tests of `test/strict.test.mjs` (case C of X566, on stdio
+and in front of a local program, all with `pins`) used `prompts/list` as
+a request the executor only passes on, and expected `NOT_ITS_ANSWER`.
+With `pins`, `prompts/list` is now read as a list to filter, and its
+unreadable answer gets the error of that filter, `PINNED_NOT_READ`, as
+X566 provides for a request that goes through a filter. Those tests now
+send `completion/complete` for the case they were written for, with the
+same expectations, and also send `prompts/list`, expecting
+`PINNED_NOT_READ`; the made-up server `test/strict-server.mjs` answers
+both alike.
