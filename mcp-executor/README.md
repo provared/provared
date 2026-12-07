@@ -1814,12 +1814,14 @@ What it does not do:
   each session. Over HTTP an agent can hold several sessions, each with
   its own local program or upstream session; a list in one decides the
   calls in the others.
-- Resources and prompts are not pinned, nor are tools passed on with
-  `unlisted: "forward"`. Nor is anything else the tool server says to the
-  model: the `instructions` in its answer to `initialize`, the requests
-  it sends the client (to ask the model for text, say), and, with
-  `hideUnlisted: false`, the descriptions of the tools that have no rule.
-  Each can steer the model without changing a pinned definition.
+- Tools passed on with `unlisted: "forward"` are not pinned. The
+  `instructions` in the tool server's answer to `initialize`, and its
+  prompts and resources, are: see "Instructions, prompts and resources"
+  below, which says what of them is still not pinned. Nor is anything
+  else the tool server says to the model: the requests it sends the
+  client (to ask the model for text, say), and, with `hideUnlisted:
+  false`, the descriptions of the tools that have no rule. Each can steer
+  the model without changing a pinned definition.
 - The pins file is protected only as the settings are: whoever can write
   it can approve a definition. The command keeps the file's mode, not
   its owner: the file it writes is owned by whoever runs it.
@@ -1853,6 +1855,54 @@ What it does not do:
   wrote it last.
   A seen file changed or moved away by hand while the executor runs is
   written over at its next write: stop the executor first.
+
+### Instructions, prompts and resources
+
+With `pins`, what the tool server tells the agent besides its tools is
+approved once and held back when it changes, in the same way (DESIGN.md,
+section 17):
+
+- The `instructions` in its answer to `initialize` (and to
+  `server/discover`) reach the agent only where they are exactly the
+  approved text; otherwise they are taken out of the answer, the rest of
+  which goes on, and the log says `instructions-changed`.
+- `prompts/list`, `resources/list` and `resources/templates/list` leave
+  out every entry whose definition is not the approved one; the log says
+  `prompt-changed`, `resource-changed` or `resource-template-changed`,
+  with the members that differ.
+- `prompts/get` and `resources/read` for a prompt or resource that is
+  not approved, that was last listed to that agent otherwise, or that has
+  not been listed to it since the executor started, are refused before
+  they reach the tool server: the agent gets a JSON-RPC error -32602 whose
+  `data` holds `"red.prova/refused": "prompt-changed"` (or
+  `"resource-changed"`). After a restart, have the client list its
+  prompts and resources again. Such a refusal is logged; nothing is
+  written to the book.
+
+Every prompt, resource and resource template is pinned, since no rule
+names them: a pins file that approves none hides them all, and a pins file
+written for 0.7.0 approves none. Approve them with the same command:
+
+```sh
+provared-mcp-executor tools --config executor.json
+provared-mcp-executor tools --config executor.json --approve-instructions --approve-prompt greet \
+  --approve-resource file:///readme.txt --approve-template "file:///logs/{day}.txt"
+```
+
+`--approve-all` approves every one that is new or changed, with the
+tools. The command lists prompts and resources only where the tool
+server's answer to `initialize` offers them. A prompt or resource that is
+approved and no longer listed is shown as `missing`, and does not make the
+command end with 1. The pins file holds them under `instructions`,
+`prompts` (by name), `resources` (by URI) and `resourceTemplates` (by URI
+template). An executor of 0.7.0 refuses a pins file that holds them.
+
+What is still not pinned: what `prompts/get` and `resources/read` return
+(the messages a server builds from the arguments, and a resource's
+contents); `resources/subscribe` and `completion/complete`, which pass as
+before; and a resource reached only through a template, which cannot be
+read with `pins`, since the executor does not match URIs to templates.
+`--seen` shows and approves tools only.
 
 ## What the tool server sends that answers nothing asked
 
