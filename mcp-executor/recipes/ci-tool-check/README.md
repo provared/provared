@@ -45,6 +45,14 @@ each statement here was checked against the code of
   capitals), or on more than one page. A missing pins file counts as one
   with no approved definition, so every ruled tool is `new`. The job then
   fails.
+- From the guard's 0.8.0, which is not yet released, the command also
+  compares the server's `instructions`, its own title and description,
+  and its prompts, resources and resource templates with the pins file,
+  and ends with 0 only where each of them is `same` too (`missing`, for
+  one approved and no longer given, does not count). A pins file made
+  with 0.7.0 approves none of them, so the job fails with 0.8.0 until
+  they are approved. A list the server does not answer (method not
+  found) is taken as listing nothing.
 - It ends with 2 where it could not run: the settings have problems or
   name no pins file, the pins file has problems, the credential cannot be
   read or is refused, or the tool server cannot be reached, answers with
@@ -57,10 +65,11 @@ each statement here was checked against the code of
 
 ## What it does not check
 
-- Only the definitions of ruled tools. Not tools that have no rule in
-  `tools`, not resources, not prompts, not the `instructions` in the
-  server's answer to `initialize`, and not what the tool server does when
-  a tool is called.
+- With the guard at 0.7.0, only the definitions of ruled tools: not
+  resources, not prompts, not the `instructions` in the server's answer
+  to `initialize` (0.8.0 checks those, as above). With either version,
+  not tools that have no rule in `tools`, and not what the tool server
+  does when a tool is called or a prompt or resource is fetched.
 - Only what the server lists to the command's own session. A server may
   list a tool differently to different clients. The guard's README tells
   of a server that listed a tool to the agent with an `outputSchema` it
