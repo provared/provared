@@ -42,6 +42,24 @@ export const MAX_PINS_BYTES = 4 * 1024 * 1024;
 /** The most pages of tools/list read in one go: by the command (X555), and by the executor for a list it asks for itself (X582). */
 export const MAX_LIST_PAGES = 1000;
 
+/**
+ * What a server tells the agent besides its tools that is pinned as a tool
+ * is (section 17), by kind: the pins file's member, the member of each entry
+ * that names it, the method that lists it, the member of that method's
+ * result that holds the list, and the words and log names used for it.
+ */
+export const PINNED_KINDS = Object.freeze({
+  prompt: Object.freeze({ member: 'prompts', key: 'name', list: 'prompts/list', what: 'prompt', field: 'prompt', changed: 'prompt-changed', hidden: 'prompts-hidden' }),
+  resource: Object.freeze({ member: 'resources', key: 'uri', list: 'resources/list', what: 'resource', field: 'resource', changed: 'resource-changed', hidden: 'resources-hidden' }),
+  template: Object.freeze({ member: 'resourceTemplates', key: 'uriTemplate', list: 'resources/templates/list', what: 'resource template', field: 'template', changed: 'resource-template-changed', hidden: 'resource-templates-hidden' }),
+});
+/** The kind a list method lists (section 17). */
+export const KIND_OF_LIST = new Map(Object.entries(PINNED_KINDS).map(([kind, k]) => [k.list, kind]));
+/** The requests that, with "pins", are refused before they reach the server where what they name is not approved as last listed (X595): the kind, and the member of params that names it. */
+export const PINNED_REQUESTS = new Map([['prompts/get', 'prompt'], ['resources/read', 'resource']]);
+/** The answers that carry the server's instructions (X590). */
+export const INSTRUCTION_ANSWERS = new Set(['initialize', 'server/discover']);
+
 function isObject(v) {
   return v !== null && typeof v === 'object' && !Array.isArray(v);
 }
@@ -127,7 +145,8 @@ export function readPins(input) {
   if (unsafeNumber(clean) !== null) return no('The pins file holds a number beyond 9,007,199,254,740,991, which two readers would hold differently.');
   if (!isObject(parsed)) return no('The pins file must be a JSON object: {"version": 1, "tools": {...}}.');
   const problems = [];
-  for (const k of Object.keys(parsed)) if (!['version', 'tools'].includes(k)) problems.push(`${JSON.stringify(k)}: is not part of a pins file.`);
+  const members = ['version', 'tools', 'instructions', ...Object.values(PINNED_KINDS).map((k) => k.member)];
+  for (const k of Object.keys(parsed)) if (!members.includes(k)) problems.push(`${JSON.stringify(k)}: is not part of a pins file.`);
   if (parsed.version !== 1) problems.push('version: must be 1.');
   const tools = new Map();
   if (!isObject(parsed.tools)) problems.push('tools: must be an object: each member a tool\'s name, with its definition as the tool server lists it.');
@@ -137,7 +156,23 @@ export function readPins(input) {
       else tools.set(name, definition);
     }
   }
-  return { tools: problems.length ? null : tools, parsed, text: clean, problems };
+  // What the server tells the agent besides its tools (section 17): its instructions, as text, and its prompts, resources and resource templates, each under its name, URI or URI template (X589).
+  if (Object.hasOwn(parsed, 'instructions') && typeof parsed.instructions !== 'string') problems.push('instructions: must be the server\'s instructions as text, as its answer to initialize gives them.');
+  const others = {};
+  for (const [kind, { member, key, what }] of Object.entries(PINNED_KINDS)) {
+    others[kind] = new Map();
+    if (!Object.hasOwn(parsed, member)) continue;
+    if (!isObject(parsed[member])) {
+      problems.push(`${member}: must be an object: each member a ${what}'s ${key}, with its definition as the tool server lists it.`);
+      continue;
+    }
+    for (const [name, definition] of Object.entries(parsed[member])) {
+      if (!isObject(definition) || definition[key] !== name) problems.push(`${member}.${JSON.stringify(name)}: must be the ${what}'s definition as the tool server lists it: an object whose "${key}" is ${JSON.stringify(name)}.`);
+      else others[kind].set(name, definition);
+    }
+  }
+  if (problems.length) return { tools: null, others: null, instructions: null, parsed, text: clean, problems };
+  return { tools, others, instructions: Object.hasOwn(parsed, 'instructions') ? parsed.instructions : null, parsed, text: clean, problems };
 }
 
 /**
@@ -157,19 +192,25 @@ export async function loadPins(path) {
     bytes = Buffer.alloc(0);
   }
   if (bytes.length === 0) throw new Error(`The pins file ${path} (pins) is missing or empty. Make it by approving the tools the upstream lists: "provared-mcp-executor tools --config <settings> --approve-all" (with --agent <name> where the settings name upstream.oauth).`);
-  const { tools, parsed, problems } = readPins(bytes);
+  const { tools, others, instructions, parsed, problems } = readPins(bytes);
   if (problems.length) throw new Error(`The pins file ${path} has problems:\n- ${problems.join('\n- ')}`);
-  const definitions = new Map();
-  for (const [name, definition] of tools) {
-    let fingerprint;
+  const pinOf = async (where, definition) => {
     try {
-      fingerprint = await definitionFingerprint(definition);
+      return { definition, fingerprint: await definitionFingerprint(definition) };
     } catch (e) {
-      throw new Error(`The pins file ${path} has problems:\n- tools.${JSON.stringify(name)}: its definition cannot be written in the one form of RFC 8785 (${e.message}).`);
+      throw new Error(`The pins file ${path} has problems:\n- ${where}: its definition cannot be written in the one form of RFC 8785 (${e.message}).`);
     }
-    definitions.set(name, { definition, fingerprint });
+  };
+  const definitions = new Map();
+  for (const [name, definition] of tools) definitions.set(name, await pinOf(`tools.${JSON.stringify(name)}`, definition));
+  // What the server tells the agent besides its tools (section 17), fingerprinted as a tool's definition is (X588).
+  const approvedOthers = {};
+  for (const [kind, held] of Object.entries(others)) {
+    approvedOthers[kind] = new Map();
+    for (const [name, definition] of held) approvedOthers[kind].set(name, await pinOf(`${PINNED_KINDS[kind].member}.${JSON.stringify(name)}`, definition));
   }
-  return { path, fingerprint: await argumentsFingerprint(parsed), definitions, seen: seenFile(seenPath(path)) };
+  const told = instructions === null ? null : await pinOf('instructions', instructions);
+  return { path, fingerprint: await argumentsFingerprint(parsed), definitions, others: approvedOthers, instructions: told, seen: seenFile(seenPath(path)) };
 }
 
 /**
@@ -190,14 +231,23 @@ export function pinWarnings(settings, pins) {
   return warnings;
 }
 
-/** The pins, as "check" shows them (X548): the path, how many definitions are approved, the ruled tools with none, and the entries for tools no rule names. */
+/**
+ * The pins, as "check" shows them (X548): the path, how many definitions are
+ * approved, the ruled tools with none, and the entries for tools no rule
+ * names. Where the file approves anything else the server tells the agent
+ * (section 17), also whether it approves instructions and how many prompts,
+ * resources and resource templates it approves (X598).
+ */
 export function describePins(settings, pins) {
   if (!pins) return null;
+  const others = pins.others ?? {};
+  const more = pins.instructions || Object.values(others).some((m) => m.size > 0);
   return {
     path: pins.path,
     approved: pins.definitions.size,
     notApproved: [...settings.tools.keys()].filter((t) => !pins.definitions.has(t)),
     notRuled: [...pins.definitions.keys()].filter((n) => !settings.tools.has(n)),
+    ...(more ? { instructions: Boolean(pins.instructions), ...Object.fromEntries(Object.entries(PINNED_KINDS).map(([kind, k]) => [k.member, others[kind]?.size ?? 0])) } : {}),
   };
 }
 
@@ -283,11 +333,11 @@ export function differingMembers(a, b) {
  * \u escape) and cut to at most 100 characters as written, never inside
  * an escape.
  */
-export function loggedName(name) {
+export function loggedName(name, max = MAX_LOGGED_NAME) {
   let out = '';
   for (const c of name) {
     const piece = printable(c);
-    if (out.length + piece.length > MAX_LOGGED_NAME) break;
+    if (out.length + piece.length > max) break;
     out += piece;
   }
   return out;
@@ -311,7 +361,7 @@ function seenChanged(agent, name, pin, value, exact) {
     if (agent.changeSeen.get(name) === key) return null;
     agent.changeSeen.set(name, key);
     const differ = pin !== null && value !== null ? differingMembers(pin.definition, value) : null;
-    const members = differ === null ? {} : { members: differ.slice(0, MAX_LOGGED_MEMBERS).map(loggedName), ...(differ.length > MAX_LOGGED_MEMBERS ? { more: differ.length - MAX_LOGGED_MEMBERS } : {}) };
+    const members = differ === null ? {} : { members: differ.slice(0, MAX_LOGGED_MEMBERS).map((n) => loggedName(n)), ...(differ.length > MAX_LOGGED_MEMBERS ? { more: differ.length - MAX_LOGGED_MEMBERS } : {}) };
     agent.log({ event: 'tool-changed', tool: name, approved, seen, ...members });
     return seen === null ? null : { definition: exact, fingerprint: seen };
   });
@@ -334,6 +384,138 @@ export function refusedAsChanged(pins, agent, name) {
 /** The refusal of a call to a ruled tool that the tool server's list, as the executor asked for it itself, does not hold (X582). */
 export function unlistedAfterFetch(name) {
   return { code: 'tool-changed', message: `The tool "${name}" was not in the tool server's list of tools when the executor asked for it, so its definition could not be checked against the one the administrator approved, and the call was not sent.` };
+}
+
+// --- what the server tells the agent besides its tools (section 17) ---
+
+/** The most characters of a prompt's name, a resource's URI or a template's URI template a log line gives, as escaped (X593). */
+export const MAX_LOGGED_KEY = 1000;
+
+/** The members of a "...-changed" line that name the members that differ (X585), where there is an approved definition and the seen one could be read. */
+function memberNames(approved, value) {
+  if (!isObject(approved) || !isObject(value)) return {};
+  const differ = differingMembers(approved, value);
+  return { members: differ.slice(0, MAX_LOGGED_MEMBERS).map((n) => loggedName(n)), ...(differ.length > MAX_LOGGED_MEMBERS ? { more: differ.length - MAX_LOGGED_MEMBERS } : {}) };
+}
+
+/**
+ * Log something the server told the agent that is not the approved one,
+ * once for each fingerprint seen in a row (X543, X593): "memory" is the
+ * agent's key for it, "line" the log line without the fingerprint seen.
+ * The fingerprint is worked out after the answer has gone on, as for a tool
+ * (X552). Never throws.
+ */
+function otherChanged(agent, memory, line, pin, value) {
+  (value === null ? Promise.resolve(null) : definitionFingerprint(value).catch(() => null))
+    .then((seen) => {
+      const key = seen ?? 'unreadable';
+      if (agent.pinnedSeen.get(memory) === key) return;
+      agent.pinnedSeen.set(memory, key);
+      agent.log({ ...line, approved: pin?.fingerprint ?? null, seen, ...(pin && value !== null ? memberNames(pin.definition, value) : {}) });
+    })
+    .catch(() => {});
+}
+
+/** A value read with every number kept as written, as JSON reads it, or null where it holds a number beyond 2^53 - 1 (X551, X564). */
+function readAsJson(exact) {
+  const raw = JSON.stringify(exact);
+  return unsafeNumber(raw) !== null ? null : JSON.parse(raw);
+}
+
+/**
+ * The entries of one page of a prompts/list, resources/list or
+ * resources/templates/list answer ("kind" of PINNED_KINDS; "entries" as
+ * read with every number kept as written) without those whose definition is
+ * not the approved one (X591, X592). Every entry is pinned: there are no
+ * rules for these. An entry is left out where it has no approved
+ * definition, where its definition differs from the approved one, where it
+ * holds a number beyond 2^53 - 1, where it has no name (URI, URI template)
+ * the executor reads, and where its name is given twice in the page or
+ * beside one that differs only in capitals. What was listed is remembered
+ * for the agent (X594), and a change is logged once for each fingerprint
+ * (X593). Gives the entries to show.
+ */
+export function pinnedEntries(kind, entries, pins, agent) {
+  const { key, field, changed } = PINNED_KINDS[kind];
+  const approved = pins.others[kind];
+  const keyed = (e) => isObject(e) && typeof e[key] === 'string' && misspelt(e, [key]) === null;
+  const count = new Map();
+  for (const e of entries) if (keyed(e)) count.set(foldName(e[key]), (count.get(foldName(e[key])) ?? 0) + 1);
+  const twice = new Set();
+  const kept = entries.filter((e) => {
+    if (!keyed(e)) return false;
+    const name = e[key];
+    if (count.get(foldName(name)) > 1) {
+      twice.add(name);
+      return false;
+    }
+    const pin = approved.get(name) ?? null;
+    const value = readAsJson(e);
+    const same = pin !== null && value !== null && sameJson(value, pin.definition);
+    const memory = `${kind}\n${name}`;
+    agent.pinned.set(memory, same);
+    if (same) agent.pinnedSeen.delete(memory);
+    else otherChanged(agent, memory, { event: changed, [field]: loggedName(name, MAX_LOGGED_KEY) }, pin, value);
+    return same;
+  });
+  for (const name of twice) {
+    const memory = `${kind}\n${name}`;
+    agent.pinned.set(memory, false);
+    if (agent.pinnedSeen.get(memory) !== 'twice') {
+      agent.pinnedSeen.set(memory, 'twice');
+      agent.log({ event: changed, [field]: loggedName(name, MAX_LOGGED_KEY), approved: approved.get(name)?.fingerprint ?? null, seen: null, twice: true });
+    }
+  }
+  return kept;
+}
+
+/**
+ * The result of an answer to initialize or server/discover ("result" as read
+ * with every number kept as written) with the server's instructions taken
+ * out where they are not the approved ones (X590): kept only where the
+ * result has exactly one member named "instructions" in any capitals,
+ * written so, whose value is the approved text. Otherwise every such member
+ * is taken out, and the log says so once for each fingerprint seen. A result
+ * with no instructions is left as it is. Gives {result, hidden}: hidden is 1
+ * where instructions were taken out.
+ */
+export function pinnedInstructions(result, pins, agent) {
+  const names = Object.keys(result).filter((k) => foldName(k) === 'instructions');
+  if (names.length === 0) return { result, hidden: 0 };
+  const pin = pins.instructions;
+  const only = names.length === 1 && names[0] === 'instructions';
+  const value = only ? readAsJson(result.instructions) : null;
+  if (only && pin !== null && typeof value === 'string' && value === pin.definition) {
+    agent.pinnedSeen.delete('instructions');
+    return { result, hidden: 0 };
+  }
+  if (only) otherChanged(agent, 'instructions', { event: 'instructions-changed' }, pin, value);
+  else if (agent.pinnedSeen.get('instructions') !== 'twice') {
+    agent.pinnedSeen.set('instructions', 'twice');
+    agent.log({ event: 'instructions-changed', approved: pin?.fingerprint ?? null, seen: null, twice: true });
+  }
+  return { result: Object.fromEntries(Object.entries(result).filter(([k]) => !names.includes(k))), hidden: 1 };
+}
+
+/**
+ * Whether a prompts/get or a resources/read is refused before it reaches the
+ * server (X595): what it names has no approved definition, was last listed
+ * to this agent with another, or has not been listed to this agent since
+ * the start; or the request names nothing the executor can read. Gives
+ * {code, message} or null.
+ */
+export function refusedAsUnapproved(method, params, pins, agent) {
+  const kind = PINNED_REQUESTS.get(method);
+  const { key, what, changed } = PINNED_KINDS[kind];
+  const name = isObject(params) && misspelt(params, [key]) === null ? params[key] : undefined;
+  const words = (why) => ({ code: changed, message: `${why}, so the request was not sent.` });
+  if (typeof name !== 'string') return words(`The request names no ${what} by a "${key}" the executor can read, so it cannot be checked against what the administrator approved`);
+  const shown = JSON.stringify(name);
+  if (!pins.others[kind].has(name)) return words(`The ${what} ${shown} has no definition the administrator approved`);
+  const listed = agent.pinned.get(`${kind}\n${name}`);
+  if (listed === undefined) return words(`The ${what} ${shown} has not been listed to this agent since the executor started, so its definition could not be checked against the one the administrator approved. List the ${PINNED_KINDS[kind].member === 'prompts' ? 'prompts' : 'resources'} again first`);
+  if (listed === false) return words(`The ${what} ${shown} was last listed with a definition other than the one the administrator approved`);
+  return null;
 }
 
 // --- the seen file (X583) ---

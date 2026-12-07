@@ -88,6 +88,27 @@ function onMessage(given) {
     return;
   }
   if (id === undefined) return; // other notifications
+  // FAKE_OFFER_FILE: what the server tells the client besides its tools, read from the file at each request so that a test can change it: {"instructions", "prompts", "resources", "resourceTemplates"}, each optional; a list may be a list of pages.
+  const offer = process.env.FAKE_OFFER_FILE ? JSON.parse(readFileSync(process.env.FAKE_OFFER_FILE, 'utf8')) : null;
+  if (offer) {
+    const capabilities = { tools: { listChanged: false }, ...(offer.prompts ? { prompts: {} } : {}), ...(offer.resources || offer.resourceTemplates ? { resources: {} } : {}) };
+    // Every member named "instructions" in any capitals, so that a test can give them twice.
+    const told = Object.fromEntries(Object.entries(offer).filter(([k]) => k.toLowerCase() === 'instructions'));
+    if (method === 'server/discover') return result(id, { resultType: 'complete', supportedVersions: ['2026-07-28'], capabilities, ...told });
+    if (method === 'initialize') {
+      clientName = params.clientInfo?.name ?? null;
+      return result(id, { protocolVersion: params.protocolVersion ?? '2025-11-25', capabilities, serverInfo: { name: 'fake-server', version: '0.0.1' }, ...told });
+    }
+    const member = { 'prompts/list': 'prompts', 'resources/list': 'resources', 'resources/templates/list': 'resourceTemplates' }[method];
+    if (member) {
+      const pages = offer[member] ?? [];
+      if (!Array.isArray(pages[0])) return result(id, { [member]: pages });
+      const at = params.cursor === undefined ? 0 : Number(params.cursor);
+      return result(id, { [member]: pages[at], ...(at + 1 < pages.length ? { nextCursor: String(at + 1) } : {}) });
+    }
+    if (method === 'prompts/get') return result(id, { description: 'A prompt.', messages: [{ role: 'user', content: { type: 'text', text: `The prompt ${params.name}.` } }] });
+    if (method === 'resources/read') return result(id, { contents: [{ uri: params.uri, mimeType: 'text/plain', text: `The contents of ${params.uri}.` }] });
+  }
   if (method === 'server/discover') return result(id, { resultType: 'complete', supportedVersions: ['2026-07-28'], capabilities: { tools: {} }, _meta: { 'io.modelcontextprotocol/serverInfo': { name: 'fake-server', version: '0.0.1' } } });
   // FAKE_INIT: "error" answers initialize with an error, "never" does not answer it, "deaf" answers it and reads nothing after.
   if (method === 'initialize' && process.env.FAKE_INIT === 'error') return failure(id, -32602, 'Unsupported protocol version');

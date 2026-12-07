@@ -144,6 +144,8 @@ const USAGE = `provared-mcp-executor ${VERSION}: an executor for MCP tool server
   provared-mcp-executor upstream --forget [<agent>] --config <settings>
   provared-mcp-executor upstream --new-key <file>
   provared-mcp-executor tools   --config <settings> [--agent <name>] [--approve <tool> ... | --approve-all]
+                                [--approve-instructions] [--approve-prompt <name> ...]
+                                [--approve-resource <uri> ...] [--approve-template <uri template> ...]
   provared-mcp-executor tools   --config <settings> --seen [--agent <name>] [--approve <tool> --fingerprint <fingerprint>]
   provared-mcp-executor --version
 
@@ -178,7 +180,10 @@ once); --approve-all, of every tool that is new or changed. With --seen it reach
 definitions the executor last listed to its agents that were not the approved ones (the seen file beside the
 pins file), and --approve writes the one seen, with --fingerprint, which refuses it unless it has that
 fingerprint (--fingerprint=<fingerprint> is taken too); --agent is needed where agents were listed different
-ones. The executor reads the pins file at start only.
+ones. It also compares the instructions in the tool server's answer to initialize, and each prompt,
+resource and resource template it lists, with the pins file; --approve-instructions, --approve-prompt,
+--approve-resource and --approve-template write them, and --approve-all writes every one that is new or
+changed as well. --seen shows tools only. The executor reads the pins file at start only.
 
 Exit codes: 0 done, or all is well; 1 not done, or something to look at (status: a book that fails its check,
 a call waiting, an agent stopped; compare: a disagreement; acknowledge: a call still waits; http, at its stop:
@@ -790,19 +795,26 @@ async function main(args) {
   if (command === 'tools') {
     // "--fingerprint=<value>" is taken as "--fingerprint <value>" (X587).
     const words = args.flatMap((a) => (a.startsWith('--fingerprint=') ? ['--fingerprint', a.slice('--fingerprint='.length)] : [a]));
-    onlyOptions(command, words, ['--approve-all', '--seen'], ['--config', '--agent', '--approve', '--fingerprint']);
-    // --approve may be given once for each tool.
-    const approve = [];
-    for (let i = 1; i < words.length; i++) {
-      if (words[i] !== '--approve' || words[i - 1] === '--fingerprint') continue;
-      const name = words[i + 1];
-      if (name === undefined || name.startsWith('--')) throw new Error('--approve needs the name of a tool. Nothing was done.');
-      approve.push(name);
-    }
+    onlyOptions(command, words, ['--approve-all', '--seen', '--approve-instructions'], ['--config', '--agent', '--approve', '--fingerprint', '--approve-prompt', '--approve-resource', '--approve-template']);
+    // --approve may be given once for each tool; --approve-prompt, --approve-resource and --approve-template once for each prompt, resource and resource template (X597).
+    const given = (flag, what) => {
+      const values = [];
+      for (let i = 1; i < words.length; i++) {
+        if (words[i] !== flag || words[i - 1] === '--fingerprint') continue;
+        const value = words[i + 1];
+        if (value === undefined || value.startsWith('--')) throw new Error(`${flag} needs ${what}. Nothing was done.`);
+        values.push(value);
+      }
+      return values;
+    };
+    const approve = given('--approve', 'the name of a tool');
+    const approveOthers = { prompt: given('--approve-prompt', 'the name of a prompt'), resource: given('--approve-resource', 'the URI of a resource'), template: given('--approve-template', 'the URI template of a resource template') };
+    const approveInstructions = words.includes('--approve-instructions');
     if (approve.length && words.includes('--approve-all')) throw new Error('tools takes --approve <tool> or --approve-all, not both. Nothing was done.');
+    if ((approveInstructions || Object.values(approveOthers).some((v) => v.length)) && words.includes('--approve-all')) throw new Error('--approve-all approves the instructions, prompts, resources and resource templates that are new or changed as well: give it alone, or name each with --approve-instructions, --approve-prompt, --approve-resource or --approve-template. Nothing was done.');
     const { config, root } = readConfig(words);
     const { toolsCommand } = await import('./tools-command.mjs');
-    return toolsCommand({ config, root, isHttp: isHttp(config), agent: option(words, '--agent') ?? null, approve, approveAll: words.includes('--approve-all'), seen: words.includes('--seen'), fingerprint: fingerprintOption(words), version: VERSION, out: process.stdout, err: process.stderr });
+    return toolsCommand({ config, root, isHttp: isHttp(config), agent: option(words, '--agent') ?? null, approve, approveAll: words.includes('--approve-all'), approveInstructions, approveOthers, seen: words.includes('--seen'), fingerprint: fingerprintOption(words), version: VERSION, out: process.stdout, err: process.stderr });
   }
   throw new Error(`Unknown command "${command}".\n\n${USAGE}`);
 }
