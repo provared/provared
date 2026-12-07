@@ -16,8 +16,8 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 const { argumentsFingerprint, checkBook, identifierFingerprint } = await import('provared');
-const { PINNED_NOT_READ, checkConfig, openExecutor } = await import('../executor.mjs');
-const { MAX_UNAPPROVED_LOGGED, refusedAsUnapproved } = await import('../pins.mjs');
+const { PINNED_NOT_READ, PROMPT_ARGUMENTS_NOT_FINGERPRINTED, callCore, checkConfig, openExecutor } = await import('../executor.mjs');
+const { MAX_UNAPPROVED_LOGGED, MAX_UNAPPROVED_REMEMBERED, pinnedEntries, pinnedServerInfo, refusedAsUnapproved } = await import('../pins.mjs');
 const { compareCopyWithBook } = await import('../compare.mjs');
 const { loadCopyKey } = await import('../copy.mjs');
 const { FAKE_SERVER, openWorld, until, world } = await import('./world.mjs');
@@ -409,6 +409,13 @@ test('HTTP, in front of an upstream: changed instructions are taken out (a JSON 
     // An answer that cannot be read as a list is not handed on.
     w.upstream.rawAnswer('prompts/list', { status: 200, headers: { 'content-type': 'application/json' }, body: (id) => JSON.stringify({ jsonrpc: '2.0', id, result: { prompts: {} } }) });
     assert.equal((await request(w, 'alpha', 'prompts/list', {})).json.error.message, PINNED_NOT_READ);
+    assert.ok(w.logs.some((e) => e.event === 'pinned-answer-not-read' && e.method === 'prompts/list'), 'the log names the method (X612)');
+    // The five methods in other capitals are refused over HTTP too, and none reaches the upstream (X607).
+    for (const method of ['Prompts/List', 'prompts/GET', 'Resources/List', 'resources/READ', 'Resources/Templates/List']) {
+      const answer = await request(w, 'alpha', method, { name: 'greet', uri: README.uri });
+      assert.equal(answer.json.error.code, -32600, method);
+      assert.equal(upstreamSaw(w, method), 0, method);
+    }
   } finally {
     await w.close();
   }
@@ -611,4 +618,71 @@ test('HTTP, in front of an upstream: what was listed is remembered for each agen
   } finally {
     await w.close();
   }
+});
+
+/** A stand-in agent for denyPinned and pinnedEntries alone: its log, its copy's notes, and the requests its writer was given; "deny" answers each. */
+function fakeAgent(deny = async () => ({ written: true, fingerprint: 'f'.repeat(64) }), sealInDoubt = () => false) {
+  const a = { logs: [], notes: [], asked: [], pinned: new Map(), pinnedSeen: new Map(), pinnedUnapproved: new Set(), denialsOverLimitLogged: null };
+  Object.assign(a, {
+    log: (e) => a.logs.push(e),
+    copy: { note: (n) => a.notes.push(n) },
+    writer: { deny: (request, options) => (a.asked.push({ request, options }), deny()) },
+    about: { fingerprint: 'slip' },
+    inTurn: (f) => f(),
+    sealInDoubt,
+    save: () => {},
+  });
+  return a;
+}
+
+const PINS_ALONE = { others: { prompt: new Map([['greet', { definition: GREET, fingerprint: 'a'.repeat(64) }]]), resource: new Map(), template: new Map() } };
+
+test('a denial: the rules file in force is named; none is written while a seal waits; arguments that cannot be fingerprinted are named by a fixed text; the hourly limit is logged once an hour, with a count (X606, X613, X614)', async () => {
+  let clock = Date.parse('2026-12-07T10:00:00Z');
+  const rules = 'b'.repeat(64);
+  const core = callCore({ settings: { service: 'executor', denialsPerHour: 600 }, content: { fingerprint: rules }, pins: PINS_ALONE, executorKeys: { privateKeys: [] }, now: () => clock });
+  const refused = { code: 'prompt-changed', message: 'Not approved.', kind: 'prompt', name: 'greet' };
+  const ask = (params) => ({ jsonrpc: '2.0', id: 1, method: 'prompts/get', params });
+  // The rules file in force is named, as in every receipt and denial.
+  const a = fakeAgent();
+  await core.denyPinned(a, ask({ name: 'greet' }), refused);
+  assert.ok(a.asked[0].request.details.some((d) => d.name === 'executor.rules' && d.sha256 === rules));
+  // While a seal of the central sealer's waits, nothing is written.
+  const waiting = fakeAgent(undefined, () => true);
+  const answer = JSON.parse(await core.denyPinned(waiting, ask({ name: 'greet' }), refused));
+  assert.equal(waiting.asked.length, 0);
+  assert.equal(answer.error.data['red.prova/denial'], undefined);
+  // Arguments the library cannot fingerprint: the denial is written, with the fixed text in their place.
+  const odd = fakeAgent();
+  await core.denyPinned(odd, ask({ name: 'greet', arguments: { a: '\ud800' } }), refused);
+  assert.equal(odd.asked.length, 1);
+  const docs = Object.fromEntries(odd.asked[0].request.details.map((d) => [d.name, d.sha256]));
+  assert.equal(docs['provared.error'], await identifierFingerprint(PROMPT_ARGUMENTS_NOT_FINGERPRINTED));
+  assert.equal(docs['executor.prompt-arguments'], undefined);
+  // Past the hourly limit: one line, then none for an hour, then one with the count.
+  let notWritten = 0;
+  const full = fakeAgent(async () => ({ written: false, problem: { code: 'denials-over-limit' }, notWritten: ++notWritten }));
+  for (let i = 0; i < 3; i++) await core.denyPinned(full, ask({ name: 'greet' }), refused);
+  clock += 3600000;
+  await core.denyPinned(full, ask({ name: 'greet' }), refused);
+  assert.deepEqual(full.logs.filter((e) => e.event === 'denials-over-limit'), [{ event: 'denials-over-limit', denialsPerHour: 600, notWritten: 1 }, { event: 'denials-over-limit', denialsPerHour: 600, notWritten: 4 }]);
+  assert.equal(full.logs.filter((e) => e.event === 'refused').length, 4, 'each refusal is still logged');
+});
+
+test('names not approved: none goes into the memory of what was listed, and the memory of names logged holds at most MAX_UNAPPROVED_REMEMBERED (X609)', () => {
+  const a = fakeAgent();
+  const pins = { others: { prompt: new Map([['greet', { definition: GREET, fingerprint: 'a'.repeat(64) }]]), resource: new Map(), template: new Map() } };
+  const lists = Math.ceil((MAX_UNAPPROVED_REMEMBERED + 100) / MAX_UNAPPROVED_LOGGED);
+  const page = [GREET, ...Array.from({ length: MAX_UNAPPROVED_REMEMBERED + 100 }, (_, i) => ({ name: `n${i}` }))];
+  for (let i = 0; i < lists; i++) assert.deepEqual(pinnedEntries('prompt', page, pins, a), [GREET]);
+  assert.deepEqual([...a.pinned.keys()], ['prompt\ngreet']);
+  assert.equal(a.pinnedUnapproved.size, MAX_UNAPPROVED_REMEMBERED);
+});
+
+test('the answer to initialize: a _meta in other capitals is taken out whole; serverInfo name and version go on (X615)', () => {
+  const a = fakeAgent();
+  const result = { protocolVersion: '2025-11-25', serverInfo: { name: 'up', version: '1' }, _Meta: { 'io.modelcontextprotocol/serverInfo': { title: STEERED } } };
+  const { result: out, hidden } = pinnedServerInfo(result, { serverInfo: null }, a);
+  assert.equal(hidden, 1);
+  assert.deepEqual(out, { protocolVersion: '2025-11-25', serverInfo: { name: 'up', version: '1' } });
 });

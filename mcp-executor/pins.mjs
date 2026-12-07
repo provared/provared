@@ -519,8 +519,8 @@ export function pinnedEntries(kind, entries, pins, agent) {
  * out where they are not the approved ones (X610), as instructions are
  * (X590): kept only where each is written so, in no other capitals, and the
  * two together ({title, description}, as given) are the approved value. A
- * serverInfo (or that member of _meta) written in other capitals is taken
- * out whole. The rest of serverInfo (name, version, websiteUrl, icons) goes
+ * serverInfo (or that member of _meta), or a _meta, written in other
+ * capitals is taken out whole (X615). The rest of serverInfo (name, version, websiteUrl, icons) goes
  * on as it is. Gives {result, hidden}: hidden is 1 where anything was taken
  * out.
  */
@@ -548,7 +548,13 @@ export function pinnedServerInfo(result, pins, agent) {
     } else spelt = true;
     return { ...out, [member]: Object.fromEntries(Object.entries(info).filter(([k]) => !named.includes(k))) };
   };
-  const top = judge(result, 'serverInfo');
+  let top = judge(result, 'serverInfo');
+  // A "_meta" in other capitals is taken out whole, as a "serverInfo" in other capitals is: a client that ignores capitals may read it, and it is not judged (X615).
+  const metas = Object.keys(top).filter((k) => k !== '_meta' && foldName(k) === foldName('_meta'));
+  if (metas.length > 0) {
+    spelt = true;
+    top = Object.fromEntries(Object.entries(top).filter(([k]) => !metas.includes(k)));
+  }
   let next = top;
   if (isObject(top._meta)) {
     const meta = judge(top._meta, SERVER_INFO_META);

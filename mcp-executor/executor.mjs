@@ -1406,6 +1406,8 @@ export async function openAgent(prepared, { settings, executorKeys, now, log, na
     pinnedSeen: new Map(),
     /** With "pins": the names the pins file does not approve that were last logged for this agent (by kind and the name cut to MAX_LOGGED_KEY characters), at most MAX_UNAPPROVED_REMEMBERED, the first logged going first (X609). */
     pinnedUnapproved: new Set(),
+    /** When the log last said that the hourly limit on denials kept one from being written for this agent, or null (X613). */
+    denialsOverLimitLogged: null,
     /** Give up the lock on the book and its copy, once nothing more is to be written (lock.mjs). With a central sealer, first one last try to send it what it lacks; nothing more is sent after. */
     release: async () => {
       if (link) await link.end();
@@ -1760,6 +1762,10 @@ export const PINNED_DENIAL_ACTIONS = Object.freeze({ prompt: 'executor.prompt-ch
 export const PINNED_DENIAL_DOCUMENTS = Object.freeze({ prompt: Object.freeze({ name: 'executor.prompt-name', pin: 'executor.prompt' }), resource: Object.freeze({ name: 'executor.resource-uri', pin: 'executor.resource' }) });
 /** The document a denial of a refused prompts/get names for the prompt's arguments (X605). */
 export const PROMPT_ARGUMENTS_DOCUMENT = 'executor.prompt-arguments';
+/** The fixed text a denial names under provared.error where the prompt's arguments could not be fingerprinted (X614). */
+export const PROMPT_ARGUMENTS_NOT_FINGERPRINTED = 'The prompt\'s arguments could not be written in the one form of RFC 8785 (text that is not well-formed Unicode, a number JSON cannot write, or a whole number beyond 9,007,199,254,740,991), so the denial names no fingerprint of them.';
+/** How often, at most, the log says for one agent that the hourly limit on denials kept one from being written (X613): an hour. */
+export const DENIALS_OVER_LIMIT_EVERY = 3600000;
 /** The JSON-RPC code of the error a refused request is given, by kind (X595, X608): -32602 (invalid params) for both, the specification's code for a prompt it does not know and, from 2026-07-28, for a resource that does not exist. */
 export const PINNED_REFUSAL_CODES = Object.freeze({ prompt: CODES.invalidParams, resource: CODES.invalidParams });
 
@@ -1847,6 +1853,19 @@ export function callCore({ settings, content, pins = null, executorKeys, now }) 
   // The rules file in force, named in every receipt and denial by its fingerprint.
   const rulesDocument = content ? { name: RULES_DOCUMENT, sha256: content.fingerprint } : null;
   const countersignWith = (stub) => countersign(stub, executorKeys.privateKeys, now());
+  /**
+   * Where the hourly limit on denials ("denialsPerHour", shared by refused
+   * tool calls and refused prompts/get and resources/read) kept a denial from
+   * being written: one log line, at most once an hour for each agent, with
+   * how many were not written for that reason since the start (X613).
+   */
+  const overLimit = (agent, d) => {
+    if (d?.problem?.code !== 'denials-over-limit') return;
+    const at = now();
+    if (agent.denialsOverLimitLogged !== null && at - agent.denialsOverLimitLogged < DENIALS_OVER_LIMIT_EVERY) return;
+    agent.denialsOverLimitLogged = at;
+    agent.log({ event: 'denials-over-limit', denialsPerHour: settings.denialsPerHour, notWritten: d.notWritten });
+  };
 
   /**
    * With "pins", for a call to a ruled tool not listed to the agent since
@@ -1979,6 +1998,7 @@ export function callCore({ settings, content, pins = null, executorKeys, now }) 
           // No line is written while a seal of the central sealer's waits to be added: a seal sits after exactly the entries it covers.
           const d = await agent.inTurn(() => (agent.sealInDoubt() ? { written: false } : writer.deny(request, { source, ...(codes ? { codes } : {}) })));
           if (d.written) denial = d.fingerprint;
+          else overLimit(agent, d);
           agent.save();
         } catch (e) {
           log({ event: 'denial-not-written', call: callId, error: e.message });
@@ -2235,7 +2255,14 @@ export function callCore({ settings, content, pins = null, executorKeys, now }) 
           // Not an identifier: the denial names no name.
         }
       }
-      if (refused.kind === 'prompt' && isObject(m.params) && isObject(m.params.arguments)) details.push({ name: PROMPT_ARGUMENTS_DOCUMENT, sha256: await argumentsFingerprint(m.params.arguments) });
+      if (refused.kind === 'prompt' && isObject(m.params) && isObject(m.params.arguments)) {
+        try {
+          details.push({ name: PROMPT_ARGUMENTS_DOCUMENT, sha256: await argumentsFingerprint(m.params.arguments) });
+        } catch {
+          // Arguments the library cannot fingerprint: the denial is written all the same, naming the fixed text that says so (X614).
+          details.push({ name: 'provared.error', sha256: await identifierFingerprint(PROMPT_ARGUMENTS_NOT_FINGERPRINTED) });
+        }
+      }
       if (rulesDocument) details.push(rulesDocument);
       const pin = refused.name === null ? undefined : pins.others[refused.kind].get(refused.name);
       if (pin) details.push({ name: pinLabel, sha256: pin.fingerprint });
@@ -2243,6 +2270,7 @@ export function callCore({ settings, content, pins = null, executorKeys, now }) 
       // No line is written while a seal of the central sealer's waits to be added, as for a call.
       const d = await agent.inTurn(() => (agent.sealInDoubt() ? { written: false } : writer.deny(request, { source: 'rule' })));
       if (d.written) denial = d.fingerprint;
+      else overLimit(agent, d);
       agent.save();
     } catch (e) {
       try {
