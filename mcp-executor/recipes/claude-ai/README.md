@@ -360,7 +360,7 @@ x-packed: &packed
   additional_contexts:
     executor-file: ./pack
   args:
-    EXECUTOR: file:/tmp/executor/provared-mcp-executor-0.7.0.tgz
+    EXECUTOR: file:/tmp/executor/provared-mcp-executor-0.8.0.tgz
 services:
   folders:
     build: *packed
@@ -511,7 +511,7 @@ this README).
   connection was approved and for which client; the agent's book holds
   only the receipts of its calls.
 - **The recipe sets up a fixed token.** The guard this recipe builds
-  (0.7.0) sends an upstream HTTP server a bearer token read from a file.
+  (0.8.0) sends an upstream HTTP server a bearer token read from a file.
   The guard can also sign in to an upstream through OAuth ("OAuth towards
   the upstream" in the guard's README), but this recipe does not set that
   up, and it has not been tried in the recipe. A local
