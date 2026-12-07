@@ -18,6 +18,8 @@ import { fileURLToPath } from 'node:url';
 const { argumentsFingerprint, checkBook, identifierFingerprint } = await import('provared');
 const { PINNED_NOT_READ, checkConfig, openExecutor } = await import('../executor.mjs');
 const { MAX_UNAPPROVED_LOGGED, refusedAsUnapproved } = await import('../pins.mjs');
+const { compareCopyWithBook } = await import('../compare.mjs');
+const { loadCopyKey } = await import('../copy.mjs');
 const { FAKE_SERVER, openWorld, until, world } = await import('./world.mjs');
 const { httpWorld, openHttpWorld, post, request } = await import('./http-world.mjs');
 
@@ -188,6 +190,10 @@ test('stdio: a prompt that is not approved is left out of prompts/list, and prom
     assert.deepEqual(docs(denials[2]), { 'executor.prompt-name': greetName, 'executor.prompt-arguments': await argumentsFingerprint({ who: 'Ada' }), 'executor.prompt': greetPin });
     assert.deepEqual(docs(denials[3]), { 'executor.prompt-name': greetName, 'executor.prompt': greetPin });
     assert.deepEqual(logsOf(w, 'refused').map((e) => [e.method, e.code, e.prompt]), [['prompts/get', 'prompt-changed', 'greet'], ['prompts/get', 'prompt-changed', 'summary'], ['prompts/get', 'prompt-changed', 'greet'], ['prompts/get', 'prompt-changed', 'greet']]);
+    // The copy notes each refusal with its method; the copy and the book agree (X606).
+    const c = await compareCopyWithBook({ copyPath: join(w.folder, 'copy.jsonl'), copyKey: loadCopyKey(join(w.folder, 'copy.jsonl.key')), name: w.settings.name, service: 'executor', options: { issuerKeys: w.settings.agent.issuerKeys }, book: w.executor.writer.book() });
+    assert.equal(c.summary.agree, true, JSON.stringify(c.summary));
+    assert.deepEqual(c.refused.map((r) => [r.method, r.reason, r.denialInBook]), Array(4).fill(['prompts/get', 'prompt-changed', true]));
   } finally {
     await w.close();
   }

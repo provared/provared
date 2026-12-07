@@ -108,7 +108,8 @@ export async function compareCopyWithBook({ copyPath, copyKey, name, service, bo
     }
     if (c.refused) {
       const d = c.refused.denial;
-      result.refused.push({ call: c.call, when: c.refused.when, tool: c.refused.tool, reason: c.refused.reason, denial: d ?? null, denialInBook: d ? denials.has(d) : null });
+      // A refused prompts/get or resources/read names its method, not a tool (X606).
+      result.refused.push({ call: c.call, when: c.refused.when, tool: c.refused.tool, ...(typeof c.refused.method === 'string' ? { method: c.refused.method } : {}), reason: c.refused.reason, denial: d ?? null, denialInBook: d ? denials.has(d) : null });
       if (d && !denials.has(d)) result.denialsMissing.push({ call: c.call, denial: d });
       continue;
     }
