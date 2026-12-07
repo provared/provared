@@ -45,7 +45,7 @@ each statement here was checked against the code of
   capitals), or on more than one page. A missing pins file counts as one
   with no approved definition, so every ruled tool is `new`. The job then
   fails.
-- From the guard's 0.8.0, which is not yet released, the command also
+- From the guard's 0.8.0, the command also
   compares the server's `instructions`, its own title and description,
   and its prompts, resources and resource templates with the pins file,
   and ends with 0 only where each of them is `same` too (`missing`, for

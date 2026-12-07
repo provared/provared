@@ -1862,7 +1862,7 @@ What it does not do:
 
 ### Instructions, prompts and resources
 
-From 0.8.0, which is not yet released, with `pins`, what the tool server
+From 0.8.0, with `pins`, what the tool server
 tells the agent besides its tools is approved once and held back when it
 changes, in the same way (DESIGN.md, section 17). Version 0.7.0 does none
 of what this sub-section describes.
