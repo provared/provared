@@ -14,7 +14,7 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 const { argumentsFingerprint, checkBook, identifierFingerprint } = await import('provared');
-const { LIST_NOT_READ, NOT_ITS_ANSWER, UNREADABLE_NOT_HANDED } = await import('../executor.mjs');
+const { LIST_NOT_READ, NOT_ITS_ANSWER, PINNED_NOT_READ, UNREADABLE_NOT_HANDED } = await import('../executor.mjs');
 const { CREDENTIAL_REMOVED, sseReader } = await import('../http.mjs');
 const { CODES, jsonReaderFault, readServerMessage, writtenAgain } = await import('../jsonrpc.mjs');
 const { openWorld, until, world } = await import('./world.mjs');
@@ -141,12 +141,18 @@ for (const mode of ['trailing-same', 'trailing-space', 'trailing-ls', 'trailing-
   test(`C: stdio: an answer under an id in flight that cannot be read strictly (${mode}) is not handed on: the request gets the executor's own error under the client's id, and the log says so`, async () => {
     const w = await strictWorld(mode);
     try {
-      const answered = await w.client.request('prompts/list', {}, { id: 'p1', timeout: 5000 });
+      // A request the executor only passes on (with pins, prompts/list is now read as a list to filter, section 17, so another request stands for "any other").
+      const answered = await w.client.request('completion/complete', {}, { id: 'p1', timeout: 5000 });
       const list = await w.client.request('tools/list', {}, { id: 1 });
       assert.deepEqual(list.result.tools, [APPROVED]);
       assert.deepEqual([answered.id, answered.result, answered.error?.code, answered.error?.message], ['p1', undefined, CODES.internal, NOT_ITS_ANSWER]);
       assert.ok(!w.client.rawText.includes('secret file'), 'nothing of the line reached the client');
       assert.ok(w.logs.some((e) => e.event === 'server-line-not-read' && e.matched === 'request' && e.dropped === true));
+      // With pins, prompts/list gets the error of the filter it goes through (X566, X592).
+      const prompts = await w.client.request('prompts/list', {}, { id: 'p2', timeout: 5000 });
+      assert.deepEqual([prompts.id, prompts.result, prompts.error?.code, prompts.error?.message], ['p2', undefined, CODES.internal, PINNED_NOT_READ]);
+      assert.ok(!w.client.rawText.includes('secret file'), 'nothing of the line reached the client');
+      assert.ok(w.logs.some((e) => e.event === 'server-line-not-read' && e.matched === 'pinned' && e.dropped === true));
       const called = await w.client.call('echo', { notes: 'x' });
       assert.ok(called.result);
       const stub = (await checkBook(w.executor.writer.book(), { issuerKeys: w.settings.agent.issuerKeys })).entries.find((e) => e.kind === 'stub');
@@ -338,12 +344,17 @@ for (const mode of ['trailing-same', 'capital-id']) {
   test(`C: HTTP, in front of a local program: an answer under an id in flight that cannot be read strictly (${mode}) is not handed on`, async () => {
     const { w, headers } = await localStrictWorld(mode);
     try {
-      const answered = await post(w, 'alpha', { jsonrpc: '2.0', id: 'p1', method: 'prompts/list' }, { headers });
+      // A request the executor only passes on (with pins, prompts/list is now read as a list to filter, section 17).
+      const answered = await post(w, 'alpha', { jsonrpc: '2.0', id: 'p1', method: 'completion/complete' }, { headers });
       const list = await post(w, 'alpha', { jsonrpc: '2.0', id: LIST_ID, method: 'tools/list' }, { headers });
       assert.deepEqual(list.json.result.tools, [APPROVED]);
       assert.ok(!answered.body.includes('secret file'));
       assert.deepEqual(answered.json, { jsonrpc: '2.0', id: 'p1', error: { code: CODES.internal, message: NOT_ITS_ANSWER } });
       assert.ok(w.logs.some((e) => e.event === 'server-line-not-read' && e.matched === 'request'));
+      // With pins, prompts/list gets the error of the filter it goes through (X566, X592).
+      const prompts = await post(w, 'alpha', { jsonrpc: '2.0', id: 'p2', method: 'prompts/list' }, { headers });
+      assert.ok(!prompts.body.includes('secret file'));
+      assert.deepEqual(prompts.json, { jsonrpc: '2.0', id: 'p2', error: { code: CODES.internal, message: PINNED_NOT_READ } });
     } finally {
       await w.close();
     }

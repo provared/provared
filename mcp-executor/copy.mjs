@@ -13,7 +13,7 @@
 //   done:    once the call's stub is in the book ("stub"); or, where the stub could not be
 //            written to the book file, with what the executor knew of the outcome
 //            ("documents") and no "stub": such a call is still unfinished
-//   refused: a call that was not sent, with why, and the denial's fingerprint where one was written
+//   refused: a call, or a prompts/get or resources/read (with its "method"), that was not sent, with why, and the denial's fingerprint where one was written
 //   withdrawn: a call the agent cancelled before it was sent
 //   set-aside: a call that was sent and has no receipt, which the administrator set aside
 //            ("acknowledge --set-aside"): no receipt is written for it, then or later

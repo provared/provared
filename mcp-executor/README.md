@@ -128,7 +128,7 @@ npm install -g provared-mcp-executor
 ```
 
 Or from a copy of the repository: in `mcp-executor`, `npm pack`, then
-`npm install -g ./provared-mcp-executor-0.7.0.tgz`.
+`npm install -g ./provared-mcp-executor-0.8.0.tgz`.
 
 Use version 0.7.0 or later. Each earlier version has at least one
 weakness that a later version fixed, each with a security advisory that
@@ -1719,7 +1719,10 @@ U+2800. An accent written as a mark of its own, apart from its letter,
 is printed as an escape too.
 
 Without `--approve` it changes nothing, and ends with 0 where every ruled
-tool is `same` and listed once, and 1 otherwise. `--approve <name>` (it may be given more
+tool is `same` and listed once, and 1 otherwise; from 0.8.0, also the
+instructions, server info, prompts, resources and resource templates
+must be `same` (or, for an approved one no longer given, `missing`) for
+it to end with 0 (see "Instructions, prompts and resources" below). `--approve <name>` (it may be given more
 than once) writes the listed definition of that tool into the pins file;
 `--approve-all` writes every `new` or `changed` one. It refuses a
 name that has no rule in `tools`, one that is not listed, one listed
@@ -1814,12 +1817,15 @@ What it does not do:
   each session. Over HTTP an agent can hold several sessions, each with
   its own local program or upstream session; a list in one decides the
   calls in the others.
-- Resources and prompts are not pinned, nor are tools passed on with
-  `unlisted: "forward"`. Nor is anything else the tool server says to the
-  model: the `instructions` in its answer to `initialize`, the requests
-  it sends the client (to ask the model for text, say), and, with
-  `hideUnlisted: false`, the descriptions of the tools that have no rule.
-  Each can steer the model without changing a pinned definition.
+- Tools passed on with `unlisted: "forward"` are not pinned. From 0.8.0
+  the `instructions` in the tool server's answer to `initialize`, its own
+  title and description, and its prompts and resources are: see
+  "Instructions, prompts and resources" below, which says what of them is
+  still not pinned. Nor is anything
+  else the tool server says to the model: the requests it sends the
+  client (to ask the model for text, say), and, with `hideUnlisted:
+  false`, the descriptions of the tools that have no rule. Each can steer
+  the model without changing a pinned definition.
 - The pins file is protected only as the settings are: whoever can write
   it can approve a definition. The command keeps the file's mode, not
   its owner: the file it writes is owned by whoever runs it.
@@ -1853,6 +1859,94 @@ What it does not do:
   wrote it last.
   A seen file changed or moved away by hand while the executor runs is
   written over at its next write: stop the executor first.
+
+### Instructions, prompts and resources
+
+From 0.8.0, with `pins`, what the tool server
+tells the agent besides its tools is approved once and held back when it
+changes, in the same way (DESIGN.md, section 17). Version 0.7.0 does none
+of what this sub-section describes.
+
+- The `instructions` in its answer to `initialize` (and to
+  `server/discover`) reach the agent only where they are exactly the
+  approved text; otherwise they are taken out of the answer, the rest of
+  which goes on, and the log says `instructions-changed`.
+- The server's own `title` and `description` (in `serverInfo`, and in
+  the `_meta` of `server/discover`) are kept only where they are the
+  approved ones; otherwise both are taken out, and the log says
+  `server-info-changed`. Its `name`, `version`, `websiteUrl` and `icons`
+  go on as they are.
+- `prompts/list`, `resources/list` and `resources/templates/list` leave
+  out every entry whose definition is not the approved one; the log says
+  `prompt-changed`, `resource-changed` or `resource-template-changed`,
+  with the members that differ. Of entries the pins file does not
+  approve, the log names at most 20 for each list, then counts the rest
+  (`"unlogged"`).
+- `prompts/get` and `resources/read` for a prompt or resource that is
+  not approved, that was last listed to that agent otherwise, or that has
+  not been listed to it since the executor started, are refused before
+  they reach the tool server: the agent gets a JSON-RPC error -32602
+  (invalid params) whose `data` holds
+  `"red.prova/refused": "prompt-changed"` (or `"resource-changed"`), and
+  `"red.prova/denial"` where a denial was written. The refusal is written
+  to the book as a signed denial, `executor.prompt-changed` or
+  `executor.resource-changed`, naming the fingerprint of the prompt's
+  name (`executor.prompt-name`) or the resource's URI
+  (`executor.resource-uri`), of the prompt's arguments
+  (`executor.prompt-arguments`, or `provared.error` where they cannot be
+  fingerprinted), and of the approved definition (`executor.prompt`,
+  `executor.resource`) where there is one. These actions are not in the
+  permission; the denial records a refusal. These denials share the one
+  limit of `denialsPerHour` (600 an hour by default) with refused tool
+  calls: past it, a refusal is answered and logged with no denial, and
+  the log says `denials-over-limit`, at most once an hour for each
+  agent, with how many were not written since the start. So many refused
+  reads (with a pins file of 0.7.0, say) can leave a refused tool call
+  with no denial for the rest of the hour. The name and URI fingerprints
+  hide nothing from someone who can guess them; the log's `refused` line
+  gives the name or URI itself, which the book and the copy do not. After
+  a restart, have the client list its prompts and resources again.
+- `prompts/list`, `prompts/get`, `resources/list`, `resources/read` and
+  `resources/templates/list` written in other capitals (`Prompts/Get`)
+  are refused with -32600; so is `server/discover` in other capitals,
+  with or without `pins`.
+
+Every prompt, resource and resource template is pinned, since no rule
+names them: a pins file that approves none hides them all. So a pins file
+written for 0.7.0, which approves none, holds back the instructions,
+server info, prompts and resources from 0.8.0 until they are approved.
+Approve them with the same command:
+
+```sh
+provared-mcp-executor tools --config executor.json
+provared-mcp-executor tools --config executor.json --approve-instructions --approve-server-info \
+  --approve-prompt greet --approve-resource file:///readme.txt --approve-template "file:///logs/{day}.txt"
+```
+
+`--approve-all` approves every one that is new or changed, with the
+tools, in the run that first shows them: read what the command prints
+first. The command lists prompts and resources only where the tool
+server's answer to `initialize` offers them; a list the server does not
+answer (-32601, method not found) is taken as listing nothing, and a line
+says so. A prompt or resource that is approved and no longer listed is
+shown as `missing`, and does not make the command end with 1. The pins
+file holds them under `instructions`, `serverInfo` (`title` and
+`description`), `prompts` (by name), `resources` (by URI) and
+`resourceTemplates` (by URI template). An executor of 0.7.0 refuses a
+pins file that holds them.
+
+What is still not pinned: what `prompts/get` and `resources/read` return
+(the messages a server builds from the arguments, and a resource's
+contents); `resources/subscribe` and `completion/complete`, which pass as
+before; other members of a filtered answer beside the list; in the
+answer to `initialize`, the server's `name`, `version`, `websiteUrl` and
+`icons`, its capabilities and the other members of `_meta` (a `_meta` or
+`serverInfo` in other capitals is taken out); the server's own error
+answers; and a resource reached only through a template, which
+cannot be read with `pins`, since the executor does not match URIs to
+templates. A client that reads a resource a tool names without listing
+resources first is refused until something lists them. `--seen` shows and
+approves tools only.
 
 ## What the tool server sends that answers nothing asked
 

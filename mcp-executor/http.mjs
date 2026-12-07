@@ -32,7 +32,7 @@ import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import http from 'node:http';
 import https from 'node:https';
 import { unfinished } from './copy.mjs';
-import { EXECUTOR_STOPPED, LIST_NOT_READ, NOT_FOR_KEYS, NOT_ITS_ANSWER, NO_RECORDER_WARNING, SHARED_KEYS, SHORT_NAME, UNLISTED_FORWARD_WARNING, callCore, describeContentRules, describeRecorder, describeSlip, describeTools, exactAs, filteredList, isObject, isPlaceholder, missingFiles, openAgent, pathFrom, placeholderProblems, prepareAgent, prepareShared, programProblems, readAgentPaths, readCredentialFile, readIdentity, readFormerKeys, readKnobs, readProgramEnvironment, readRecorderSettings, readServerSettings, readShutdownWait, readToolRules, reportFromFiles, resolveProgram, sealTimer, serverIds } from './executor.mjs';
+import { EXECUTOR_STOPPED, LIST_NOT_READ, NOT_FOR_KEYS, NOT_ITS_ANSWER, NO_RECORDER_WARNING, PINNED_NOT_READ, SHARED_KEYS, SHORT_NAME, UNLISTED_FORWARD_WARNING, callCore, pinnedAnswer, pinnedMethod, pinnedRefusal,describeContentRules, describeRecorder, describeSlip, describeTools, exactAs, filteredList, isObject, isPlaceholder, missingFiles, openAgent, pathFrom, placeholderProblems, prepareAgent, prepareShared, programProblems, readAgentPaths, readCredentialFile, readIdentity, readFormerKeys, readKnobs, readProgramEnvironment, readRecorderSettings, readServerSettings, readShutdownWait, readToolRules, reportFromFiles, resolveProgram, sealTimer, serverIds } from './executor.mjs';
 import { CHALLENGE, identify, plainAddress } from './identity.mjs';
 import { CODES, MAX_LINE_BYTES, agentText, foldName, idKey, isId, misspelt, oneLine, readMessage, readServerMessage, responseText, spliceId, testReader, topLevelId, unsafeInteger, writtenChecked } from './jsonrpc.mjs';
 import { openLocalSessions, readSessionSettings } from './local.mjs';
@@ -1114,14 +1114,16 @@ export async function openHttpExecutor(config, more = {}) {
     const tools = exact.result.tools.map((t) => (members(t) ? Object.fromEntries(Object.entries(t).map(([k, v]) => [k, foldName(k) === foldName('execution') && members(v) ? without(v, 'taskSupport') : v])) : t));
     return offered({ ...exact, id: clientId, result: { ...exact.result, tools } }, listed?.hidden ?? 0);
   };
+  /** The result of an answer to initialize or server/discover (as read with every number kept as written) without the offer of tasks: capabilities.tasks (2025-11-25), and the tasks extension in capabilities.extensions (2026-07-28); other extensions are kept. */
+  const withoutTasks = (result) => {
+    const kept = (caps) => Object.fromEntries(Object.entries(without(caps, 'tasks')).map(([k, v]) => [k, foldName(k) === foldName('extensions') && members(v) ? without(v, TASKS_EXTENSION) : v]));
+    return Object.fromEntries(Object.entries(result).map(([k, v]) => [k, foldName(k) === foldName('capabilities') && members(v) ? kept(v) : v]));
+  };
   const capabilitiesOffered = (text, m, clientId) => {
     if (!Object.hasOwn(m, 'result') || !isObject(m.result)) return null;
     const exact = exactAs(text, m);
     if (exact === null) return null;
-    // capabilities.tasks (2025-11-25), and the tasks extension in capabilities.extensions (2026-07-28); other extensions are kept.
-    const kept = (caps) => Object.fromEntries(Object.entries(without(caps, 'tasks')).map(([k, v]) => [k, foldName(k) === foldName('extensions') && members(v) ? without(v, TASKS_EXTENSION) : v]));
-    const result = Object.fromEntries(Object.entries(exact.result).map(([k, v]) => [k, foldName(k) === foldName('capabilities') && members(v) ? kept(v) : v]));
-    return offered({ ...exact, id: clientId, result }, 0);
+    return offered({ ...exact, id: clientId, result: withoutTasks(exact.result) }, 0);
   };
   /** A tasks/list answer with only this agent's tasks in it, under the agent's id; null where it cannot be read. */
   const filteredTasks = (text, m, clientId, agent) => {
@@ -1150,7 +1152,7 @@ export async function openHttpExecutor(config, more = {}) {
    * request waits for the message being read and little more (X452).
    */
   const readInTurn = (agent, body) => {
-    const turn = agent.reading.then(() => new Promise((done) => setImmediate(done))).then(() => readMessage(body));
+    const turn = agent.reading.then(() => new Promise((done) => setImmediate(done))).then(() => readMessage(body, { pinned: pins !== null }));
     agent.reading = turn.then(() => {}, () => {});
     return turn;
   };
@@ -1266,7 +1268,14 @@ export async function openHttpExecutor(config, more = {}) {
   function exchange(ctx, { method, headers, body, kind, clientId, serverId, list: listKind = null, learn, task = false, onOutcome }) {
     const { res, agent } = ctx;
     // The answer to a list that is to be filtered: a tools/list ("tools": the tools with no rule left out) or a tasks/list ("tasks": other agents' tasks left out). One that cannot be read is not handed on.
-    const list = listKind === 'tasks'
+    // With "pins" ("pinned", the request's method): the answer to initialize or server/discover without instructions, or a title and description of the server, that are not approved (and, without allowTasks, without the offer of tasks), or a list of prompts, resources or resource templates without what is not approved (X590, X592, X610).
+    const pinnedFilter = (text, m) => {
+      const got = pinnedAnswer(text, m, clientId, listKind.pinned, pins, agent, (listKind.pinned === 'initialize' || listKind.pinned === 'server/discover') && !settings.allowTasks ? withoutTasks : null);
+      for (const line of got?.events ?? []) agent.log(line);
+      return got === null ? null : { text: got.text, value: got.value, hidden: 0 };
+    };
+    const pinnedList = { filter: pinnedFilter, notRead: 'pinned-answer-not-read', logged: { method: listKind?.pinned }, hidden: null, answer: () => responseText(clientId, { error: { code: CODES.internal, message: PINNED_NOT_READ } }) };
+    const list = listKind?.pinned ? pinnedList : listKind === 'tasks'
       ? { filter: (text, m) => filteredTasks(text, m, clientId, agent), notRead: 'tasks-list-not-read', hidden: 'tasks-hidden', answer: () => responseText(clientId, { error: { code: CODES.internal, message: TASKS_NOT_READ } }) }
       : listKind === 'capabilities'
         ? { filter: (text, m) => capabilitiesOffered(text, m, clientId), notRead: 'capabilities-not-read', hidden: 'tasks-offer-hidden', answer: () => responseText(clientId, { error: { code: CODES.internal, message: CAPABILITIES_NOT_READ } }) }
@@ -1531,7 +1540,7 @@ export async function openHttpExecutor(config, more = {}) {
                 // Under this exchange's id, but not read strictly: nothing of it goes; the agent is given the executor's own error under its id.
                 if (read.refused) {
                   agent.log({ event: 'server-answer-dropped', reason: read.refused.logCode ?? 'not-read', matched: list ? 'list' : 'request' });
-                  if (list) agent.log({ event: list.notRead });
+                  if (list) agent.log({ event: list.notRead, ...(list.logged ?? {}) });
                   return toAgentScrubbed(eventWith(head, list ? list.answer() : responseText(clientId, { error: { code: CODES.internal, message: NOT_ITS_ANSWER } })));
                 }
                 learnFrom(m);
@@ -1539,7 +1548,7 @@ export async function openHttpExecutor(config, more = {}) {
                 if (filtered?.hidden) agent.log({ event: list.hidden, hidden: filtered.hidden });
                 // A list that is to be filtered and cannot be read is not handed on: the agent is answered with an error under its id (X250). The upstream's own error goes on, written afresh.
                 if (list && !filtered && !Object.hasOwn(m, 'error')) {
-                  agent.log({ event: list.notRead });
+                  agent.log({ event: list.notRead, ...(list.logged ?? {}) });
                   return toAgentScrubbed(eventWith(head, list.answer()));
                 }
                 const written = filtered ? filtered.text : writtenChecked(read, clientId);
@@ -1682,7 +1691,7 @@ export async function openHttpExecutor(config, more = {}) {
           let own = false;
           const notIts = () => {
             own = true;
-            if (list) agent.log({ event: list.notRead });
+            if (list) agent.log({ event: list.notRead, ...(list.logged ?? {}) });
             return list ? list.answer() : responseText(clientId, { error: { code: CODES.internal, message: NOT_ITS_ANSWER } });
           };
           const ours = serverId !== undefined && foundId === serverId && (read.refused || read.kind === 'response');
@@ -2002,11 +2011,29 @@ export async function openHttpExecutor(config, more = {}) {
   };
 
   /** The answer to a request other than a tool call, from a session's program ("got" is what local.ask gave), under the agent's id; the answer to a tools/list filtered as on stdio. */
-  function answerLocal(ctx, clientId, got, { list = false, extra = {} } = {}) {
+  function answerLocal(ctx, clientId, got, { list = false, pinned = null, extra = {} } = {}) {
     const { res, agent } = ctx;
     if (got.failed === 'gone') return;
     if (got.failed === 'not-reading') return refuse(res, 503, clientId, CODES.noAnswer, 'The tool server is not reading what it is sent, so this request was not sent and the session was ended. Begin a new one.');
     if (got.failed) return refuse(res, got.failed === 'timeout' ? 504 : 502, clientId, CODES.noAnswer, got.failed === 'timeout' ? `The tool server gave no answer within ${settings.timeout} ms.` : 'The tool server ended before it answered.');
+    // With "pins" ("pinned", the request's method): the answer to initialize or server/discover without instructions, or a title and description of the server, that are not approved, or a list of prompts, resources or resource templates without what is not approved, as on stdio (X590, X592, X610). One that cannot be read is not handed on; the program's own error goes on.
+    if (pinned) {
+      const filtered = got.message && !got.unreadable ? pinnedAnswer(got.text, got.message, clientId, pinned, pins, agent) : null;
+      for (const line of filtered?.events ?? []) agent.log(line);
+      if (!filtered && !(got.message && !got.unreadable && Object.hasOwn(got.message, 'error'))) {
+        agent.log({ event: 'pinned-answer-not-read', method: pinned });
+        return json(res, 200, responseText(clientId, { error: { code: CODES.internal, message: PINNED_NOT_READ } }), extra);
+      }
+      if (filtered) {
+        let clean;
+        try {
+          clean = oneLine(scrub(filtered.text));
+        } catch {
+          return refuse(res, 502, clientId, CODES.noAnswer, `${UNSCRUBBED} ${SENT_NOT_KNOWN}`);
+        }
+        return json(res, 200, clean, extra);
+      }
+    }
     // An answer the program wrote that could not be read strictly: nothing of it goes on, and the agent is given the executor's own error (X566). local.mjs has logged it.
     if (got.unreadable) {
       if (list && (settings.hideUnlisted || pins !== null)) {
@@ -2156,7 +2183,7 @@ export async function openHttpExecutor(config, more = {}) {
       else if (isObject(got.message.result) && typeof got.message.result.protocolVersion === 'string') session.version = got.message.result.protocolVersion;
       if (got.failed === 'timeout') return refuse(res, 504, clientId, CODES.noAnswer, `The tool server gave no answer to "initialize" within ${settings.timeout} ms, so no session was begun.`);
       if (got.failed === 'ended') return refuse(res, 502, clientId, CODES.noAnswer, 'The tool server ended before it answered "initialize", so no session was begun.');
-      return answerLocal(ctx, clientId, got, { extra: begunWell ? { 'mcp-session-id': session.id } : {} });
+      return answerLocal(ctx, clientId, got, { pinned: pinnedMethod(m.method, pins) ? m.method : null, extra: begunWell ? { 'mcp-session-id': session.id } : {} });
     }
     const session = ctx.session;
     if (!session) {
@@ -2168,12 +2195,16 @@ export async function openHttpExecutor(config, more = {}) {
       res.end();
     };
     if (read.kind === 'request') {
+      // With "pins": a prompts/get or a resources/read for what is not approved as last listed to the agent is not sent (X595).
+      // Written to the book as a denial first, then answered (X601).
+      const refused = pinnedRefusal(m, pins, agent);
+      if (refused) return json(res, 200, await core.denyPinned(agent, m, refused));
       const serverId = newServerId();
       const asked = local.ask(session, spliceId(read.text, serverId) ?? JSON.stringify({ ...m, id: serverId }), serverId, clientId);
       res.on('close', () => {
         if (!res.writableFinished) local.forget(session, serverId);
       });
-      return answerLocal(ctx, clientId, await asked, { list: m.method === 'tools/list' });
+      return answerLocal(ctx, clientId, await asked, { list: m.method === 'tools/list', pinned: pinnedMethod(m.method, pins) ? m.method : null });
     }
     // A message that could not be given to the program is not answered 202: "If the server cannot accept the input, it MUST return an HTTP error status code" (X247).
     const notWritten = () => (session.ended === 'not-reading'
@@ -2404,9 +2435,13 @@ export async function openHttpExecutor(config, more = {}) {
         if (!res.writableEnded && !res.headersSent && !res.destroyed && !ctx.exchange) res.end();
         return;
       }
+      // With "pins": a prompts/get or a resources/read for what is not approved as last listed to the agent is not sent (X595).
+      // Written to the book as a denial first, then answered (X601).
+      const refused = pinnedRefusal(m, pins, agent);
+      if (refused) return json(res, 200, await core.denyPinned(agent, m, refused));
       // Every other request goes under an id of the executor's own, and its answer comes back under the agent's.
       const serverId = newServerId();
-      const ex = exchange(ctx, { method: 'POST', headers: h.headers, body: sentText(m, read.text, serverId, agent), kind: 'request', clientId: m.id, serverId, list: m.method === 'tools/list' && (settings.hideUnlisted || pins !== null || !settings.allowTasks) ? 'tools' : (m.method === 'tasks/list' ? 'tasks' : ((m.method === 'initialize' || m.method === 'server/discover') && !settings.allowTasks ? 'capabilities' : null)), learn: m.method === 'tools/list', task: asksTask });
+      const ex = exchange(ctx, { method: 'POST', headers: h.headers, body: sentText(m, read.text, serverId, agent), kind: 'request', clientId: m.id, serverId, list: m.method === 'tools/list' && (settings.hideUnlisted || pins !== null || !settings.allowTasks) ? 'tools' : (m.method === 'tasks/list' ? 'tasks' : (pinnedMethod(m.method, pins) ? { pinned: m.method } : ((m.method === 'initialize' || m.method === 'server/discover') && !settings.allowTasks ? 'capabilities' : null))), learn: m.method === 'tools/list', task: asksTask });
       // Its text, as sent, is all the exchange needs: the message as read, which may cost many times its bytes, is let go while the upstream answers.
       read = null;
       m = null;

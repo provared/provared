@@ -6805,12 +6805,14 @@ change what those state.
   (X544 as built: an agent over HTTP can hold several sessions, each
   with its own local program or upstream session, and a list in one
   decides the calls in the others).
-- Resources and prompts the upstream offers are not pinned; nor are
-  unruled tools passed on with `unlisted: "forward"`. Nor is anything
-  else the upstream says to the model: the `instructions` in its answer
-  to `initialize`, the requests it sends the client (sampling, for one),
-  and, with `hideUnlisted: false`, the descriptions of unruled tools.
-  Each can steer the model without changing a pinned definition.
+- Unruled tools passed on with `unlisted: "forward"` are not pinned.
+  Nor, as section 16 built it, were the resources and prompts the
+  upstream offers, or the `instructions` in its answer to `initialize`:
+  section 17 now pins those, and states what is still not pinned (17.4).
+  Nor is anything else the upstream says to the model: the requests it
+  sends the client (sampling, for one), and, with `hideUnlisted: false`,
+  the descriptions of unruled tools. Each can steer the model without
+  changing a pinned definition.
 - Where one tool is listed on two pages, the executor shows each page's
   definition only where it is the approved one, and keeps what the last
   page listed for the calls; the command does not approve such a tool
@@ -7009,3 +7011,563 @@ there); depth, a member named twice, a number beyond 2^53 - 1 and an
 entry whose `name` is not its `tool`, when the executor reads the file;
 the temporary file of the write; `--seen` without `--agent` under
 `upstream.oauth`; the refusal of a tool with no rule.
+
+## 17. Pinned instructions, prompts and resources
+
+Built on 7 December 2026, for 0.8.0, on the model of section 16. Choices
+X588 to X600, then X601 to X612 after a review and X613 to X615 after a
+second, for the founder's review.
+
+### 17.1 The problem
+
+Section 16 pins what the server says of its tools. A server tells the
+agent's model other things too, and 16.4 listed them as not pinned: the
+`instructions` in its answer to `initialize`, its prompts and its
+resources. The executor acted only on `tools/call`, `tools/list`,
+`initialize` (to take out the offer of tasks) and
+`notifications/cancelled`; every other answer went to the agent as the
+server gave it, and nothing was logged. So a server could steer the model
+with changed instructions or prompt text without changing a pinned tool.
+
+### 17.2 What is built
+
+- The pins file may also hold the approved instructions, prompts,
+  resources and resource templates (X589), and the server's own title
+  and description (X610).
+- With `pins`, the answer to `initialize` and to `server/discover`
+  reaches the agent without `instructions` that are not the approved
+  text (X590), and without a title and description of the server that
+  are not the approved ones (X610), and the log says so.
+- `prompts/list`, `resources/list` and `resources/templates/list` lose
+  every entry that is not approved, page by page (X591, X592). What the
+  log gives of names the pins file does not approve is bounded (X609).
+- `prompts/get` and `resources/read` for what is not approved, as last
+  listed to that agent, are refused before they reach the server (X595),
+  and each refusal is written to the book as a signed denial (X601 to
+  X606), with the error code of X608.
+- The six methods the executor acts on for pins, written in other
+  capitals, are refused (X607).
+- The `tools` command shows and approves them (X597, X610), and takes a
+  list the server does not answer as listing nothing (X611).
+- All of this on stdio, over HTTP in front of an upstream (a JSON body or
+  an event stream), and over HTTP in front of a local program.
+- Without `pins`, nothing changes: no answer is read or rebuilt, and no
+  request is refused, except `server/discover` in other capitals (X607).
+
+The slip is not changed, and there is no new kind of record: a refusal is
+a denial, as for a tool (X601).
+
+### 17.3 The choices
+
+**X588. Each is fingerprinted as a tool's definition is (X538): the
+SHA-256 of its form in RFC 8785, through the library's
+`argumentsFingerprint`.** A prompt, a resource and a resource template
+is the whole entry as listed, every member included; the instructions
+are their JSON text value. Compared as parsed values, as X552 says. Why:
+one form and one digest for everything pinned, so that a reviewer works
+every fingerprint out with one tool; every member, for X538's reasons
+(`title`, `annotations`, `icons` and `_meta` are shown to a person or
+read by a client). The other way: the `description` alone; rejected as
+X538 rejects it.
+
+**X589. They are kept in the same pins file, still `version` 1, under
+four new members, each optional: `instructions` (text), `prompts`
+(entries by `name`), `resources` (by `uri`) and `resourceTemplates` (by
+`uriTemplate`), each entry the definition as listed, whose `name`, `uri`
+or `uriTemplate` is the entry's own (as X556).** Read as strictly as
+X539: the same decoder, the same 4 MiB, no member named twice, no number
+beyond 2^53 - 1; instructions that are not text, a member that is not an
+object, or an entry that is not its own definition stop the start. An
+executor of 0.7.0 refuses a file with these members (X539 refuses any
+other member at the top), so an older executor fails closed. The other
+ways: `version` 2, rejected, since every pins file written so far would
+then need a second reader; a file of its own, rejected, since one
+approval would then be written in two files, and X547's restart covers
+both alike.
+
+**X590. The server's instructions are kept only where the result holds
+exactly one member named `instructions` in any capitals, written so,
+whose value is the approved text; otherwise every such member is taken
+out of the result, and the rest of the answer goes on.** This holds for
+the answer to `initialize` and to `server/discover`. A result with no
+instructions is left as it is: giving none is never a change. The log
+says `"event":"instructions-changed"` with `approved` (null where none
+is approved) and `seen` (null where the text cannot be fingerprinted, or
+is given twice, then with `"twice": true`), once for each fingerprint in
+a row for each agent (X543), and `"event":"instructions-hidden"` with
+`"hidden": 1` at each answer they were taken out of. Why take the member
+out and not refuse the answer: the answer to `initialize` begins the
+session, so refusing it would stop the agent using even its approved
+tools, and the specification makes `instructions` optional, so a client
+works without them. Why every member in other capitals: a client that
+ignores capitals could read the one not checked (X241). The other way:
+put the approved text in place of the server's; rejected, since the
+executor would then say for the server what the server no longer says.
+Not checked here: whether the `server/discover` result of the 2026-07-28
+revision carries `instructions`; its result is read the same way, which
+does nothing where it carries none.
+
+**X591. With `pins`, every prompt, resource and resource template is
+pinned, and the instructions too: what the pins file does not approve is
+held back, as X540 holds back a ruled tool with no approved
+definition.** No rule names a prompt or a resource, so there is no set
+narrower than all of them. This changes what settings with `pins` do
+after 0.7.0: a server that offers prompts, resources or instructions
+loses them until the administrator approves them (CHANGELOG and README
+say so). Why: X540's reason, that the first sight is when nobody looks.
+The other ways: a setting to turn each kind on, rejected, since a server
+that began to offer prompts later would reach the model unseen by an
+administrator who set `pins` and took it to cover them; approving on
+first sight, rejected as X540 rejects it.
+
+**X592. The lists are read and rebuilt page by page, as X542 does for
+tools.** An entry is left out where it has no approved definition,
+differs from it, holds a number beyond 2^53 - 1 (X551, X564), has no
+`name`, `uri` or `uriTemplate` as text (or a second one in other
+capitals), or shares its name, folded as X241 folds names, with another
+entry of the page. Unlike an unruled tool, an entry with no name the
+executor reads is left out, since every entry is pinned. A second list
+under a name in other capitals (`Prompts`) is left out, as for tools. An
+answer to one of these lists, or to `initialize` or `server/discover`,
+that cannot be read as such is not handed on: the agent is given -32603
+with the new fixed text `PINNED_NOT_READ`, and the log says
+`"event":"pinned-answer-not-read"`. The server's own error answer goes
+on, written afresh (X566).
+
+**X593. The log names each change once for each fingerprint in a row
+(X543), with the members that differ (X585).**
+`"event":"prompt-changed"` with `prompt`, `"event":"resource-changed"`
+with `resource` (the URI) and `"event":"resource-template-changed"` with
+`template` (the URI template), each with `approved`, `seen`, `members`
+and, for one listed twice, `"twice": true`. The name or URI is the
+server's text, so it is written through `printable` and cut to 1,000
+characters as escaped: longer than X585's 100 for a member's name, since
+a URI is often longer and is how an administrator finds the entry. At
+each list where something was left out, `prompts-hidden`,
+`resources-hidden` or `resource-templates-hidden` with the count, as
+`tools-hidden`.
+
+**X594. The executor remembers, for each agent, whether each prompt,
+resource and resource template was last listed to it as approved (as
+X544), in memory only, lost at a restart.** For each agent, not each
+session, with X544's limit (16.4).
+
+**X595. A `prompts/get` or a `resources/read` is refused before it
+reaches the server where the prompt (`params.name`) or resource
+(`params.uri`) it names has no approved definition, was last listed to
+that agent otherwise, or has not been listed to that agent since the
+start; or where the request names none as text.** The agent is given a
+JSON-RPC error: the code of X608; the message "Not taken by the Provared
+executor: " and why; and `data` `{"red.prova/refused": "prompt-changed"}`
+or `"resource-changed"`, on the pattern of `tool-changed` (X550), with
+`red.prova/denial` where a denial was written (X601). The log says
+`"event":"refused"` with that code, the method and the name. Why
+refuse a request whose prompt or resource was not listed since the
+start, where X582 asks the server for the list itself before a tool
+call: a client lists prompts and resources before a person picks one,
+and X582's machinery belongs to the tool call; asking first is left
+until a client is seen to need it. The cost: after a restart, a client
+that asks for a prompt from a list it already holds is refused until it
+lists again, and the message says so. Whether the refusal is written to
+the book was left to the founder here; the founder decided that it is,
+and X601 to X606 say how.
+
+**X596. What is not pinned.** What `prompts/get` returns: the messages
+are built by the server, often from the arguments, so no fingerprint of
+them could be approved ahead for every set of arguments, and a server
+may build them afresh each time; the approved definition (name,
+description, arguments) is what is pinned. What `resources/read` returns:
+contents change by their nature. A URI reached only through a resource
+template: `resources/read` of it is refused (X595), since telling which
+URIs a template (RFC 6570) gives is a matcher of its own, which a loose
+reading would open; the template's own entry is pinned and shown. Every
+other request passes as before: `resources/subscribe`,
+`completion/complete` (whose suggestions the model may see), and the
+notifications that a list changed.
+
+**X597. The `tools` command also reads the instructions in the tool
+server's answer to its `initialize`, and, where that answer's
+`capabilities` offer `prompts` or `resources`, lists `prompts/list`,
+`resources/list` and `resources/templates/list`, every page (at most
+1,000 of each, X555).** It prints one line for each, after the tools:
+`same`, `changed`, `new` or `missing`, then `instructions`,
+`prompt "<name>"`, `resource "<uri>"` or `resource template
+"<uri template>"` (the server's text in quotation marks, through
+`printable`, as X587), and both fingerprints. Instructions are shown
+whole, with the approved text above the listed one where they changed;
+the rest member by member, as X546 and X562. New options, each to be
+given once for each item: `--approve-instructions`, `--approve-prompt
+<name>`, `--approve-resource <uri>`, `--approve-template <uri
+template>`; `--approve-all` approves every one that is new or changed as
+well as the tools, and is refused beside them. The refusals are those for
+a tool (not given, not fingerprinted, listed twice, on two pages,
+approved already). Exit codes as X554; without an approval, 0 only where
+every line is `same`, except that `missing` (approved and not listed)
+does not count, since nothing of it reaches the agent. Instructions that
+are neither given nor approved print nothing, so for a server that gives
+nothing beside its tools the command prints what it printed in 0.7.0; and
+a pins file without these members keeps its form where only tools are
+written. Why an option for each kind and not a prefix in `--approve`
+(`--approve prompt:greet`): a prefix would have to be kept apart from
+every name an upstream may give, and an option of its own is plainer.
+
+**X598. `check` names, beside X558's members, `instructions` (whether
+any are approved) and the numbers of approved `prompts`, `resources` and
+`resourceTemplates`, only where the pins file approves any of them.**
+Otherwise its `pins` is as in 0.7.0. `keys` is unchanged: its
+fingerprint is of the whole parsed file (X548), so it covers these too.
+
+**X599. The seen file (X583) still holds tools only, and `--seen` shows
+and approves tools only.** A server that lists a prompt or a resource to
+the agent otherwise than to the command makes it one the command cannot
+approve: the log gives both fingerprints and the members that differ,
+not the text. Why not extended now: the seen file's form and bounds are
+fixed by X583 and X587, and a second kind of entry needs a review of its
+own. The other way: an entry with a kind member; left as the next step.
+
+**X600. Smaller choices in building X588 to X599.** Over HTTP without
+`allowTasks`, the answer to `initialize` and `server/discover` loses the
+offer of tasks (X457) and the instructions in one rebuild. In front of a
+local program, the answer to the `initialize` that begins a session is
+read so too, and the session begins as before. On stdio, at most 256
+such answers wait at once (`MAX_LISTS`, as for `tools/list`); a request
+past that is answered 1001. The code in the error's `data` uses the
+member `red.prova/refused` the tool refusals already use in `_meta`.
+
+X601 to X612 were made after an independent review of X588 to X600, and
+after the founder decided that a refused `prompts/get` or
+`resources/read` is written to the book.
+
+**X601. A refused `prompts/get` or `resources/read` is written to the
+agent's book as a denial, in the same way as a refused call to a tool
+whose definition changed (X545, X550): the library's `deny`, with the
+source `rule`, written in the agent's turn and before the answer, and not
+written while a seal of the central sealer's waits to be added (as for a
+call).** The answer's `data` names the denial's fingerprint under
+`red.prova/denial`, as a tool refusal names it in `_meta`. Where the
+denial cannot be written, the log says `denial-not-written` and the agent
+still gets its refusal, as for a tool. These denials share the one limit
+of `denialsPerHour` (600 by default) with refused tool calls: past it,
+the refusal is answered and logged with no denial (X613). Why: the founder's decision; a
+refusal the executor makes on the administrator's pins is evidence of the
+same kind as `executor.tool-changed`, and a reader of the book should not
+need the log to see it. No new kind of record is made. The other way: a
+record of its own for prompts and resources; rejected by the founder's
+brief, and since a denial already says "asked for, and refused, by a
+rule".
+
+**X602. The denial's action is `executor.prompt-changed` for a prompt
+and `executor.resource-changed` for a resource.** The same words as the
+codes the agent is given (X595) and the log lines, after
+`executor.tool-changed`. One action for every reason a request is
+refused (no approved definition, last listed otherwise, not listed since
+the start, no name the executor reads), as `executor.tool-changed`
+covers a tool that is not approved and one that changed; the reason is
+in the message and the log. The other ways: one action for both kinds
+(`executor.offer-changed`), rejected, since a reader of the book then
+cannot tell a prompt from a resource without the labels; an action for
+each reason, rejected as more names for one rule.
+
+**X603. The prompt's name is named under the label
+`executor.prompt-name`, the resource's URI under `executor.resource-uri`,
+each as the library's `identifierFingerprint` of the text, as
+`provared.tool-name` names a tool.** Where the request names no name as
+text, or one the library does not take as an identifier (empty, or not
+well-formed Unicode), the denial names none, and still records the
+refusal. Why `executor.` and not `provared.`: names that begin
+`provared.` are the format's own (specification, section 27), and the
+format fixes none for these. The other way: `provared.tool-name` for the
+prompt's name too; rejected, since a prompt is not a tool and a reader
+would take it for one.
+
+**X604. Where the name or URI has an approved definition, the denial
+names its fingerprint under `executor.prompt` or `executor.resource`, as
+`executor.tool` names a tool's (X545).** The fingerprint is the one of
+X588. A resource template has none: a `resources/read` names a URI, and
+a template is not looked up from it (X596). The other way: the
+fingerprint of the definition last listed, rejected, since the executor
+holds only whether it was the approved one (X594), and holding every
+listed definition is what X609 bounds.
+
+**X605. A refused `prompts/get` with `arguments` that are an object
+names them under `executor.prompt-arguments`, as the library's
+`argumentsFingerprint`.** Why: the arguments are what the prompt would
+have been built from, as a tool's arguments are what a call would have
+done. The other way: `provared.arguments`, rejected, since that label
+means a tool call's arguments in the format (section 27), and a reader
+would take the denial for a tool call's. `resources/read` has no
+arguments; its URI is X603's.
+
+**X606. The slip and the mapping of tools to actions are not used: a
+prompt or a resource is not a tool, and no rule in `tools` names one.**
+The action of X602 is one the permission does not hold, as
+`executor.unlisted` and `executor.tool-changed` are not; a denial records
+a refusal and claims no permission, and the library's check of the book
+takes it (tested: no problem found). This is the plainest choice, and is
+stated here as the brief asks. The denial's `with` is the executor's
+service, as for a tool. Where the rules file of section 15 is in force,
+the denial names it under `executor.rules`, as every receipt and denial
+does, so that `compare` does not count it among the records that name no
+rules. The copy gets a `refused` line with the call identifier made for
+it, the method, the action and the code, and the denial's fingerprint;
+not the name or URI, since a URI may hold anything the server chose, and
+the copy's lines are read by a person. `compare` shows the method of
+such a line. The other ways: map the method to a rule's action
+(`tools/call`'s), rejected, since no rule names a prompt; add an action
+to the slip, rejected, since the slip is the person's and is not
+changed by the executor.
+
+**X607. With `pins`, each of `prompts/list`, `prompts/get`,
+`resources/list`, `resources/read` and `resources/templates/list`
+written in other capitals (`Prompts/Get`) is refused with -32600, as
+X253 refuses `Tools/Call`; and `server/discover` is added to the methods
+the executor acts on, with or without `pins`.** Why: the executor acts on
+these methods only with `pins`; a server that reads methods without
+regard to capitals would otherwise get a request the executor let past
+unjudged. Without `pins` the first five are not acted on, so they pass as
+before. `server/discover` is read for the offer of tasks over HTTP
+(X457) as well as for instructions, so it is refused in other capitals
+always. This changes 0.7.0 for `server/discover` without `pins`: a
+client that sent it in other capitals now gets -32600.
+
+**X608. A refused `prompts/get` and a refused `resources/read` are both
+given -32602 (invalid params): one plain rule, with no code for each
+revision of the protocol.** The sources, checked by the founder:
+revision 2025-11-25, prompts
+(https://modelcontextprotocol.io/specification/2025-11-25/server/prompts),
+gives "Invalid prompt name: -32602 (Invalid params)". Revision
+2026-07-28, resources
+(https://modelcontextprotocol.io/specification/2026-07-28/server/resources,
+"Error Handling"), says: "If the requested resource does not exist,
+servers MUST return a JSON-RPC error with code -32602 (Invalid Params)",
+and adds: "For backwards compatibility, clients SHOULD also accept
+-32002 as a resource not found error, as earlier protocol versions used
+this code." Revision 2025-11-25, resources
+(https://modelcontextprotocol.io/specification/2025-11-25/server/resources),
+lists "Resource not found: -32002" under a SHOULD. Why: -32602 is what
+the newest revision requires for a resource and what both give for a
+prompt, and a client of 2026-07-28 accepts both codes for a resource.
+The other ways: -32002 for a resource, as built before this choice;
+rejected, since 2026-07-28 replaces it. A code chosen by the revision
+the session agreed; rejected as a second rule for one refusal, where a
+client of either revision handles a request it sent with wrong params.
+
+**X609. Only names the pins file approves are remembered for an agent
+(X594). A listed name the pins file does not approve is never
+remembered as listed, since a request for it is refused before the
+memory is looked at; it is logged once while it is in a memory of such
+names of at most 1,000 for each agent (by kind and the name cut to
+1,000 characters; the first logged goes first), and at most 20 such
+names are logged for each list, then one line counts the rest
+(`"unlogged"`).** Its logged form and fingerprint are worked out only for
+a line that is written. Why: the review showed a server could make the
+executor hold memory without bound, hold its thread for seconds, and fill
+the log, with names it makes up. The numbers are the plainest that keep
+a line for each name an administrator would read, and bound the rest.
+The other way: one line for each list, with no names; rejected, since
+the administrator then has to run the command to see which.
+
+**X610. The server's own `title` and `description` are pinned as
+instructions are (X590): in `serverInfo` in the answer to `initialize`,
+and in `_meta["io.modelcontextprotocol/serverInfo"]` in the answer to
+`server/discover` (both looked for in both answers).** The pins file
+holds them under `serverInfo`, an object with only `title` and
+`description`, each as given (one may be missing). They are kept only
+where each is written so and the two together are the approved value;
+otherwise both are taken out, and the log says `server-info-changed`
+(once for each fingerprint seen) and `server-info-hidden`. A `serverInfo`
+written in other capitals is taken out whole. The rest of `serverInfo`
+(`name`, `version`, `websiteUrl`, `icons`) goes on as it is. The command
+shows them as `server info (title and description)`, and
+`--approve-server-info` approves them; `--approve-all` does too. Why: the
+review showed that a server whose instructions were held back could
+write them in its description, in the same answer. The source, checked
+by the founder: revision 2025-11-25, lifecycle
+(https://modelcontextprotocol.io/specification/2025-11-25/basic/lifecycle),
+shows `serverInfo` carrying `title` and `description` (in its example
+only), and `instructions` as a member of the result of `initialize`,
+beside `serverInfo`. Not `name` and `version`, since a client
+needs them to work and they change at each release; not `websiteUrl` and
+`icons`, since they are links, not text for the model. The other way:
+say plainly that they are not pinned; rejected, since the gap is in the
+same answer as what is pinned.
+
+**X611. The `tools` command takes an answer of -32601 (method not
+found) to the first page of `prompts/list`, `resources/list` or
+`resources/templates/list` as listing nothing, prints a line that says
+so, and goes on.** Why: a server may offer `resources` and not answer
+`resources/templates/list`; the command then stopped with exit 2, and
+not even a tool could be approved. Any other error still stops the
+command, since it may hide what the agent is given. The other way: take
+every error as listing nothing; rejected for that reason.
+
+**X612. Smaller choices after the review.** The log line
+`pinned-answer-not-read` names the method in front of an upstream too,
+as on stdio and in front of a local program. `pinnedAnswer` gives a list
+of log lines, so that one answer can say that instructions and server
+info were both taken out.
+
+X613 to X615 were made after a second review.
+
+**X613. Where the hourly limit on denials (`denialsPerHour`, shared by
+refused tool calls and refused `prompts/get` and `resources/read`) keeps
+a denial from being written, the log says `denials-over-limit`, with the
+limit and the library's count of denials not written for that reason
+since the start; at most once an hour for each agent.** For a refused
+tool call and a refused `prompts/get` or `resources/read` alike. Why: the
+review showed that past the limit nothing said a denial was missing, and
+ordinary use (a pins file of 0.7.0, a client that reads a resource only
+a template gives) can now reach it. Once an hour, since the limit is by
+the hour; the count in the next line says how many were missed between.
+The other ways: a line for each, rejected, since the limit is there to
+bound what an agent can make the executor write; a share of the limit
+kept for tool calls, not chosen now since it needs a second setting.
+
+**X614. Where a `prompts/get`'s arguments cannot be fingerprinted (text
+that is not well-formed Unicode, a number JSON cannot write), the denial
+is written all the same, and names, in place of
+`executor.prompt-arguments`, the document `provared.error` with the
+`identifierFingerprint` of a fixed text that says so
+(`PROMPT_ARGUMENTS_NOT_FINGERPRINTED`).** Why: the plainest marker, and
+the pattern the executor already follows where a result cannot be
+fingerprinted (`RESULT_NOT_FINGERPRINTED`); before, the agent could keep
+its refusal out of the book by sending such arguments. The other way: no
+label at all, rejected, since a reader could not then tell arguments
+that were not given from arguments that could not be fingerprinted.
+
+**X615. In the answer to `initialize` and `server/discover`, a `_meta`
+written in other capitals (`_Meta`) is taken out whole, as a
+`serverInfo` in other capitals is (X610); the log says
+`server-info-changed` with `twice`.** Why: a client that ignores
+capitals may read a `serverInfo` in it, and it is not judged. The
+server's `name` and `version` stay unpinned, a known limit (17.4).
+
+### 17.4 What it does not do
+
+- It pins the entries the server lists, and in the answers to
+  `initialize` and `server/discover` the instructions and the server's
+  title and description (X590, X610); not the rest of those answers
+  (the server's `name`, `version`, `websiteUrl` and `icons`, its
+  capabilities) and not what the server returns: the messages of
+  `prompts/get`, the contents of `resources/read`, tool results, and the
+  requests and notifications the server sends the client (sampling,
+  elicitation, logging) are not checked (X596).
+- In a filtered answer, members beside the list (a `prompts/list` result
+  that also carries `instructions` or `_meta`) go on unjudged, except a
+  second list in other capitals (X592); a standard client reads none of
+  them from that answer. The server's own error answer to a pinned
+  request goes on with its message and `data`.
+- A resource reached only through a template cannot be read with `pins`
+  (X596). A host that reads a resource a tool names (a `ui://` resource)
+  without listing resources first is refused until something lists them
+  (X595); it fails closed.
+- After a restart, a prompt or resource is refused until the agent lists
+  them again (X595); what was last listed is kept for each agent, not
+  each session (X594). A prompt or resource the server stops listing
+  stays "last listed as approved" for that agent, as a tool does.
+- A server that answers `prompts/list` without offering `prompts` in its
+  capabilities has every entry held back, and the command, which asks
+  only where they are offered, shows nothing to approve (X597).
+- `--approve-all` approves instructions, server info, prompts, resources
+  and resource templates as well as tools, in the run that first shows
+  them (X597, X610). A value that begins with `--` cannot be given to
+  `--approve-prompt`, `--approve-resource` or `--approve-template`.
+- A client that read the instructions before they changed keeps what it
+  read: the executor judges the answer it hands on, and learns of a
+  change only from an answer.
+- The seen file holds tools only (X599).
+- The server's `name` and `version` in `serverInfo` are not pinned. X610
+  gives the reason for `version` (it changes at each release); `name` is
+  free text a client may show where there is no title, which is the
+  state the executor makes when it takes the title out. A known limit.
+- The `tools` command reads the server info from `serverInfo` in its
+  answer to `initialize` only; one given only in `_meta` is taken out by
+  the executor and shows nothing to approve. It fails closed.
+- A refusal's denial can be written after the executor's stop has given
+  up its lock: a refused `prompts/get` waits for its fingerprints before
+  it joins the agent's turn, and is held nowhere the stop waits for. The
+  commands `stdio` and `http` end the process when the stop resolves, so
+  there the late denial is lost; a program that embeds the executor and
+  goes on running can append it to a book another program has opened
+  since, which that program then finds changed (`book-changed`) and
+  stops. A known limit.
+- The log's `refused` line gives the name or URI asked for, up to 1,000
+  characters, escaped; the book and the copy do not. A URI may carry a
+  password the agent sent.
+- The fingerprints `executor.prompt-name`, `executor.resource-uri` and
+  `executor.prompt-arguments` hide nothing from someone who can try the
+  likely values (specification, section 27): a prompt's name or a file's
+  URI is easy to guess.
+- Whether the `server/discover` result of the 2026-07-28 revision carries
+  instructions was not checked against the specification (X590).
+
+### 17.5 How it is tested
+
+`test/pinned-offers.test.mjs`, 23 tests (13 at first, 7 added after the
+first review, 3 after the second), with `FAKE_OFFER_FILE` of `test/fake-server.mjs` (the server's
+instructions, prompts, resources, resource templates and server info,
+members beside a list, and methods it does not answer, read at each
+request so that a test can change them), and the made-up HTTP
+upstream's fixed answers. On stdio: without
+`pins`, everything as the server gave it and both requests reaching it;
+the approved instructions kept, changed ones taken out of `initialize`
+and `server/discover` and logged once, ones given twice in other
+capitals taken out, none approved; a prompt not approved, changed or
+listed twice left out and its `prompts/get` refused before the server,
+one asked for before any list refused, one approved and listed let
+through; resources and templates the same,
+a URI only a template gives refused, pages; a list that cannot be read;
+pins files with each new problem; `check`. The command: `new`,
+`changed`, `same`, `missing`, each new option, a refused name,
+`--seen` and `--approve-all` with the new options refused, then a
+restart with everything approved shown; a 0.7.0 pins file kept in its
+form. Over HTTP in front of an upstream, with pins (a JSON body and an
+event stream) and without; in front of a local program. Against the code
+before the change: 3 pass (the two without `pins`, and the 0.7.0 file's
+form) and 10 fail. With the filter and the refusal taken out of the
+changed code (`pinnedMethod` false, `pinnedRefusal` null): 6 pass (the
+pins file, `check` and the two command tests, which test the reading and
+the command, and the two without `pins`) and 7 fail.
+
+After the review, the tests named in 17.2 were changed or added: each
+refusal read back from the book as a denial, with its action, source and
+labels (X601 to X605), and its fingerprint in the answer; the copy and
+the book compared, agreeing, with the method shown (X606); -32602 for
+both (X608); each of the six methods in other capitals, with and
+without `pins` (X607); a page of 3,000 names not approved, listed twice,
+giving 20 named lines and one count each time, no name twice, and none
+remembered (X609); the title and description kept, taken out, in other
+capitals, not approved, and without `pins` (X610); the command showing
+and approving them, with a server that answers
+`resources/templates/list` with -32601 (X611); and one each for the six
+protections the review could take out with no test failing (a second
+list in other capitals; an entry with a second name in other capitals;
+a listed number beyond 2^53 - 1; one memory for each agent, over HTTP
+with two agents; a request's name in other capitals, through
+`refusedAsUnapproved` itself, since the reader refuses such params
+first; and over HTTP the offer of tasks taken out of `initialize`).
+Each was checked by taking its protection out of the code, one at a
+time, and running the file: each time at least one test failed (1 to 3
+of 20).
+
+After the second review, which found six parts of that round that could
+be taken out with no test failing: the five methods in other capitals
+over HTTP; the bound of 1,000 on the memory of names logged and names
+not approved kept out of the memory of what was listed (through
+`pinnedEntries` itself); no denial while a seal waits, and the rules
+file named in a denial (through `denyPinned` with a stand-in agent); and
+the method in `pinned-answer-not-read` in front of an upstream. Also
+X613 (the line once an hour, then with the count), X614 and X615. Each
+of these ten was taken out of the code in turn, and one of the 23 tests
+failed each time.
+
+Changed: seven tests of `test/strict.test.mjs` (case C of X566, on stdio
+and in front of a local program, all with `pins`) used `prompts/list` as
+a request the executor only passes on, and expected `NOT_ITS_ANSWER`.
+With `pins`, `prompts/list` is now read as a list to filter, and its
+unreadable answer gets the error of that filter, `PINNED_NOT_READ`, as
+X566 provides for a request that goes through a filter. Those tests now
+send `completion/complete` for the case they were written for, with the
+same expectations, and also send `prompts/list`, expecting
+`PINNED_NOT_READ`; the made-up server `test/strict-server.mjs` answers
+both alike.
