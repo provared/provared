@@ -7015,7 +7015,8 @@ the temporary file of the write; `--seen` without `--agent` under
 ## 17. Pinned instructions, prompts and resources
 
 Built on 7 December 2026, for 0.8.0, on the model of section 16. Choices
-X588 to X600, then X601 to X612 after a review, for the founder's review.
+X588 to X600, then X601 to X612 after a review and X613 to X615 after a
+second, for the founder's review.
 
 ### 17.1 The problem
 
@@ -7245,7 +7246,9 @@ written while a seal of the central sealer's waits to be added (as for a
 call).** The answer's `data` names the denial's fingerprint under
 `red.prova/denial`, as a tool refusal names it in `_meta`. Where the
 denial cannot be written, the log says `denial-not-written` and the agent
-still gets its refusal, as for a tool. Why: the founder's decision; a
+still gets its refusal, as for a tool. These denials share the one limit
+of `denialsPerHour` (600 by default) with refused tool calls: past it,
+the refusal is answered and logged with no denial (X613). Why: the founder's decision; a
 refusal the executor makes on the administrator's pins is evidence of the
 same kind as `executor.tool-changed`, and a reader of the book should not
 need the log to see it. No new kind of record is made. The other way: a
@@ -7404,6 +7407,41 @@ as on stdio and in front of a local program. `pinnedAnswer` gives a list
 of log lines, so that one answer can say that instructions and server
 info were both taken out.
 
+X613 to X615 were made after a second review.
+
+**X613. Where the hourly limit on denials (`denialsPerHour`, shared by
+refused tool calls and refused `prompts/get` and `resources/read`) keeps
+a denial from being written, the log says `denials-over-limit`, with the
+limit and the library's count of denials not written for that reason
+since the start; at most once an hour for each agent.** For a refused
+tool call and a refused `prompts/get` or `resources/read` alike. Why: the
+review showed that past the limit nothing said a denial was missing, and
+ordinary use (a pins file of 0.7.0, a client that reads a resource only
+a template gives) can now reach it. Once an hour, since the limit is by
+the hour; the count in the next line says how many were missed between.
+The other ways: a line for each, rejected, since the limit is there to
+bound what an agent can make the executor write; a share of the limit
+kept for tool calls, not chosen now since it needs a second setting.
+
+**X614. Where a `prompts/get`'s arguments cannot be fingerprinted (text
+that is not well-formed Unicode, a number JSON cannot write), the denial
+is written all the same, and names, in place of
+`executor.prompt-arguments`, the document `provared.error` with the
+`identifierFingerprint` of a fixed text that says so
+(`PROMPT_ARGUMENTS_NOT_FINGERPRINTED`).** Why: the plainest marker, and
+the pattern the executor already follows where a result cannot be
+fingerprinted (`RESULT_NOT_FINGERPRINTED`); before, the agent could keep
+its refusal out of the book by sending such arguments. The other way: no
+label at all, rejected, since a reader could not then tell arguments
+that were not given from arguments that could not be fingerprinted.
+
+**X615. In the answer to `initialize` and `server/discover`, a `_meta`
+written in other capitals (`_Meta`) is taken out whole, as a
+`serverInfo` in other capitals is (X610); the log says
+`server-info-changed` with `twice`.** Why: a client that ignores
+capitals may read a `serverInfo` in it, and it is not judged. The
+server's `name` and `version` stay unpinned, a known limit (17.4).
+
 ### 17.4 What it does not do
 
 - It pins the entries the server lists, and in the answers to
@@ -7438,13 +7476,35 @@ info were both taken out.
   read: the executor judges the answer it hands on, and learns of a
   change only from an answer.
 - The seen file holds tools only (X599).
+- The server's `name` and `version` in `serverInfo` are not pinned. X610
+  gives the reason for `version` (it changes at each release); `name` is
+  free text a client may show where there is no title, which is the
+  state the executor makes when it takes the title out. A known limit.
+- The `tools` command reads the server info from `serverInfo` in its
+  answer to `initialize` only; one given only in `_meta` is taken out by
+  the executor and shows nothing to approve. It fails closed.
+- A refusal's denial can be written after the executor's stop has given
+  up its lock: a refused `prompts/get` waits for its fingerprints before
+  it joins the agent's turn, and is held nowhere the stop waits for. The
+  commands `stdio` and `http` end the process when the stop resolves, so
+  there the late denial is lost; a program that embeds the executor and
+  goes on running can append it to a book another program has opened
+  since, which that program then finds changed (`book-changed`) and
+  stops. A known limit.
+- The log's `refused` line gives the name or URI asked for, up to 1,000
+  characters, escaped; the book and the copy do not. A URI may carry a
+  password the agent sent.
+- The fingerprints `executor.prompt-name`, `executor.resource-uri` and
+  `executor.prompt-arguments` hide nothing from someone who can try the
+  likely values (specification, section 27): a prompt's name or a file's
+  URI is easy to guess.
 - Whether the `server/discover` result of the 2026-07-28 revision carries
   instructions was not checked against the specification (X590).
 
 ### 17.5 How it is tested
 
-`test/pinned-offers.test.mjs`, 20 tests (13 at first, 7 added after the
-review), with `FAKE_OFFER_FILE` of `test/fake-server.mjs` (the server's
+`test/pinned-offers.test.mjs`, 23 tests (13 at first, 7 added after the
+first review, 3 after the second), with `FAKE_OFFER_FILE` of `test/fake-server.mjs` (the server's
 instructions, prompts, resources, resource templates and server info,
 members beside a list, and methods it does not answer, read at each
 request so that a test can change them), and the made-up HTTP
@@ -7489,6 +7549,17 @@ first; and over HTTP the offer of tasks taken out of `initialize`).
 Each was checked by taking its protection out of the code, one at a
 time, and running the file: each time at least one test failed (1 to 3
 of 20).
+
+After the second review, which found six parts of that round that could
+be taken out with no test failing: the five methods in other capitals
+over HTTP; the bound of 1,000 on the memory of names logged and names
+not approved kept out of the memory of what was listed (through
+`pinnedEntries` itself); no denial while a seal waits, and the rules
+file named in a denial (through `denyPinned` with a stand-in agent); and
+the method in `pinned-answer-not-read` in front of an upstream. Also
+X613 (the line once an hour, then with the count), X614 and X615. Each
+of these ten was taken out of the code in turn, and one of the 23 tests
+failed each time.
 
 Changed: seven tests of `test/strict.test.mjs` (case C of X566, on stdio
 and in front of a local program, all with `pins`) used `prompts/list` as

@@ -13,7 +13,7 @@ The folder `compose/` runs the guard with Docker Compose, beside Caddy,
 which gives it HTTPS (secure HTTP) with a certificate it gets itself. One
 command starts both.
 
-It describes only what is built, in version 0.7.0 (published on 5 December 2026). It
+It describes only what is built, in version 0.8.0. It
 has been tried by the package's own tests, on one computer, with a
 stand-in client, and by the Docker check described under "What has been
 tried". The recipe has not been tried on a real server, with a publicly
@@ -373,9 +373,9 @@ writes the executor's entry in the image's lockfile afresh, for the packed
 file and its hash, and keeps the library's entry, whose hash is still
 checked. The lockfile beside `compose.yaml` is not changed.
 
-**The lockfile's entries are npm's.** Both were made from npm after
-`provared` 0.9.0 and `provared-mcp-executor` 0.7.0 were published, with the
-hashes npm gives, and `npm ci` checks them. The release rule, in this order:
+**The lockfile's entries are npm's.** Both are made from npm after
+`provared` and `provared-mcp-executor`, at the versions `package.json`
+names, are published, with the hashes npm gives, and `npm ci` checks them. The release rule, in this order:
 
 1. Publish `provared`, then `provared-mcp-executor`.
 2. In this folder, `npm install --package-lock-only --ignore-scripts`;
@@ -383,7 +383,8 @@ hashes npm gives, and `npm ci` checks them. The release rule, in this order:
 3. `node tools/release/check-recipe-lock.mjs --registry`, from the top of
    the repository: it stops where a `package-lock.provisional.json` is
    beside the lockfile, or where the lockfile's hash for the executor is not
-   the one `npm view provared-mcp-executor@0.7.0 dist.integrity` gives.
+   the one `npm view provared-mcp-executor@<version> dist.integrity` gives,
+   for the version `package.json` names.
 4. Only then cut the release tag that "Getting the recipe" points at.
 
 ### How the containers are held in

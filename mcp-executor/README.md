@@ -1887,14 +1887,24 @@ of what this sub-section describes.
   not been listed to it since the executor started, are refused before
   they reach the tool server: the agent gets a JSON-RPC error -32602
   (invalid params) whose `data` holds
-  `"red.prova/refused": "prompt-changed"` (or `"resource-changed"`) and
-  `"red.prova/denial"`. Each refusal is written to the book as a signed
-  denial, `executor.prompt-changed` or `executor.resource-changed`, naming
-  the fingerprint of the prompt's name (`executor.prompt-name`) or the
-  resource's URI (`executor.resource-uri`), of the prompt's arguments
-  (`executor.prompt-arguments`), and of the approved definition
-  (`executor.prompt`, `executor.resource`) where there is one. These
-  actions are not in the permission; the denial records a refusal. After
+  `"red.prova/refused": "prompt-changed"` (or `"resource-changed"`), and
+  `"red.prova/denial"` where a denial was written. The refusal is written
+  to the book as a signed denial, `executor.prompt-changed` or
+  `executor.resource-changed`, naming the fingerprint of the prompt's
+  name (`executor.prompt-name`) or the resource's URI
+  (`executor.resource-uri`), of the prompt's arguments
+  (`executor.prompt-arguments`, or `provared.error` where they cannot be
+  fingerprinted), and of the approved definition (`executor.prompt`,
+  `executor.resource`) where there is one. These actions are not in the
+  permission; the denial records a refusal. These denials share the one
+  limit of `denialsPerHour` (600 an hour by default) with refused tool
+  calls: past it, a refusal is answered and logged with no denial, and
+  the log says `denials-over-limit`, at most once an hour for each
+  agent, with how many were not written since the start. So many refused
+  reads (with a pins file of 0.7.0, say) can leave a refused tool call
+  with no denial for the rest of the hour. The name and URI fingerprints
+  hide nothing from someone who can guess them; the log's `refused` line
+  gives the name or URI itself, which the book and the copy do not. After
   a restart, have the client list its prompts and resources again.
 - `prompts/list`, `prompts/get`, `resources/list`, `resources/read` and
   `resources/templates/list` written in other capitals (`Prompts/Get`)
@@ -1928,8 +1938,11 @@ pins file that holds them.
 What is still not pinned: what `prompts/get` and `resources/read` return
 (the messages a server builds from the arguments, and a resource's
 contents); `resources/subscribe` and `completion/complete`, which pass as
-before; other members of a filtered answer beside the list; the server's
-own error answers; and a resource reached only through a template, which
+before; other members of a filtered answer beside the list; in the
+answer to `initialize`, the server's `name`, `version`, `websiteUrl` and
+`icons`, its capabilities and the other members of `_meta` (a `_meta` or
+`serverInfo` in other capitals is taken out); the server's own error
+answers; and a resource reached only through a template, which
 cannot be read with `pins`, since the executor does not match URIs to
 templates. A client that reads a resource a tool names without listing
 resources first is refused until something lists them. `--seen` shows and
