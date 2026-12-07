@@ -7327,14 +7327,27 @@ before. `server/discover` is read for the offer of tasks over HTTP
 always. This changes 0.7.0 for `server/discover` without `pins`: a
 client that sent it in other capitals now gets -32600.
 
-**X608. The error code of a refused `resources/read` is -32002, which
-the specification gives for a resource not found, and of a refused
-`prompts/get` -32602 (invalid params), which it gives for a prompt it
-does not know.** Both from memory of the revisions up to 2025-11-25; not
-checked against the specification in building. Why: a client that
-handles the server's own "not found" handles the refusal the same way.
-The other way: -32602 for both, as first built; rejected, since the
-review found no reason given for it for resources.
+**X608. A refused `prompts/get` and a refused `resources/read` are both
+given -32602 (invalid params): one plain rule, with no code for each
+revision of the protocol.** The sources, checked by the founder:
+revision 2025-11-25, prompts
+(https://modelcontextprotocol.io/specification/2025-11-25/server/prompts),
+gives "Invalid prompt name: -32602 (Invalid params)". Revision
+2026-07-28, resources
+(https://modelcontextprotocol.io/specification/2026-07-28/server/resources,
+"Error Handling"), says: "If the requested resource does not exist,
+servers MUST return a JSON-RPC error with code -32602 (Invalid Params)",
+and adds: "For backwards compatibility, clients SHOULD also accept
+-32002 as a resource not found error, as earlier protocol versions used
+this code." Revision 2025-11-25, resources
+(https://modelcontextprotocol.io/specification/2025-11-25/server/resources),
+lists "Resource not found: -32002" under a SHOULD. Why: -32602 is what
+the newest revision requires for a resource and what both give for a
+prompt, and a client of 2026-07-28 accepts both codes for a resource.
+The other ways: -32002 for a resource, as built before this choice;
+rejected, since 2026-07-28 replaces it. A code chosen by the revision
+the session agreed; rejected as a second rule for one refusal, where a
+client of either revision handles a request it sent with wrong params.
 
 **X609. Only names the pins file approves are remembered for an agent
 (X594). A listed name the pins file does not approve is never
@@ -7365,9 +7378,12 @@ written in other capitals is taken out whole. The rest of `serverInfo`
 shows them as `server info (title and description)`, and
 `--approve-server-info` approves them; `--approve-all` does too. Why: the
 review showed that a server whose instructions were held back could
-write them in its description, in the same answer; the specification
-describes these fields as telling a client about the server (from memory
-of 2025-11-25, not checked). Not `name` and `version`, since a client
+write them in its description, in the same answer. The source, checked
+by the founder: revision 2025-11-25, lifecycle
+(https://modelcontextprotocol.io/specification/2025-11-25/basic/lifecycle),
+shows `serverInfo` carrying `title` and `description` (in its example
+only), and `instructions` as a member of the result of `initialize`,
+beside `serverInfo`. Not `name` and `version`, since a client
 needs them to work and they change at each release; not `websiteUrl` and
 `icons`, since they are links, not text for the model. The other way:
 say plainly that they are not pinned; rejected, since the gap is in the
@@ -7456,8 +7472,8 @@ the command, and the two without `pins`) and 7 fail.
 After the review, the tests named in 17.2 were changed or added: each
 refusal read back from the book as a denial, with its action, source and
 labels (X601 to X605), and its fingerprint in the answer; the copy and
-the book compared, agreeing, with the method shown (X606); -32002 and
--32602 (X608); each of the six methods in other capitals, with and
+the book compared, agreeing, with the method shown (X606); -32602 for
+both (X608); each of the six methods in other capitals, with and
 without `pins` (X607); a page of 3,000 names not approved, listed twice,
 giving 20 named lines and one count each time, no name twice, and none
 remembered (X609); the title and description kept, taken out, in other

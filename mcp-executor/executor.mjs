@@ -1760,8 +1760,8 @@ export const PINNED_DENIAL_ACTIONS = Object.freeze({ prompt: 'executor.prompt-ch
 export const PINNED_DENIAL_DOCUMENTS = Object.freeze({ prompt: Object.freeze({ name: 'executor.prompt-name', pin: 'executor.prompt' }), resource: Object.freeze({ name: 'executor.resource-uri', pin: 'executor.resource' }) });
 /** The document a denial of a refused prompts/get names for the prompt's arguments (X605). */
 export const PROMPT_ARGUMENTS_DOCUMENT = 'executor.prompt-arguments';
-/** The JSON-RPC code of the error a refused request is given, by kind (X595, X608): the specification's code for a prompt it does not know, and for a resource not found. */
-export const PINNED_REFUSAL_CODES = Object.freeze({ prompt: CODES.invalidParams, resource: -32002 });
+/** The JSON-RPC code of the error a refused request is given, by kind (X595, X608): -32602 (invalid params) for both, the specification's code for a prompt it does not know and, from 2026-07-28, for a resource that does not exist. */
+export const PINNED_REFUSAL_CODES = Object.freeze({ prompt: CODES.invalidParams, resource: CODES.invalidParams });
 
 /**
  * The text of an answer to a request of "method" (pinnedMethod) for the

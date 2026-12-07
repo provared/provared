@@ -1885,8 +1885,8 @@ of what this sub-section describes.
 - `prompts/get` and `resources/read` for a prompt or resource that is
   not approved, that was last listed to that agent otherwise, or that has
   not been listed to it since the executor started, are refused before
-  they reach the tool server: the agent gets a JSON-RPC error (-32602 for
-  a prompt, -32002 for a resource) whose `data` holds
+  they reach the tool server: the agent gets a JSON-RPC error -32602
+  (invalid params) whose `data` holds
   `"red.prova/refused": "prompt-changed"` (or `"resource-changed"`) and
   `"red.prova/denial"`. Each refusal is written to the book as a signed
   denial, `executor.prompt-changed` or `executor.resource-changed`, naming
