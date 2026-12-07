@@ -34,7 +34,7 @@ import { countersignatureFingerprint, loadCopyKey, openCopy, readCopy, stubIsSen
 import { aboutSlip, bookFile, loadKeyFile, readIfThere, slipFrom, untilFree } from './files.mjs';
 import { CODES, MAX_LINE_BYTES, agentText, exactValue, foldName, idKey, isId, misspelt, notificationLine, oneLine, readLines, readMessage, readServerMessage, repeatedName, responseLine, responseText, sameJson, spliceId, testReader, topLevelId, unsafeInteger, writtenChecked } from './jsonrpc.mjs';
 import { LOCK_WAIT_MS, lockFiles } from './lock.mjs';
-import { INSTRUCTION_ANSWERS, KIND_OF_LIST, MAX_LIST_PAGES, MAX_LOGGED_KEY, PINNED_KINDS, loggedName, PINNED_REQUESTS, TOOL_CHANGED_ACTION, TOOL_PIN_DOCUMENT, describePins, loadPins, pinWarnings, pinnedEntries, pinnedInstructions, pinnedTools, refusedAsChanged, refusedAsUnapproved, unlistedAfterFetch } from './pins.mjs';
+import { INSTRUCTION_ANSWERS, KIND_OF_LIST, MAX_LIST_PAGES, MAX_LOGGED_KEY, PINNED_KINDS, loggedName, PINNED_REQUESTS, TOOL_CHANGED_ACTION, TOOL_PIN_DOCUMENT, describePins, loadPins, pinWarnings, pinnedEntries, pinnedInstructions, pinnedServerInfo, pinnedTools, refusedAsChanged, refusedAsUnapproved, unlistedAfterFetch } from './pins.mjs';
 import { RULES_DOCUMENT, RULE_DOCUMENT, RULES_ENTRY_PREFIX, TOOL_NAME, lookUp, readPointer, readRules, rulesFingerprint, statesContentRules, testCall } from './rules.mjs';
 import { RECORDER_NAME } from './sealer-client.mjs';
 import { HTTP_STAMP_WARNING, STAMP_LONG, SEALER_BEHIND, SEALER_MAX_UNSENT, SEALER_MAX_UNSENT_MAX, SEALER_TIMEOUT, SEALER_TIMEOUT_MAX, SEALER_TIMEOUT_MIN, centralSealer, loadRecorder, localSealer, readRecorderKeyFile, readStampSettings, stampContext, stampFor, stampHook, stampWithoutAuthority } from './sealing.mjs';
@@ -1400,10 +1400,12 @@ export async function openAgent(prepared, { settings, executorKeys, now, log, na
     changeSeen: new Map(),
     /** With "pins": the lists of tools the executor is asking for itself, for a call to a ruled tool not listed to this agent since the start, by the tool server they are asked of (X582); calls that come while one is under way wait for it. */
     fetching: new Map(),
-    /** With "pins": for each prompt, resource and resource template listed to this agent since the start (by its kind and name, URI or URI template), whether it was last listed with its approved definition (X594); held in memory only. */
+    /** With "pins": for each prompt, resource and resource template the pins file approves that was listed to this agent since the start (by its kind and name, URI or URI template), whether it was last listed with its approved definition (X594, X609); held in memory only. */
     pinned: new Map(),
-    /** With "pins": for the instructions, and each prompt, resource and resource template last seen changed, the fingerprint last logged (once for each, X593). */
+    /** With "pins": for the instructions, the server's title and description, and each approved prompt, resource and resource template last seen changed, the fingerprint last logged (once for each, X593, X610). */
     pinnedSeen: new Map(),
+    /** With "pins": the names the pins file does not approve that were last logged for this agent (by kind and the name cut to MAX_LOGGED_KEY characters), at most MAX_UNAPPROVED_REMEMBERED, the first logged going first (X609). */
+    pinnedUnapproved: new Set(),
     /** Give up the lock on the book and its copy, once nothing more is to be written (lock.mjs). With a central sealer, first one last try to send it what it lacks; nothing more is sent after. */
     release: async () => {
       if (link) await link.end();
@@ -1736,22 +1738,30 @@ export function pinnedMethod(method, pins) {
 }
 
 /**
- * With "pins": the refusal of a prompts/get or a resources/read whose prompt
- * or resource is not approved as last listed to this agent (X595), as the
- * text of the error the agent is given under its id; null where the request
- * goes on. The refusal is logged ("refused", with the code the agent is
- * given in the error's data as "red.prova/refused"), and nothing is written
- * to the book. "m" is the request as readMessage read it.
+ * With "pins": whether a prompts/get or a resources/read is refused, its
+ * prompt or resource not approved as last listed to this agent (X595):
+ * {code, message, kind, name (the name or URI asked for, where it is text)},
+ * or null where the request goes on. Nothing is written or logged here: the
+ * transport hands the refusal to callCore's denyPinned, which writes the
+ * denial (X601 to X606). "m" is the request as readMessage read it.
  */
 export function pinnedRefusal(m, pins, agent) {
   if (pins === null || !PINNED_REQUESTS.has(m.method)) return null;
   const refused = refusedAsUnapproved(m.method, m.params, pins, agent);
   if (!refused) return null;
-  const { key, field } = PINNED_KINDS[PINNED_REQUESTS.get(m.method)];
-  const named = isObject(m.params) ? m.params[key] : undefined;
-  agent.log({ event: 'refused', code: refused.code, method: m.method, ...(typeof named === 'string' ? { [field]: loggedName(named, MAX_LOGGED_KEY) } : {}) });
-  return responseText(m.id, { error: { code: CODES.invalidParams, message: `Not taken by the Provared executor: ${refused.message}`, data: { 'red.prova/refused': refused.code } } });
+  const kind = PINNED_REQUESTS.get(m.method);
+  const named = isObject(m.params) && misspelt(m.params, [PINNED_KINDS[kind].key]) === null ? m.params[PINNED_KINDS[kind].key] : undefined;
+  return { ...refused, kind, name: typeof named === 'string' ? named : null };
 }
+
+/** The action of the denial of a refused prompts/get or resources/read, by kind (X602). */
+export const PINNED_DENIAL_ACTIONS = Object.freeze({ prompt: 'executor.prompt-changed', resource: 'executor.resource-changed' });
+/** The documents a denial of a refused prompts/get or resources/read names, by kind (X603, X604): the name or URI asked for, and the fingerprint of the approved definition. */
+export const PINNED_DENIAL_DOCUMENTS = Object.freeze({ prompt: Object.freeze({ name: 'executor.prompt-name', pin: 'executor.prompt' }), resource: Object.freeze({ name: 'executor.resource-uri', pin: 'executor.resource' }) });
+/** The document a denial of a refused prompts/get names for the prompt's arguments (X605). */
+export const PROMPT_ARGUMENTS_DOCUMENT = 'executor.prompt-arguments';
+/** The JSON-RPC code of the error a refused request is given, by kind (X595, X608): the specification's code for a prompt it does not know, and for a resource not found. */
+export const PINNED_REFUSAL_CODES = Object.freeze({ prompt: CODES.invalidParams, resource: -32002 });
 
 /**
  * The text of an answer to a request of "method" (pinnedMethod) for the
@@ -1759,36 +1769,38 @@ export function pinnedRefusal(m, pins, agent) {
  * approved taken out (X590, X592) and every number kept as the server wrote
  * it. "keep", where given, is first applied to the result (as read with
  * every number kept as written): over HTTP, the taking out of the offer of
- * tasks. Gives {text, value, hidden, event} (the log's name for what was
- * taken out), or null where the text is not such an answer. "m" is the
- * message as readMessage read it.
+ * tasks. Gives {text, value, events} (the log lines that say what was taken
+ * out, {event, hidden}), or null where the text is not such an answer. "m"
+ * is the message as readMessage read it.
  */
 export function pinnedAnswer(text, m, clientId, method, pins, agent, keep = null) {
   if (!Object.hasOwn(m, 'result') || !isObject(m.result)) return null;
   const exact = exactAs(text, m);
   if (exact === null) return null;
   let result = keep ? keep(exact.result) : exact.result;
+  const events = [];
   let hidden;
-  let event;
   const kind = KIND_OF_LIST.get(method);
   if (kind) {
     const { member } = PINNED_KINDS[kind];
     if (!Array.isArray(result[member])) return null;
     const kept = pinnedEntries(kind, result[member], pins, agent);
     hidden = result[member].length - kept.length;
-    event = PINNED_KINDS[kind].hidden;
+    if (hidden) events.push({ event: PINNED_KINDS[kind].hidden, hidden });
     // A second list in other capitals is left out: a client that ignores capitals would read it, and not what was filtered here (X241, X592).
     const rest = Object.fromEntries(Object.entries(result).filter(([name]) => name === member || foldName(name) !== foldName(member)));
     result = { ...rest, [member]: kept };
   } else {
     ({ result, hidden } = pinnedInstructions(result, pins, agent));
-    event = 'instructions-hidden';
+    if (hidden) events.push({ event: 'instructions-hidden', hidden });
+    ({ result, hidden } = pinnedServerInfo(result, pins, agent));
+    if (hidden) events.push({ event: 'server-info-hidden', hidden });
   }
   // Written on one line and read back: the answer the agent is given is the one the filter made, or none (X567).
   const value = { ...exact, id: clientId, result };
   const written = agentText(value);
   if (written === null) return null;
-  return { text: written, value, hidden, event };
+  return { text: written, value, events };
 }
 
 /**
@@ -2195,7 +2207,62 @@ export function callCore({ settings, content, pins = null, executorKeys, now }) 
     }
   }
 
-  return { handleCall, rulesDocument };
+  /**
+   * With "pins": a refused prompts/get or resources/read ("refused", as
+   * pinnedRefusal gave it, for the request "m"), written to the book as a
+   * denial in the same way as a call refused with executor.tool-changed
+   * (X601 to X606): the action executor.prompt-changed or
+   * executor.resource-changed, source "rule", the service; and the
+   * documents of what was asked for: the name or URI, the prompt's
+   * arguments, the rules file in force, and the fingerprint of the approved
+   * definition where there is one. Then the copy's "refused" line and the
+   * log's "refused" line, as for a call. Gives the text of the error the
+   * agent is given under its id; never throws.
+   */
+  async function denyPinned(agent, m, refused) {
+    const { log, copy, writer, about } = agent;
+    const { pin: pinLabel, name: nameLabel } = PINNED_DENIAL_DOCUMENTS[refused.kind];
+    const action = PINNED_DENIAL_ACTIONS[refused.kind];
+    const callId = randomId();
+    let denial = null;
+    try {
+      const details = [];
+      // The name or URI, where it is text the library can fingerprint as an identifier (one character or more, well-formed Unicode).
+      if (refused.name !== null) {
+        try {
+          details.push({ name: nameLabel, sha256: await identifierFingerprint(refused.name) });
+        } catch {
+          // Not an identifier: the denial names no name.
+        }
+      }
+      if (refused.kind === 'prompt' && isObject(m.params) && isObject(m.params.arguments)) details.push({ name: PROMPT_ARGUMENTS_DOCUMENT, sha256: await argumentsFingerprint(m.params.arguments) });
+      if (rulesDocument) details.push(rulesDocument);
+      const pin = refused.name === null ? undefined : pins.others[refused.kind].get(refused.name);
+      if (pin) details.push({ name: pinLabel, sha256: pin.fingerprint });
+      const request = { action, with: settings.service, ...(details.length ? { details } : {}) };
+      // No line is written while a seal of the central sealer's waits to be added, as for a call.
+      const d = await agent.inTurn(() => (agent.sealInDoubt() ? { written: false } : writer.deny(request, { source: 'rule' })));
+      if (d.written) denial = d.fingerprint;
+      agent.save();
+    } catch (e) {
+      try {
+        log({ event: 'denial-not-written', call: callId, error: e.message });
+      } catch {
+        // The log could not be written: the agent still gets its answer.
+      }
+    }
+    try {
+      // The copy names the method, not the name or URI: a URI may hold anything the server chose (X606).
+      copy.note({ kind: 'refused', call: callId, when: new Date(now()).toISOString(), slip: about.fingerprint, method: m.method, action, reason: refused.code, ...(denial ? { denial } : {}) });
+      const { field } = PINNED_KINDS[refused.kind];
+      log({ event: 'refused', call: callId, code: refused.code, method: m.method, ...(refused.name !== null ? { [field]: loggedName(refused.name, MAX_LOGGED_KEY) } : {}) });
+    } catch {
+      // The copy or the log could not be written: the agent still gets its answer.
+    }
+    return responseText(m.id, { error: { code: PINNED_REFUSAL_CODES[refused.kind], message: `Not taken by the Provared executor: ${refused.message}`, data: { 'red.prova/refused': refused.code, ...(denial ? { 'red.prova/denial': denial } : {}) } } });
+  }
+
+  return { handleCall, rulesDocument, denyPinned };
 }
 
 // --- the executor, over stdio ---
@@ -2385,7 +2452,7 @@ export async function openExecutor(config, more = {}) {
     const clientEnded = new Promise((done) => {
       readLines(input, {
         onLine: (line) => {
-          const read = readMessage(line);
+          const read = readMessage(line, { pinned: p.pins !== null });
           if (read.refused) {
             log({ event: 'client-line-refused', code: read.refused.logCode ?? read.refused.code });
             return answerError(read.id, read.refused.code, read.refused.message);
@@ -2413,8 +2480,9 @@ export async function openExecutor(config, more = {}) {
               return answerError(m.id, CODES.notRecorded, `The executor already has ${MAX_LISTS} tools/list requests waiting for the server, the most it keeps; ask again when one has been answered.`);
             }
             // With "pins": a prompts/get or a resources/read for what is not approved as last listed to the agent is not sent (X595).
-            const refusal = pinnedRefusal(m, p.pins, agent);
-            if (refusal) return toClient(Buffer.from(`${refusal}\n`));
+            const refused = pinnedRefusal(m, p.pins, agent);
+            // Written to the book as a denial first, then answered (X601).
+            if (refused) return void core.denyPinned(agent, m, refused).then((text) => toClient(Buffer.from(`${text}\n`)));
             // With "pins": the answer to initialize and server/discover is read and rebuilt without instructions that are not the approved ones, and a list of prompts, resources or resource templates without what is not approved (X590, X592).
             const pinned = pinnedMethod(m.method, p.pins);
             if (pinned && [...mapped.values()].filter((e) => e.kind === 'pinned').length >= MAX_LISTS) {
@@ -2553,7 +2621,7 @@ export async function openExecutor(config, more = {}) {
             const filtered = pinnedAnswer(read.text, m, entry.id, entry.method, p.pins, agent);
             if (filtered) {
               forget(m.id);
-              if (filtered.hidden) log({ event: filtered.event, hidden: filtered.hidden });
+              for (const line of filtered.events) log(line);
               return toClient(Buffer.from(`${oneLine(filtered.text)}\n`));
             }
             // A result the executor cannot read as such an answer is not handed on: it may hold what is to be taken out (X592). The server's own error goes on, written afresh.

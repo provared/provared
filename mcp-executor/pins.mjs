@@ -59,6 +59,10 @@ export const KIND_OF_LIST = new Map(Object.entries(PINNED_KINDS).map(([kind, k])
 export const PINNED_REQUESTS = new Map([['prompts/get', 'prompt'], ['resources/read', 'resource']]);
 /** The answers that carry the server's instructions (X590). */
 export const INSTRUCTION_ANSWERS = new Set(['initialize', 'server/discover']);
+/** The members of the server's serverInfo that are pinned (X610): its own title and description, which a client may give the model. */
+export const SERVER_INFO_FIELDS = ['title', 'description'];
+/** The member of an answer's "_meta" that carries the server's serverInfo, as server/discover gives it (X610). */
+export const SERVER_INFO_META = 'io.modelcontextprotocol/serverInfo';
 
 function isObject(v) {
   return v !== null && typeof v === 'object' && !Array.isArray(v);
@@ -145,7 +149,7 @@ export function readPins(input) {
   if (unsafeNumber(clean) !== null) return no('The pins file holds a number beyond 9,007,199,254,740,991, which two readers would hold differently.');
   if (!isObject(parsed)) return no('The pins file must be a JSON object: {"version": 1, "tools": {...}}.');
   const problems = [];
-  const members = ['version', 'tools', 'instructions', ...Object.values(PINNED_KINDS).map((k) => k.member)];
+  const members = ['version', 'tools', 'instructions', 'serverInfo', ...Object.values(PINNED_KINDS).map((k) => k.member)];
   for (const k of Object.keys(parsed)) if (!members.includes(k)) problems.push(`${JSON.stringify(k)}: is not part of a pins file.`);
   if (parsed.version !== 1) problems.push('version: must be 1.');
   const tools = new Map();
@@ -158,6 +162,8 @@ export function readPins(input) {
   }
   // What the server tells the agent besides its tools (section 17): its instructions, as text, and its prompts, resources and resource templates, each under its name, URI or URI template (X589).
   if (Object.hasOwn(parsed, 'instructions') && typeof parsed.instructions !== 'string') problems.push('instructions: must be the server\'s instructions as text, as its answer to initialize gives them.');
+  // The server's own title and description, as its serverInfo gives them (X610).
+  if (Object.hasOwn(parsed, 'serverInfo') && (!isObject(parsed.serverInfo) || Object.keys(parsed.serverInfo).some((k) => !SERVER_INFO_FIELDS.includes(k)))) problems.push('serverInfo: must be an object holding only the "title" and "description" of the server\'s serverInfo, as its answer to initialize gives them.');
   const others = {};
   for (const [kind, { member, key, what }] of Object.entries(PINNED_KINDS)) {
     others[kind] = new Map();
@@ -171,8 +177,8 @@ export function readPins(input) {
       else others[kind].set(name, definition);
     }
   }
-  if (problems.length) return { tools: null, others: null, instructions: null, parsed, text: clean, problems };
-  return { tools, others, instructions: Object.hasOwn(parsed, 'instructions') ? parsed.instructions : null, parsed, text: clean, problems };
+  if (problems.length) return { tools: null, others: null, instructions: null, serverInfo: null, parsed, text: clean, problems };
+  return { tools, others, instructions: Object.hasOwn(parsed, 'instructions') ? parsed.instructions : null, serverInfo: Object.hasOwn(parsed, 'serverInfo') ? parsed.serverInfo : null, parsed, text: clean, problems };
 }
 
 /**
@@ -192,7 +198,7 @@ export async function loadPins(path) {
     bytes = Buffer.alloc(0);
   }
   if (bytes.length === 0) throw new Error(`The pins file ${path} (pins) is missing or empty. Make it by approving the tools the upstream lists: "provared-mcp-executor tools --config <settings> --approve-all" (with --agent <name> where the settings name upstream.oauth).`);
-  const { tools, others, instructions, parsed, problems } = readPins(bytes);
+  const { tools, others, instructions, serverInfo, parsed, problems } = readPins(bytes);
   if (problems.length) throw new Error(`The pins file ${path} has problems:\n- ${problems.join('\n- ')}`);
   const pinOf = async (where, definition) => {
     try {
@@ -210,7 +216,8 @@ export async function loadPins(path) {
     for (const [name, definition] of held) approvedOthers[kind].set(name, await pinOf(`${PINNED_KINDS[kind].member}.${JSON.stringify(name)}`, definition));
   }
   const told = instructions === null ? null : await pinOf('instructions', instructions);
-  return { path, fingerprint: await argumentsFingerprint(parsed), definitions, others: approvedOthers, instructions: told, seen: seenFile(seenPath(path)) };
+  const info = serverInfo === null ? null : await pinOf('serverInfo', serverInfo);
+  return { path, fingerprint: await argumentsFingerprint(parsed), definitions, others: approvedOthers, instructions: told, serverInfo: info, seen: seenFile(seenPath(path)) };
 }
 
 /**
@@ -241,13 +248,13 @@ export function pinWarnings(settings, pins) {
 export function describePins(settings, pins) {
   if (!pins) return null;
   const others = pins.others ?? {};
-  const more = pins.instructions || Object.values(others).some((m) => m.size > 0);
+  const more = pins.instructions || pins.serverInfo || Object.values(others).some((m) => m.size > 0);
   return {
     path: pins.path,
     approved: pins.definitions.size,
     notApproved: [...settings.tools.keys()].filter((t) => !pins.definitions.has(t)),
     notRuled: [...pins.definitions.keys()].filter((n) => !settings.tools.has(n)),
-    ...(more ? { instructions: Boolean(pins.instructions), ...Object.fromEntries(Object.entries(PINNED_KINDS).map(([kind, k]) => [k.member, others[kind]?.size ?? 0])) } : {}),
+    ...(more ? { instructions: Boolean(pins.instructions), serverInfo: Boolean(pins.serverInfo), ...Object.fromEntries(Object.entries(PINNED_KINDS).map(([kind, k]) => [k.member, others[kind]?.size ?? 0])) } : {}),
   };
 }
 
@@ -390,6 +397,10 @@ export function unlistedAfterFetch(name) {
 
 /** The most characters of a prompt's name, a resource's URI or a template's URI template a log line gives, as escaped (X593). */
 export const MAX_LOGGED_KEY = 1000;
+/** The most names the pins file does not approve that one list logs, one line each, before one line counts the rest (X609). */
+export const MAX_UNAPPROVED_LOGGED = 20;
+/** The most names the pins file does not approve that the executor remembers for an agent as logged; the one logged first goes first (X609). */
+export const MAX_UNAPPROVED_REMEMBERED = 1000;
 
 /** The members of a "...-changed" line that name the members that differ (X585), where there is an approved definition and the seen one could be read. */
 function memberNames(approved, value) {
@@ -431,9 +442,14 @@ function readAsJson(exact) {
  * definition, where its definition differs from the approved one, where it
  * holds a number beyond 2^53 - 1, where it has no name (URI, URI template)
  * the executor reads, and where its name is given twice in the page or
- * beside one that differs only in capitals. What was listed is remembered
- * for the agent (X594), and a change is logged once for each fingerprint
- * (X593). Gives the entries to show.
+ * beside one that differs only in capitals. Only names the pins file
+ * approves are remembered for the agent, as listed with the approved
+ * definition or not (X594, X609), and a change to one is logged once for
+ * each fingerprint (X593). A name the pins file does not approve is logged
+ * once while the agent's bounded memory of such names holds it, and at most
+ * MAX_UNAPPROVED_LOGGED of them for each list, then one line counts the rest
+ * (X609); its logged form and fingerprint are worked out only for a line
+ * that is written. Gives the entries to show.
  */
 export function pinnedEntries(kind, entries, pins, agent) {
   const { key, field, changed } = PINNED_KINDS[kind];
@@ -442,16 +458,42 @@ export function pinnedEntries(kind, entries, pins, agent) {
   const count = new Map();
   for (const e of entries) if (keyed(e)) count.set(foldName(e[key]), (count.get(foldName(e[key])) ?? 0) + 1);
   const twice = new Set();
+  let logged = 0;
+  let unlogged = 0;
+  // A name the pins file does not approve: never remembered as listed (refusedAsUnapproved refuses it before it looks), and logged within bounds (X609).
+  const unapproved = (name, e, repeated) => {
+    const memory = `${kind}\n${name.slice(0, MAX_LOGGED_KEY)}`;
+    if (agent.pinnedUnapproved.has(memory)) return;
+    if (logged >= MAX_UNAPPROVED_LOGGED) {
+      unlogged += 1;
+      return;
+    }
+    logged += 1;
+    agent.pinnedUnapproved.add(memory);
+    if (agent.pinnedUnapproved.size > MAX_UNAPPROVED_REMEMBERED) agent.pinnedUnapproved.delete(agent.pinnedUnapproved.values().next().value);
+    const line = { event: changed, [field]: loggedName(name, MAX_LOGGED_KEY), approved: null };
+    if (repeated) {
+      agent.log({ ...line, seen: null, twice: true });
+      return;
+    }
+    const value = readAsJson(e);
+    (value === null ? Promise.resolve(null) : definitionFingerprint(value).catch(() => null)).then((seen) => agent.log({ ...line, seen })).catch(() => {});
+  };
   const kept = entries.filter((e) => {
     if (!keyed(e)) return false;
     const name = e[key];
+    const pin = approved.get(name) ?? null;
     if (count.get(foldName(name)) > 1) {
-      twice.add(name);
+      if (pin !== null) twice.add(name);
+      else unapproved(name, e, true);
       return false;
     }
-    const pin = approved.get(name) ?? null;
+    if (pin === null) {
+      unapproved(name, e, false);
+      return false;
+    }
     const value = readAsJson(e);
-    const same = pin !== null && value !== null && sameJson(value, pin.definition);
+    const same = value !== null && sameJson(value, pin.definition);
     const memory = `${kind}\n${name}`;
     agent.pinned.set(memory, same);
     if (same) agent.pinnedSeen.delete(memory);
@@ -463,10 +505,66 @@ export function pinnedEntries(kind, entries, pins, agent) {
     agent.pinned.set(memory, false);
     if (agent.pinnedSeen.get(memory) !== 'twice') {
       agent.pinnedSeen.set(memory, 'twice');
-      agent.log({ event: changed, [field]: loggedName(name, MAX_LOGGED_KEY), approved: approved.get(name)?.fingerprint ?? null, seen: null, twice: true });
+      agent.log({ event: changed, [field]: loggedName(name, MAX_LOGGED_KEY), approved: approved.get(name).fingerprint, seen: null, twice: true });
     }
   }
+  if (unlogged > 0) agent.log({ event: changed, unlogged });
   return kept;
+}
+
+/**
+ * The server's own title and description in the answer to initialize or
+ * server/discover ("result" as read with every number kept as written), in
+ * its serverInfo and in _meta["io.modelcontextprotocol/serverInfo"], taken
+ * out where they are not the approved ones (X610), as instructions are
+ * (X590): kept only where each is written so, in no other capitals, and the
+ * two together ({title, description}, as given) are the approved value. A
+ * serverInfo (or that member of _meta) written in other capitals is taken
+ * out whole. The rest of serverInfo (name, version, websiteUrl, icons) goes
+ * on as it is. Gives {result, hidden}: hidden is 1 where anything was taken
+ * out.
+ */
+export function pinnedServerInfo(result, pins, agent) {
+  const pin = pins.serverInfo ?? null;
+  const folded = SERVER_INFO_FIELDS.map(foldName);
+  let spelt = false;
+  let seen;
+  // One holder (the result, or its _meta) and its member that is the serverInfo: gives the holder itself where nothing is taken out.
+  const judge = (holder, member) => {
+    let out = holder;
+    const other = Object.keys(holder).filter((k) => k !== member && foldName(k) === foldName(member));
+    if (other.length > 0) {
+      spelt = true;
+      out = Object.fromEntries(Object.entries(holder).filter(([k]) => !other.includes(k)));
+    }
+    const info = out[member];
+    if (!isObject(info)) return out;
+    const named = Object.keys(info).filter((k) => folded.includes(foldName(k)));
+    if (named.length === 0) return out;
+    if (named.every((k) => SERVER_INFO_FIELDS.includes(k))) {
+      const value = readAsJson(Object.fromEntries(named.map((k) => [k, info[k]])));
+      if (pin !== null && value !== null && sameJson(value, pin.definition)) return out;
+      if (seen === undefined) seen = value;
+    } else spelt = true;
+    return { ...out, [member]: Object.fromEntries(Object.entries(info).filter(([k]) => !named.includes(k))) };
+  };
+  const top = judge(result, 'serverInfo');
+  let next = top;
+  if (isObject(top._meta)) {
+    const meta = judge(top._meta, SERVER_INFO_META);
+    if (meta !== top._meta) next = { ...top, _meta: meta };
+  }
+  if (next === result) {
+    agent.pinnedSeen.delete('serverInfo');
+    return { result, hidden: 0 };
+  }
+  if (spelt) {
+    if (agent.pinnedSeen.get('serverInfo') !== 'twice') {
+      agent.pinnedSeen.set('serverInfo', 'twice');
+      agent.log({ event: 'server-info-changed', approved: pin?.fingerprint ?? null, seen: null, twice: true });
+    }
+  } else otherChanged(agent, 'serverInfo', { event: 'server-info-changed' }, pin, seen ?? null);
+  return { result: next, hidden: 1 };
 }
 
 /**

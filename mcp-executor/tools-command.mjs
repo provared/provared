@@ -19,7 +19,7 @@ import { readHttpSettings, readUpstreamCredential, upstreamOnce } from './http.m
 import { escapeUnseen, foldName, misspelt, printable, readMessage, testReader } from './jsonrpc.mjs';
 import { SESSION_IDLE, openLocalSessions } from './local.mjs';
 import { lockState } from './lock.mjs';
-import { MAX_LIST_PAGES, MAX_PINS_BYTES, PINNED_KINDS, definitionFingerprint, differingMembers, exactly, loadSeen, readPins, seenPath, unsafeNumber } from './pins.mjs';
+import { MAX_LIST_PAGES, MAX_PINS_BYTES, PINNED_KINDS, SERVER_INFO_FIELDS, definitionFingerprint, differingMembers, exactly, loadSeen, readPins, seenPath, unsafeNumber } from './pins.mjs';
 import { sameJson } from './rules.mjs';
 import { openUpstreamOAuth } from './upstream-oauth.mjs';
 
@@ -144,22 +144,35 @@ export async function listTools(link, version) {
   }
   const offered = isObject(result) && isObject(result.capabilities) ? result.capabilities : {};
   const others = {};
+  // A list the server does not answer (-32601, method not found) is taken as listing nothing, and said so (X611).
+  const unanswered = [];
   for (const [kind, k] of Object.entries(PINNED_KINDS)) {
     const capability = kind === 'prompt' ? 'prompts' : 'resources';
-    others[kind] = Object.hasOwn(offered, capability) ? await listPages(link, k.list, k.member, `${k.what}s`) : [];
+    const got = Object.hasOwn(offered, capability) ? await listPages(link, k.list, k.member, `${k.what}s`, true) : [];
+    if (got === null) unanswered.push(k.list);
+    others[kind] = got ?? [];
   }
   const names = isObject(result) ? Object.keys(result).filter((n) => foldName(n) === 'instructions') : [];
-  return { pages, others, instructions: { names, exact: names.length ? result[names[0]] : undefined } };
+  // The server's own title and description, in its serverInfo (X610): judged as the executor judges them.
+  const holders = isObject(result) ? Object.keys(result).filter((n) => foldName(n) === foldName('serverInfo')) : [];
+  const info = holders.includes('serverInfo') && isObject(result.serverInfo) ? result.serverInfo : null;
+  const fields = info === null ? [] : Object.keys(info).filter((n) => SERVER_INFO_FIELDS.some((f) => foldName(f) === foldName(n)));
+  const serverInfo = {
+    twice: holders.some((n) => n !== 'serverInfo') || fields.some((n) => !SERVER_INFO_FIELDS.includes(n)),
+    exact: fields.length ? Object.fromEntries(fields.map((n) => [n, info[n]])) : undefined,
+  };
+  return { pages, others, unanswered, instructions: { names, exact: names.length ? result[names[0]] : undefined }, serverInfo };
 }
 
-/** Every entry of one kind the tool server lists ("method", the result's "member"), page by page: a list of pages, each the page's entries as read with every number kept as written. */
-async function listPages(link, method, member, words) {
+/** Every entry of one kind the tool server lists ("method", the result's "member"), page by page: a list of pages, each the page's entries as read with every number kept as written. With "optional", null where the server answers the first request with -32601 (method not found). */
+async function listPages(link, method, member, words, optional = false) {
   const pages = [];
   let cursor;
   for (;;) {
     if (pages.length >= MAX_PAGES) throw new Error(`The tool server gave more than ${MAX_PAGES} pages of ${words}, the most the command reads.`);
     const got = await link.ask(method, cursor === undefined ? {} : { cursor });
     const m = got.message;
+    if (optional && pages.length === 0 && !Object.hasOwn(m, 'result') && isObject(m.error) && m.error.code === -32601) return null;
     if (!Object.hasOwn(m, 'result')) throw new Error(`The tool server answered ${method} with an error: ${shown(m.error)}`);
     if (!isObject(m.result) || !Array.isArray(m.result[member])) throw new Error(`The tool server's answer to ${method} could not be read as a list of ${words}.`);
     let exact;
@@ -179,15 +192,15 @@ async function listPages(link, method, member, words) {
 async function currentPins(path) {
   const bytes = readOrNull(path);
   const none = () => Object.fromEntries(Object.keys(PINNED_KINDS).map((kind) => [kind, new Map()]));
-  if (bytes === null || bytes.length === 0) return { bytes, exact: { version: 1, tools: {} }, definitions: new Map(), others: none(), instructions: null };
-  const { tools, others, instructions, text, problems } = readPins(bytes);
+  if (bytes === null || bytes.length === 0) return { bytes, exact: { version: 1, tools: {} }, definitions: new Map(), others: none(), instructions: null, serverInfo: null };
+  const { tools, others, instructions, serverInfo, text, problems } = readPins(bytes);
   if (problems.length) throw new Error(`The pins file ${path} has problems, so nothing was compared or written:\n- ${problems.join('\n- ')}`);
   const definitions = new Map();
   for (const [name, definition] of tools) definitions.set(name, { definition, fingerprint: await definitionFingerprint(definition) });
   // What else the file approves (section 17), fingerprinted as the executor does (X588).
   const approved = none();
   for (const [kind, held] of Object.entries(others)) for (const [name, definition] of held) approved[kind].set(name, { definition, fingerprint: await definitionFingerprint(definition) });
-  return { bytes, exact: exactly(text), definitions, others: approved, instructions: instructions === null ? null : { definition: instructions, fingerprint: await definitionFingerprint(instructions) } };
+  return { bytes, exact: exactly(text), definitions, others: approved, instructions: instructions === null ? null : { definition: instructions, fingerprint: await definitionFingerprint(instructions) }, serverInfo: serverInfo === null ? null : { definition: serverInfo, fingerprint: await definitionFingerprint(serverInfo) } };
 }
 
 /** A file's bytes, or null where there is none. */
@@ -261,11 +274,14 @@ function listedOnce(pages, key) {
   return { listed, twice, onPages };
 }
 
+/** What the server gives once in its answer to initialize, not in a list (X590, X610). */
+const SINGLE = new Set(['instructions', 'serverInfo']);
+
 /** One row of a comparison: "base" ({kind, name}), the approved definition ("pin", or null), the definition as listed ("exact", or undefined), and whether it was listed twice or on more than one page. */
 async function rowOf(base, pin, exact, twice, pages) {
   const row = { ...base, approved: pin?.fingerprint ?? null, listed: null, pin, exact, value: undefined, twice, pages, unreadable: null };
-  // Instructions neither given nor approved are as approved; a ruled tool not listed is "missing" whatever is approved.
-  if (exact === undefined) return { ...row, status: base.kind === 'instructions' && pin === null ? 'same' : 'missing' };
+  // Instructions, or a title and description of the server, neither given nor approved are as approved; a ruled tool not listed is "missing" whatever is approved.
+  if (exact === undefined) return { ...row, status: SINGLE.has(base.kind) && pin === null ? 'same' : 'missing' };
   const raw = JSON.stringify(exact);
   row.value = JSON.parse(raw);
   if (unsafeNumber(raw) !== null) row.unreadable = 'it holds a number beyond 9,007,199,254,740,991, which two readers would hold differently';
@@ -295,6 +311,9 @@ async function compareOthers(pins, listing) {
   if (row.exact !== undefined && row.unreadable === null && typeof row.value !== 'string') row.unreadable = 'they are not text';
   // Instructions neither given nor approved are not shown: the command prints for a server that gives nothing besides its tools what it printed in 0.7.0.
   if (row.exact !== undefined || row.pin !== null) rows.push(row);
+  // The server's title and description (X610), shown on the same terms.
+  const info = await rowOf({ kind: 'serverInfo', name: 'serverInfo' }, pins.serverInfo, listing.serverInfo.exact, listing.serverInfo.twice, false);
+  if (info.exact !== undefined || info.pin !== null || info.twice) rows.push(info);
   for (const [kind, { key }] of Object.entries(PINNED_KINDS)) {
     const { listed, twice, onPages } = listedOnce(listing.others[kind], key);
     const approved = pins.others[kind];
@@ -307,6 +326,7 @@ async function compareOthers(pins, listing) {
 function label(r) {
   if (r.kind === 'tool') return r.name;
   if (r.kind === 'instructions') return 'instructions';
+  if (r.kind === 'serverInfo') return 'server info (title and description)';
   return `${PINNED_KINDS[r.kind].what} ${shown(r.name)}`;
 }
 
@@ -320,6 +340,7 @@ function describe(rows) {
     lines.push(`${r.status} ${label(r)}: approved ${r.approved ?? 'none'}, listed ${r.listed ?? (r.exact === undefined ? 'none' : 'not fingerprinted')}`);
     if (r.unreadable) lines.push(`  the listed ${r.kind === 'instructions' ? 'instructions' : 'definition'} cannot be approved: ${r.unreadable}.`);
     if (r.twice && r.kind === 'instructions') lines.push('  given twice, or under a name in other capitals: the executor takes every one of them out of its answer, whatever is approved.');
+    else if (r.twice && r.kind === 'serverInfo') lines.push('  given under a name in other capitals: the executor takes the title and description out of its answer, whatever is approved.');
     else if (r.twice) lines.push('  listed twice in one page, or beside a name that differs only in capitals: the executor leaves every one of them out of the list, whatever is approved.');
     if (r.pages) lines.push('  listed on more than one page: the executor judges each page and keeps what the last one listed, so the command does not approve it. The definition shown is the first.');
     // Instructions are text, shown whole; a definition member by member (X546, X562).
@@ -358,7 +379,7 @@ function differences(a, b, word) {
  * server's list, and "fingerprint" (--fingerprint) goes with it, and must be
  * given to approve (X584, X587).
  */
-export async function toolsCommand({ config, root, isHttp, agent, approve, approveAll, approveInstructions = false, approveOthers = { prompt: [], resource: [], template: [] }, seen = false, fingerprint = null, version, out, err }) {
+export async function toolsCommand({ config, root, isHttp, agent, approve, approveAll, approveInstructions = false, approveServerInfo = false, approveOthers = { prompt: [], resource: [], template: [] }, seen = false, fingerprint = null, version, out, err }) {
   const { settings, problems } = isHttp ? readHttpSettings(config, root) : readSettings(config, root);
   if (problems.length) throw new Error(`The settings have problems:\n- ${problems.join('\n- ')}`);
   if (!settings.pins) throw new Error('The settings name no pins file ("pins"), so there is nothing to compare with. Name one, such as "pins": "pins.json", and run this command again to make it. Nothing was done.');
@@ -366,7 +387,7 @@ export async function toolsCommand({ config, root, isHttp, agent, approve, appro
   if (isHttp && agent !== null && !settings.agents.has(agent)) throw new Error(`The settings name no agent "${agent}" (they name ${[...settings.agents.keys()].join(', ')}). Nothing was done.`);
   if (seen && approveAll) throw new Error('--seen approves the tools --approve names, one by one, not --approve-all. Nothing was done.');
   // The seen file holds tools only (X599).
-  if (seen && (approveInstructions || Object.values(approveOthers).some((names) => names.length > 0))) throw new Error('--seen shows and approves tools only: --approve-instructions, --approve-prompt, --approve-resource and --approve-template approve what the tool server gives the command. Nothing was done.');
+  if (seen && (approveInstructions || approveServerInfo || Object.values(approveOthers).some((names) => names.length > 0))) throw new Error('--seen shows and approves tools only: --approve-instructions, --approve-server-info, --approve-prompt, --approve-resource and --approve-template approve what the tool server gives the command. Nothing was done.');
   if (fingerprint !== null && (!seen || approve.length !== 1)) throw new Error('--fingerprint goes with --seen and one --approve <tool>: it names the fingerprint of the seen definition to approve. Nothing was done.');
   // So that no definition is approved that was not read first (X587): "tools --seen" prints the fingerprint to give.
   if (seen && approve.length > 0 && fingerprint === null) throw new Error('--seen --approve <tool> needs --fingerprint <fingerprint>: the fingerprint of the seen definition you read, as "tools --seen" prints it after "seen". Nothing was done.');
@@ -423,8 +444,9 @@ export async function toolsCommand({ config, root, isHttp, agent, approve, appro
 
   const rows = await compare(settings, pins, listing.pages);
   const others = await compareOthers(pins, listing);
+  for (const method of listing.unanswered) out.write(`The tool server does not answer ${method} (-32601, method not found): it is taken as listing nothing.\n`);
   for (const line of describe([...rows, ...others])) out.write(`${line}\n`);
-  const approvingOthers = approveInstructions || Object.values(approveOthers).some((names) => names.length > 0);
+  const approvingOthers = approveInstructions || approveServerInfo || Object.values(approveOthers).some((names) => names.length > 0);
   if (approve.length === 0 && !approveAll && !approvingOthers) return [...rows, ...others].every(settled) ? 0 : 1;
 
   // What to write: each name given, or every ruled tool listed whose definition is not the approved one.
@@ -446,6 +468,7 @@ export async function toolsCommand({ config, root, isHttp, agent, approve, appro
     ? others.filter((r) => r.status === 'new' || r.status === 'changed')
     : [
       ...(approveInstructions ? [others.find((r) => r.kind === 'instructions') ?? { kind: 'instructions', name: 'instructions', status: 'unlisted' }] : []),
+      ...(approveServerInfo ? [others.find((r) => r.kind === 'serverInfo') ?? { kind: 'serverInfo', name: 'serverInfo', status: 'unlisted' }] : []),
       ...Object.entries(approveOthers).flatMap(([kind, names]) => [...new Set(names)].map((name) => others.find((r) => r.kind === kind && r.name === name) ?? { kind, name, status: 'unlisted' })),
     ];
   for (const r of otherChosen) {
@@ -453,6 +476,7 @@ export async function toolsCommand({ config, root, isHttp, agent, approve, appro
     if (r.status === 'unlisted' || r.status === 'missing' || r.exact === undefined) out.write(`Refused: ${what} ${r.kind === 'instructions' ? 'are' : 'is'} not given by the tool server, so there is nothing to approve.\n`);
     else if (r.unreadable) out.write(`Refused: ${what} cannot be approved: ${r.unreadable}.\n`);
     else if (r.twice && r.kind === 'instructions') out.write('Refused: the instructions are given twice, or under a name in other capitals, so the executor would take them out whatever is approved.\n');
+    else if (r.twice && r.kind === 'serverInfo') out.write('Refused: the server info is given under a name in other capitals, so the executor would take the title and description out whatever is approved.\n');
     else if (r.twice) out.write(`Refused: ${what} is listed twice in one page, or beside a name that differs only in capitals, so the executor would leave it out whatever is approved.\n`);
     else if (r.pages) out.write(`Refused: ${what} is listed on more than one page, so which definition the executor keeps depends on the order of the pages.\n`);
     else if (r.status === 'same') out.write(`${what[0].toUpperCase()}${what.slice(1)} ${r.kind === 'instructions' ? 'are' : 'is'} approved already, as listed.\n`);
@@ -479,6 +503,7 @@ function writeApproved(settings, pins, writing, out) {
   for (const r of writing) if (kindOf(r) === 'tool') entries.set(r.name, r.exact);
   const next = { ...pins.exact, version: 1, tools: Object.fromEntries(entries) };
   for (const r of writing) if (kindOf(r) === 'instructions') next.instructions = r.exact;
+  for (const r of writing) if (kindOf(r) === 'serverInfo') next.serverInfo = r.exact;
   // A member for prompts, resources or resource templates is written only where the file had one, or one is approved now: a file of 0.7.0 keeps its form (X597).
   for (const [kind, { member }] of Object.entries(PINNED_KINDS)) {
     const held = new Map(Object.entries(isObject(pins.exact[member]) ? pins.exact[member] : {}));
@@ -492,6 +517,7 @@ function writeApproved(settings, pins, writing, out) {
   const holds = (r) => {
     if (kindOf(r) === 'tool') return check.tools.has(r.name) && sameJson(check.tools.get(r.name), r.value);
     if (kindOf(r) === 'instructions') return check.instructions === r.value;
+    if (kindOf(r) === 'serverInfo') return check.serverInfo !== null && sameJson(check.serverInfo, r.value);
     return check.others[kindOf(r)].has(r.name) && sameJson(check.others[kindOf(r)].get(r.name), r.value);
   };
   const lost = check.problems.length ? [] : writing.filter((r) => !holds(r)).map((r) => (kindOf(r) === 'tool' ? shown(r.name) : label(r)));

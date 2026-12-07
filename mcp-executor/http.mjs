@@ -1152,7 +1152,7 @@ export async function openHttpExecutor(config, more = {}) {
    * request waits for the message being read and little more (X452).
    */
   const readInTurn = (agent, body) => {
-    const turn = agent.reading.then(() => new Promise((done) => setImmediate(done))).then(() => readMessage(body));
+    const turn = agent.reading.then(() => new Promise((done) => setImmediate(done))).then(() => readMessage(body, { pinned: pins !== null }));
     agent.reading = turn.then(() => {}, () => {});
     return turn;
   };
@@ -1268,13 +1268,13 @@ export async function openHttpExecutor(config, more = {}) {
   function exchange(ctx, { method, headers, body, kind, clientId, serverId, list: listKind = null, learn, task = false, onOutcome }) {
     const { res, agent } = ctx;
     // The answer to a list that is to be filtered: a tools/list ("tools": the tools with no rule left out) or a tasks/list ("tasks": other agents' tasks left out). One that cannot be read is not handed on.
-    // With "pins" ("pinned", the request's method): the answer to initialize or server/discover without instructions that are not approved (and, without allowTasks, without the offer of tasks), or a list of prompts, resources or resource templates without what is not approved (X590, X592).
+    // With "pins" ("pinned", the request's method): the answer to initialize or server/discover without instructions, or a title and description of the server, that are not approved (and, without allowTasks, without the offer of tasks), or a list of prompts, resources or resource templates without what is not approved (X590, X592, X610).
     const pinnedFilter = (text, m) => {
       const got = pinnedAnswer(text, m, clientId, listKind.pinned, pins, agent, (listKind.pinned === 'initialize' || listKind.pinned === 'server/discover') && !settings.allowTasks ? withoutTasks : null);
-      if (got?.hidden) agent.log({ event: got.event, hidden: got.hidden });
+      for (const line of got?.events ?? []) agent.log(line);
       return got === null ? null : { text: got.text, value: got.value, hidden: 0 };
     };
-    const pinnedList = { filter: pinnedFilter, notRead: 'pinned-answer-not-read', hidden: null, answer: () => responseText(clientId, { error: { code: CODES.internal, message: PINNED_NOT_READ } }) };
+    const pinnedList = { filter: pinnedFilter, notRead: 'pinned-answer-not-read', logged: { method: listKind?.pinned }, hidden: null, answer: () => responseText(clientId, { error: { code: CODES.internal, message: PINNED_NOT_READ } }) };
     const list = listKind?.pinned ? pinnedList : listKind === 'tasks'
       ? { filter: (text, m) => filteredTasks(text, m, clientId, agent), notRead: 'tasks-list-not-read', hidden: 'tasks-hidden', answer: () => responseText(clientId, { error: { code: CODES.internal, message: TASKS_NOT_READ } }) }
       : listKind === 'capabilities'
@@ -1540,7 +1540,7 @@ export async function openHttpExecutor(config, more = {}) {
                 // Under this exchange's id, but not read strictly: nothing of it goes; the agent is given the executor's own error under its id.
                 if (read.refused) {
                   agent.log({ event: 'server-answer-dropped', reason: read.refused.logCode ?? 'not-read', matched: list ? 'list' : 'request' });
-                  if (list) agent.log({ event: list.notRead });
+                  if (list) agent.log({ event: list.notRead, ...(list.logged ?? {}) });
                   return toAgentScrubbed(eventWith(head, list ? list.answer() : responseText(clientId, { error: { code: CODES.internal, message: NOT_ITS_ANSWER } })));
                 }
                 learnFrom(m);
@@ -1548,7 +1548,7 @@ export async function openHttpExecutor(config, more = {}) {
                 if (filtered?.hidden) agent.log({ event: list.hidden, hidden: filtered.hidden });
                 // A list that is to be filtered and cannot be read is not handed on: the agent is answered with an error under its id (X250). The upstream's own error goes on, written afresh.
                 if (list && !filtered && !Object.hasOwn(m, 'error')) {
-                  agent.log({ event: list.notRead });
+                  agent.log({ event: list.notRead, ...(list.logged ?? {}) });
                   return toAgentScrubbed(eventWith(head, list.answer()));
                 }
                 const written = filtered ? filtered.text : writtenChecked(read, clientId);
@@ -1691,7 +1691,7 @@ export async function openHttpExecutor(config, more = {}) {
           let own = false;
           const notIts = () => {
             own = true;
-            if (list) agent.log({ event: list.notRead });
+            if (list) agent.log({ event: list.notRead, ...(list.logged ?? {}) });
             return list ? list.answer() : responseText(clientId, { error: { code: CODES.internal, message: NOT_ITS_ANSWER } });
           };
           const ours = serverId !== undefined && foundId === serverId && (read.refused || read.kind === 'response');
@@ -2016,10 +2016,10 @@ export async function openHttpExecutor(config, more = {}) {
     if (got.failed === 'gone') return;
     if (got.failed === 'not-reading') return refuse(res, 503, clientId, CODES.noAnswer, 'The tool server is not reading what it is sent, so this request was not sent and the session was ended. Begin a new one.');
     if (got.failed) return refuse(res, got.failed === 'timeout' ? 504 : 502, clientId, CODES.noAnswer, got.failed === 'timeout' ? `The tool server gave no answer within ${settings.timeout} ms.` : 'The tool server ended before it answered.');
-    // With "pins" ("pinned", the request's method): the answer to initialize or server/discover without instructions that are not approved, or a list of prompts, resources or resource templates without what is not approved, as on stdio (X590, X592). One that cannot be read is not handed on; the program's own error goes on.
+    // With "pins" ("pinned", the request's method): the answer to initialize or server/discover without instructions, or a title and description of the server, that are not approved, or a list of prompts, resources or resource templates without what is not approved, as on stdio (X590, X592, X610). One that cannot be read is not handed on; the program's own error goes on.
     if (pinned) {
       const filtered = got.message && !got.unreadable ? pinnedAnswer(got.text, got.message, clientId, pinned, pins, agent) : null;
-      if (filtered?.hidden) agent.log({ event: filtered.event, hidden: filtered.hidden });
+      for (const line of filtered?.events ?? []) agent.log(line);
       if (!filtered && !(got.message && !got.unreadable && Object.hasOwn(got.message, 'error'))) {
         agent.log({ event: 'pinned-answer-not-read', method: pinned });
         return json(res, 200, responseText(clientId, { error: { code: CODES.internal, message: PINNED_NOT_READ } }), extra);
@@ -2196,8 +2196,9 @@ export async function openHttpExecutor(config, more = {}) {
     };
     if (read.kind === 'request') {
       // With "pins": a prompts/get or a resources/read for what is not approved as last listed to the agent is not sent (X595).
-      const refusal = pinnedRefusal(m, pins, agent);
-      if (refusal) return json(res, 200, refusal);
+      // Written to the book as a denial first, then answered (X601).
+      const refused = pinnedRefusal(m, pins, agent);
+      if (refused) return json(res, 200, await core.denyPinned(agent, m, refused));
       const serverId = newServerId();
       const asked = local.ask(session, spliceId(read.text, serverId) ?? JSON.stringify({ ...m, id: serverId }), serverId, clientId);
       res.on('close', () => {
@@ -2435,8 +2436,9 @@ export async function openHttpExecutor(config, more = {}) {
         return;
       }
       // With "pins": a prompts/get or a resources/read for what is not approved as last listed to the agent is not sent (X595).
-      const refusal = pinnedRefusal(m, pins, agent);
-      if (refusal) return json(res, 200, refusal);
+      // Written to the book as a denial first, then answered (X601).
+      const refused = pinnedRefusal(m, pins, agent);
+      if (refused) return json(res, 200, await core.denyPinned(agent, m, refused));
       // Every other request goes under an id of the executor's own, and its answer comes back under the agent's.
       const serverId = newServerId();
       const ex = exchange(ctx, { method: 'POST', headers: h.headers, body: sentText(m, read.text, serverId, agent), kind: 'request', clientId: m.id, serverId, list: m.method === 'tools/list' && (settings.hideUnlisted || pins !== null || !settings.allowTasks) ? 'tools' : (m.method === 'tasks/list' ? 'tasks' : (pinnedMethod(m.method, pins) ? { pinned: m.method } : ((m.method === 'initialize' || m.method === 'server/discover') && !settings.allowTasks ? 'capabilities' : null))), learn: m.method === 'tools/list', task: asksTask });

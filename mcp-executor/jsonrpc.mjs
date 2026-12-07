@@ -210,7 +210,9 @@ const READ_IN_PARAMS = new Map([
 ]);
 
 /** The methods the executor itself acts on (a call it checks, a list it filters, a session it begins, a cancellation it renames). A method of the agent's that is one of them once folded (foldName), and is not written so, is refused: a server that reads a method without regard to capitals would act on it, and the executor would pass it by (X253). */
-const READ_METHODS = ['tools/call', 'tools/list', 'initialize', 'notifications/cancelled'];
+const READ_METHODS = ['tools/call', 'tools/list', 'initialize', 'notifications/cancelled', 'server/discover'];
+/** The methods the executor acts on only where the settings name "pins" (DESIGN.md, section 17): with "pins", the same refusal holds for them (X607). */
+const PINNED_READ_METHODS = ['prompts/list', 'prompts/get', 'resources/list', 'resources/read', 'resources/templates/list'];
 
 const SAFE = BigInt(Number.MAX_SAFE_INTEGER);
 
@@ -276,7 +278,9 @@ export function idKey(id) {
  * The server's lines are read without those three, and handed on as raw
  * bytes. "elements" is the most elements a message may hold (MAX_ELEMENTS
  * by default, for the agent's lines and the server's alike): a message past
- * it is refused before it is read.
+ * it is refused before it is read. With "pinned" (the settings name "pins"),
+ * a method that is one of the five only pins act on once folded, and is not
+ * written so, is refused too (X607).
  */
 export function readMessage(line, options) {
   try {
@@ -597,7 +601,7 @@ export function escapedName(text) {
   return false;
 }
 
-function readStrictly(line, { strictNumbers = true, elements = MAX_ELEMENTS, nullParams = false } = {}) {
+function readStrictly(line, { strictNumbers = true, elements = MAX_ELEMENTS, nullParams = false, pinned = false } = {}) {
   let text;
   try {
     text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(line);
@@ -639,7 +643,8 @@ function readStrictly(line, { strictNumbers = true, elements = MAX_ELEMENTS, nul
   if (hasMethod) {
     if (typeof message.method !== 'string') return { refused: { code: CODES.invalidRequest, message: 'The method must be text.' }, id: knownId };
     if (hasResult || hasError) return { refused: { code: CODES.invalidRequest, message: 'A message with a method carries no result or error.' }, id: knownId };
-    if (strictNumbers && misspelt({ [message.method]: true }, READ_METHODS) !== null) return { refused: { code: CODES.invalidRequest, message: `The method differs only in capitals, or in letters that some readers take as the same, from one the executor acts on (${READ_METHODS.join(', ')}), which two readers may read differently.` }, id: knownId };
+    const acted = pinned ? [...READ_METHODS, ...PINNED_READ_METHODS] : READ_METHODS;
+    if (strictNumbers && misspelt({ [message.method]: true }, acted) !== null) return { refused: { code: CODES.invalidRequest, message: `The method differs only in capitals, or in letters that some readers take as the same, from one the executor acts on (${acted.join(', ')}), which two readers may read differently.` }, id: knownId };
     // A server's "params": null is read as no params (X566); an agent's is refused.
     if (nullParams && message.params === null) delete message.params;
     if (Object.hasOwn(message, 'params') && (message.params === null || typeof message.params !== 'object' || Array.isArray(message.params))) {
