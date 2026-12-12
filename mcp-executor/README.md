@@ -1542,7 +1542,7 @@ the same file.
 
 ### Rules on personal data and secrets
 
-From version 0.9.0, not yet released. A rule may carry `data` in place
+From version 0.9.0. A rule may carry `data` in place
 of `content` and `test`. It runs detectors of personal data and secrets
 over the call's arguments and its `_meta`, and refuses the call where
 one finds something (DESIGN.md, section 18):
@@ -1635,7 +1635,7 @@ sentences was refused.
 
 ### Placeholders for personal data in tool results
 
-From version 0.9.0, not yet released. A data rule may also keep
+From version 0.9.0. A data rule may also keep
 personal data in its tool's results from the agent (DESIGN.md, 18.6):
 
 ```json

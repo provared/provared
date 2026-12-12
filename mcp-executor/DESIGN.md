@@ -7936,7 +7936,7 @@ both alike.
 
 ## 18. Data rules: personal data and secrets in a call's arguments
 
-From version 0.9.0 of the executor, not yet released (built on 9
+From version 0.9.0 of the executor (built on 9
 December 2026). Choices X616 to X631, X632 to X637 after a first
 check of the design, X638 to X646 for the placeholders of 18.6, and X647
 to X656 after an independent check of what was built.
@@ -8365,7 +8365,7 @@ read as X668 says.
 
 ### 18.6 Placeholders in tool results
 
-From version 0.9.0 of the executor, not yet released (built on 9
+From version 0.9.0 of the executor (built on 9
 December 2026), after decisions on the three questions the first draft
 left open: what the receipt binds (X638), where a placeholder may be put
 back (X641), and what is done with a placeholder the executor did not
