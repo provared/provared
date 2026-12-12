@@ -31,9 +31,11 @@ export const MAX_MESSAGE_TEXT = 1048576;
 const KIND_WORDS = DETECTORS.map((k) => k.toUpperCase());
 const KIND_ALT = [...KIND_WORDS].sort((a, b) => b.length - a.length).join('|');
 // A placeholder as the executor writes it: two brackets, the kind in capitals, a number from 1, a tag of 8 letters and digits.
+// eslint-disable-next-line security/detect-unsafe-regex -- no repetition inside repetition can match the same text two ways (words of capitals split by hyphens the capitals cannot match), and a try starts only after two brackets, so matching takes time in proportion to the input.
 const TOKEN_G = /\[\[([A-Z]+(?:-[A-Z]+)*)-([1-9]\d{0,5})-([a-z2-7]{8})\]\]/g;
 // What is left of one written differently: a kind and a number inside two brackets ("[[EMAIL_1]]", "[[ UK-PHONE-2"); the session's tag is looked for too.
 // Brackets alone ("[[1,2],[3,4]]") and a kind with a number outside them ("NHS111", "CARD-1234") are ordinary text (X656).
+// eslint-disable-next-line security/detect-non-literal-regexp -- built from DETECTORS, the fixed list of kinds in detect.mjs (small letters and hyphens only), and fixed text written here; nothing in it comes from input.
 const KIND_NUMBER = new RegExp(`\\[\\[\\s*(?:${KIND_ALT.replace(/-/g, '[-_ ]?')})[-_ ]\\d{1,6}(?!\\d)`, 'i');
 const BASE32 = 'abcdefghijklmnopqrstuvwxyz234567';
 
@@ -268,7 +270,7 @@ const ESCAPE = /\\(?:u([0-9a-fA-F]{4})|([\\"/bfnrt]))/g;
 const ONE = { '"': '"', '\\': '\\', '/': '/', b: '\b', f: '\f', n: '\n', r: '\r', t: '\t' };
 // A character a reader shows as nothing (a soft hyphen, a zero-width space or joiner, a mark of direction, a byte order
 // mark), written as an escape or a reference, is written out as nothing: the agent reads the value whole (X665).
-const INVISIBLE = /^[­​-‏⁠﻿]$/;
+const INVISIBLE = /^[\u00ad\u200b-\u200f\u2060\ufeff]$/;
 const shown = (c) => (INVISIBLE.test(c) ? '' : c);
 const fromCode = (n) => (n <= 0x10ffff && !(n >= 0xd800 && n <= 0xdfff) ? shown(String.fromCodePoint(n)) : '�');
 
@@ -392,6 +394,7 @@ export function swapKnownEvents(text, agent) {
   if (!anyKnown(agent)) return text;
   if (text.length > MAX_MESSAGE_TEXT) return null;
   let failed = false;
+  // eslint-disable-next-line security/detect-unsafe-regex -- the only repetition inside a repetition is one optional space after the fixed word "data:", and the rest is the line to its end, so each line is read once; the text is at most MAX_MESSAGE_TEXT characters.
   const out = text.replace(/^(data:[ ]?)?(.*)$/gm, (line, head, body) => {
     let json = head !== undefined;
     try {
@@ -485,6 +488,7 @@ export function swapResult(data, rule, result, session) {
       const before = session.byToken.size;
       // Where the finds cover just a value already swapped, its own placeholder.
       const token = exact.get(`${sp.a},${sp.b}`) ?? session.tokenFor(sp.kind, original, new View(original).text.toLowerCase().replace(/\s+/g, ''), rule);
+      // eslint-disable-next-line security/detect-possible-timing-attacks -- compares with null only, to learn whether the session gave a placeholder; no secret is compared with text from outside.
       if (token === null) throw new SwapProblem(`the session holds ${MAX_PLACEHOLDERS.toLocaleString('en-GB')} placeholders, or the agent's maps ${MAX_AGENT_VALUES.toLocaleString('en-GB')} characters of values, the most they keep`);
       if (session.byToken.size > before) added.push(token);
       out += s.slice(at, sp.a) + token;

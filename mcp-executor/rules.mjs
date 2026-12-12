@@ -636,6 +636,7 @@ const META_PLACE = Symbol('_meta');
 const TASK_PLACE = Symbol('task');
 
 /** A name of _meta that the protocol keeps for itself ("io.modelcontextprotocol/protocolVersion", "dev.mcp/x"). */
+// eslint-disable-next-line security/detect-unsafe-regex -- tried at the start only, and no repetition inside repetition can match the same text two ways (the optional prefix ends at a full stop its letters cannot match), so matching takes time in proportion to the name.
 const PROTOCOL_META = /^(?:([a-z0-9-]+)\.)?(?:modelcontextprotocol|mcp)\/([A-Za-z0-9._-]+)$/;
 const W3C_TRACEPARENT = /^[0-9a-f]{2}-([0-9a-f]{32})-([0-9a-f]{16})-[0-9a-f]{2}$/;
 
@@ -825,6 +826,7 @@ export function restoreCall(rules, tool, args, session, call) {
   const under = (path, tokensOf) => tokensOf.length <= path.length && tokensOf.every((t, i) => t === path[i]);
   if (places.some((path) => !own.data.placeholders.restore.at.some((a) => under(path, a.tokens)))) return refuse(own.name, `arguments hold a placeholder for ${words(entries)} at a place the rule does not let a value be put back`);
   // The values put back: every placeholder in every text, at any depth.
+  // eslint-disable-next-line security/detect-unsafe-regex -- no repetition inside repetition can match the same text two ways (words of capitals split by hyphens the capitals cannot match), and a try starts only after two brackets, so matching takes time in proportion to the input.
   const put = (s) => s.replace(/\[\[[A-Z]+(?:-[A-Z]+)*-[1-9]\d{0,5}-[a-z2-7]{8}\]\]/g, (t) => session.byToken.get(t)?.value ?? t);
   const back = (v) => {
     if (typeof v === 'string') return put(v);

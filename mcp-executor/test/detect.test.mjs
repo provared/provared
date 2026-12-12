@@ -10,7 +10,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 
-const { View, ocrDigits, findIn, DETECTORS, NamesIndex, ValuesIndex, luhnOk, cardPrefixOk, ibanOk, nhsOk, ninoPrefixOk } = await import('../detect.mjs');
+const { View, ocrDigits, findIn, DETECTORS, NamesIndex, ValuesIndex, hiddenGiven, luhnOk, cardPrefixOk, ibanOk, nhsOk, ninoPrefixOk } = await import('../detect.mjs');
 const { readRules, testCall } = await import('../rules.mjs');
 
 const ALL = new Set(DETECTORS);
@@ -223,8 +223,20 @@ test('values: the operator\'s own values, found by their letters and digits howe
 });
 
 test('hidden-text: characters that cannot be seen, in the text as written', () => {
-  for (const t of ['Glass​wick', 'Gand⁠pus', '‮kciwssalG‬', '﻿Hello', 'tag\u{e0041}', 'a­b', 'x\u0007y', 'emoji️']) assert.ok(finds(t, 'hidden-text'), JSON.stringify(t));
+  for (const t of ['Glass​wick', 'Gand⁠pus', '\u202ekciwssalG\u202c', '﻿Hello', 'tag\u{e0041}', 'a­b', 'x\u0007y', 'emoji️']) assert.ok(finds(t, 'hidden-text'), JSON.stringify(t));
   for (const t of ['Zoë', 'Zoë', 'tab\there', 'two\nlines']) assert.ok(!finds(t, 'hidden-text'), JSON.stringify(t));
+});
+
+test('hidden-text: the characters that cannot be seen are exactly the format characters, the fillers, the variation selectors and the controls, over every code point', () => {
+  const ranges = [[0x00, 0x08], [0x0b, 0x0c], [0x0e, 0x1f], [0x7f, 0x9f], [0x115f, 0x1160], [0x180b, 0x180f], [0x2800, 0x2800], [0x3164, 0x3164], [0xfe00, 0xfe0f], [0xffa0, 0xffa0], [0xe0100, 0xe01ef]];
+  const format = /^\p{Cf}$/u;
+  const wrong = [];
+  for (let cp = 0; cp <= 0x10ffff; cp += 1) {
+    const c = String.fromCodePoint(cp);
+    const expected = format.test(c) || ranges.some(([a, b]) => cp >= a && cp <= b);
+    if (hiddenGiven(c) !== expected) wrong.push(cp.toString(16));
+  }
+  assert.deepEqual(wrong, []);
 });
 
 test('names: listed forms however written; a person also surname first, with an initial, or by a word alone', () => {

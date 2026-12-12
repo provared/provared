@@ -21,6 +21,7 @@ const { PlaceholderSession, MAX_AGENT_VALUES, MAX_MESSAGE_TEXT, MAX_PLACEHOLDERS
 const { View } = await import('../detect.mjs');
 const SWAP_SERVER = fileURLToPath(new URL('./swap-server.mjs', import.meta.url));
 
+// eslint-disable-next-line security/detect-unsafe-regex -- no repetition inside repetition can match the same text two ways (words of capitals split by hyphens the capitals cannot match), and it reads only the tests' own results.
 const TOKEN = /\[\[[A-Z]+(?:-[A-Z]+)*-[1-9]\d*-[a-z2-7]{8}\]\]/g;
 const VALUES = ['marnie.g@example.com', 'Marnie', 'Glasswick', '07700 900123', '07700900123'];
 

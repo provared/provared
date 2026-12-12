@@ -176,6 +176,7 @@ test('stdio: while another program replaces the pins file again and again, each 
     let lists = 0;
     let running = true;
     ended.then(() => (running = false));
+    // eslint-disable-next-line no-unmodified-loop-condition -- running is set false when the writer ends, by the handler above, which runs during the await in the loop.
     while (running) {
       const got = await prompts();
       assert.ok(got === 'greet' || got === '', `judged by one whole file: ${got}`);

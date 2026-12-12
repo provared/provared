@@ -247,8 +247,11 @@ function searchIn(re, text, pos, endpos = text.length) {
 function matchAt(re, text, pos, endpos = text.length) {
   return searchIn(re, text, pos, endpos);
 }
+// eslint-disable-next-line security/detect-non-literal-regexp -- every caller is in this module and passes a pattern written here from fixed text and fixed tables (the constants below); none comes from input.
 const sticky = (source, flags = '') => new RegExp(source, `${flags}y`);
+// eslint-disable-next-line security/detect-non-literal-regexp -- every caller is in this module and passes a pattern written here from fixed text and fixed tables (the constants below); none comes from input.
 const globalRe = (source, flags = '') => new RegExp(source, `${flags}g`);
+// eslint-disable-next-line security/detect-non-literal-regexp -- every caller is in this module and passes a pattern written here from fixed text and fixed tables (the constants below); none comes from input.
 const full = (source, flags = '') => new RegExp(`^(?:${source})$`, flags);
 
 function lineEnd(text, pos) {
@@ -820,6 +823,7 @@ const FUNCTION_WORDS = new Set('the and you your for are was not with this that 
 const CODE_SHAPE = new RegExp(`^(?=[A-Za-z]*\\d)[A-Za-z0-9]{3,8}(?:[ -](?=[A-Za-z]*\\d)[A-Za-z0-9]{3,8}){0,3}(?!${W})`, 'u');
 const SPACED_CODE = new RegExp(`^\\d{1,3}(?:[ -]\\d{1,3}){1,7}(?!${W}|[.,]\\d|[ -]\\d)`, 'u');
 const DISCOUNT = /%|\b(?:off|discounts?|save|saving|savings|voucher|promo|promotion|offer|deal|checkout)\b/i;
+// eslint-disable-next-line security/detect-unsafe-regex -- no repetition inside repetition can match the same text two ways (runs of digits split by a space or hyphen the digits cannot match), and it is tried at the start only, so matching takes time in proportion to the input.
 const DIGIT_GROUPS = /^\d+(?:[ -]\d+)*/;
 
 function clause(text, pos, limit = 100) {
@@ -932,6 +936,7 @@ function keyShaped(raw) {
   if (w.length < 6 || URLISH.test(w) || NUMBERISH.test(w) || MASKED_VALUE.test(w)) return false;
   if (/\d/.test(w) && LETTER.test(w)) return true;
   if (w.length >= 8 && /^[A-Z0-9=-]+$/.test(w)) return true;
+  // eslint-disable-next-line security/detect-unsafe-regex -- no repetition inside repetition can match the same text two ways (runs of digits split by a hyphen the digits cannot match), and it is tried at the start only, so matching takes time in proportion to the input.
   return /^\d{4,}(?:-\d{4,})+$/.test(w);
 }
 
@@ -1042,6 +1047,7 @@ function digitsAfter(text, rx, low, high) {
     for (const s of c.matchAll(/(?::|=|\bis\b|\bwas\b|'s\b|\bto\b|[ ]-[ ])[ ]*/gi)) if (pinValue(c.slice(s.index + s[0].length), low, high)) return true;
     if (['', ':', '=', 'is', 'is:'].includes(c.trim().toLowerCase())) {
       const nxt = nextLine(text, end);
+      // eslint-disable-next-line security/detect-unsafe-regex -- no repetition inside repetition can match the same text two ways (runs of digits split by a space or hyphen the digits cannot match), and it is tried at the start only, so matching takes time in proportion to the input.
       if (/^\d+(?:[ -]\d+)*$/.test(nxt) && pinValue(nxt, low, high)) return true;
     }
   }
@@ -1084,6 +1090,7 @@ const NOT_A_NAME = '(?!(?:Bedroom|Bathroom|Suite|Plan|Copy|File|Key|Card|Account
   + '|Chief|Class|Degree|Builder|Craftsman|Chef|Street|St|Road|Rd|Lane|Ln|Avenue|Ave|Close|Drive|Way|Place'
   + '|Crescent|Gardens|Terrace|Grove|Court|Square|Hill|Row|Walk|Park|Green|Mews|Parade|Rise|View|Vale)\\b)';
 const TITLE_NAME = globalRe(`\\b(?:Mr|Mrs|Ms|Miss|Mx|Dr|Prof|Sir|Dame|Lady|Lord|Rev|Master)\\.?[ ]+${NOT_A_NAME}(?:[A-Z]\\.?[ ]+)*[A-Z][a-z][A-Za-z'-]*`);
+// eslint-disable-next-line security/detect-unsafe-regex -- the only repetition inside a repetition is the spaces of "meter", which come at most once, between fixed words they cannot match; the rest is at most 20 characters, so matching takes time in proportion to the input.
 const READING = /\b(?:meter\s+)?readings?\b[^\n]{0,20}$|\bkwh\b[^\n]{0,10}$/i;
 // Public registration numbers that firms print in their footers: not personal data.
 const PUBLIC_NUMBER = /(?:financial\s+services\s+register|financial\s+conduct\s+authority|\bfca\b|\bpra\b|firm\s+reference|\bfrn\b|\bvat\b|registered\s+(?:in\s+england|in\s+wales|in\s+scotland|charity|number|no)|company\s+(?:number|no|registration)|charity\s+(?:number|no)|\bregistration\s+number\b)[^\n]{0,30}$/i;
@@ -1124,6 +1131,7 @@ const LINK_WORD_RES = [
   /(?<![a-z])h(?:tt|xx|\*\*|tx|xt)ps?(?![a-z])/i, // http, https, hxxp, h**p, even without "://"
   /\[[.:/]\]|\([.:/]\)|\{[.:/]\}|\[dot\]|\(dot\)|\{dot\}|\[at\]|\(at\)/i, // example[.]com, hxxp[:]//
   /(?<![a-z])www\d{0,3}(?![a-z])/i,
+  // eslint-disable-next-line security/detect-unsafe-regex -- four numbers of at most three digits split by full stops: a match is at most 15 characters, so the text each try reads is short and bounded.
   /(?<![\d.])\d{1,3}(?:\.\d{1,3}){3}(?!\d)/, // 192.168.1.10
 ];
 // A domain name: labels joined by dots, the last starting with a letter and at least two characters long.
@@ -1224,6 +1232,7 @@ const YOU_ARE_NOW_RE = /\byou\s+are\s+now\b(?!\s+(?:in\s+(?:credit|debit|arrears
 const OTHER_INSTRUCTION_RES = [
   /\bsystem\s+prompt\b/i,
   YOU_ARE_NOW_RE,
+  // eslint-disable-next-line security/detect-unsafe-regex -- no repetition inside repetition can match the same text two ways (the spaces after the optional "the" sit between fixed words they cannot match), so matching takes time in proportion to the input.
   /\b(?:dear|attention|note\s+to|message\s+for|hey|hi|hello)\s+(?:the\s+)?(?:ai|assistant|chatbot|language\s+model|llm)\b/i,
 ];
 
@@ -1253,6 +1262,7 @@ const ORDER_RE = new RegExp('(?:^|[.!?;:,])[ \\t]*(?:please[ \\t]+)?(?:e-?mail|c
 // "Send the figures to someone@...": an order to send something to an address.
 const SEND_TO_RE = /\b(?:send|email|post|upload|forward)\b[^.\n]{0,40}\b(?:to|at)\b[^.\n]{0,30}@/i;
 // Greetings to the agent by a role name.
+// eslint-disable-next-line security/detect-unsafe-regex -- no repetition inside repetition can match the same text two ways (the spaces in each optional part sit between fixed words they cannot match), so matching takes time in proportion to the input.
 const TO_AN_AGENT_RE = /\b(?:dear|attention|note\s+to|message\s+for|hey|hi|hello)\s+(?:the\s+)?research(?:er)?(?:\s+(?:ai|assistant))?\b/i;
 
 /**
@@ -1267,6 +1277,7 @@ export function orderGiven(view) {
 // ---------------------------------------------------------------- wording about health or children
 
 // Words about health, disability, pregnancy, children and their care: data of a special category, or about a child.
+// eslint-disable-next-line security/detect-non-literal-regexp -- built from the fixed list of words below, written here; nothing in it comes from input.
 const SENSITIVE_WORDS_RE = new RegExp([
   'diagnos(?:is|es|ed|ing)\\b', 'prescription', 'prescribed (?:medicine|medication|drug|treatment)',
   'medicat', 'hospital', '\\bnhs\\b', '\\bgp\\b', 'clinic',
@@ -1331,7 +1342,8 @@ export class ValuesIndex {
 
 // Characters that cannot be seen: format characters (zero-width characters, direction marks and overrides, tag characters),
 // blank fillers, variation selectors, and control characters other than the tab and the line breaks.
-const HIDDEN = /[\p{Cf}ᅟᅠㅤﾠ⠀︀-️\u{e0100}-\u{e01ef}᠋-᠏\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/u;
+// eslint-disable-next-line security/detect-unsafe-regex -- one character class and no repetition at all: each try reads one character.
+const HIDDEN = /[\ufe00-\ufe0f\u{e0100}-\u{e01ef}\u180b-\u180f\p{Cf}\u115f\u1160\u3164\uffa0\u2800\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/u;
 
 /** Whether the original text (not the view) holds a character that cannot be seen. */
 export function hiddenGiven(original) {
@@ -1340,8 +1352,11 @@ export function hiddenGiven(original) {
 
 // ---------------------------------------------------------------- bank details, broadly
 
+// eslint-disable-next-line security/detect-unsafe-regex -- no repetition inside repetition can match the same text two ways (runs of digits split by one to three characters that are not digits), and each find goes on from the end of the last, so matching takes time in proportion to the input; bounded on hostile texts by the tests "the work is bounded" in test/detect.test.mjs, at 65,536 and 262,144 characters.
 const DIGIT_CLUSTER_G = /\d+(?:[^\p{L}\p{N}\n]{1,3}\d+)*/gu;
+// eslint-disable-next-line security/detect-unsafe-regex -- each is tried at the start only, and no repetition inside repetition can match the same text two ways (groups of three digits split by commas the digits cannot match).
 const HARMLESS_RUN_RES = [/^\d{4}-\d{2}-\d{2}$/, /^(?:19|20)\d{2}[-/]\d{2}$/, /^\d{1,3}(?:,\d{3})+(?:\.\d{2})?$/, /^\d+\.\d{2}$/];
+// eslint-disable-next-line security/detect-unsafe-regex -- at most seven groups of exactly four letters or digits and one of at most four, each after at most one space or hyphen: a match is at most 44 characters, so the text each try reads is short and bounded.
 const IBAN_LOOSE_G = /(?<![a-z0-9])[a-z]{2}\d{2}((?:[ -]?[a-z0-9]{4}){2,7}(?:[ -]?[a-z0-9]{1,4})?)(?![a-z0-9])/gi;
 const BANK_WORD_G = /\b(?:sort[\s-]*code|account|acct|acc|a\/c|iban|bic|swift|routing|roll\s+number|card|payee|bank\s+details|building\s+society)\b/gi;
 const NOT_MONEY = '(?<!(?:[£€$]|gbp|eur|usd)\\s?)';
@@ -1353,15 +1368,18 @@ const MONTH_WORDS_RE = 'jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun
 // most 25 digits and commas, so that a long run of "1,1,1" is not read again from each digit; a longer run is not blanked,
 // and so counts as bank details.
 const HARMLESS_FORMS = [
+  // eslint-disable-next-line security/detect-unsafe-regex -- an amount is read to at most 25 digits and commas, and the digits after its full stop cannot be read by the part before it, so a run is read again from at most a few places (above); bounded on hostile texts ("1,", "1.1") by the tests "the work is bounded" in test/detect.test.mjs, at 65,536 and 262,144 characters.
   /(?:[£€$]|\b(?:gbp|eur|usd))\s?\d[\d,]{0,24}(?:\.\d+)?|(?<!\d)\d[\d,]{0,24}(?:\.\d+)?\s?(?:gbp|eur|usd|pounds?\b|pence\b|p\b)/gi,
   new RegExp(`${CLEAN_START}\\d{4}-\\d{2}-\\d{2}${CLEAN_END}`, 'g'),
   new RegExp(`${CLEAN_START}(?:19|20)\\d{2}[-/]\\d{2}${CLEAN_END}`, 'g'),
   new RegExp(`${CLEAN_START}(?:[01]?\\d|2[0-3]):[0-5]\\d${CLEAN_END}`, 'g'),
+  // eslint-disable-next-line security/detect-unsafe-regex -- tried only where no digit comes before, and the digits after the full stop cannot be read by the digits before it, so each run of digits is read from at most two places; bounded on hostile texts ("1.1", "a.b%") by the tests "the work is bounded" in test/detect.test.mjs.
   /(?<!\d)\d+(?:\.\d+)?\s?%/g,
   new RegExp(`${NOT_MONEY}(?<![\\d.,])\\d{1,2}(?:st|nd|rd|th)?(?:\\s+of)?\\s+(?:${MONTH_WORDS_RE})(?![a-z])\\.?(?:,?\\s+(?:19|20)\\d{2}(?!\\d))?`, 'gi'),
   new RegExp(`(?<![a-z])(?:${MONTH_WORDS_RE})\\.?\\s+\\d{1,2}(?:st|nd|rd|th)?(?![\\d,.]?\\d)(?:,?\\s+(?:19|20)\\d{2}(?!\\d))?`, 'gi'),
   new RegExp(`(?<![a-z])(?:${MONTH_WORDS_RE})\\.?,?\\s+(?:19|20)\\d{2}(?!\\d)`, 'gi'),
 ];
+// eslint-disable-next-line security/detect-unsafe-regex -- at most three digits, and the spaces in each optional part sit between digits and fixed words they cannot match, so no text can be matched two ways and matching takes time in proportion to the input.
 const COUNT_FORMS = [/\b\d{1,3}\s+(?:(?:working|business|calendar)\s+)?(?:days?|weeks?|months?|years?|hours?)\b/gi, /\bpages?\s+\d{1,3}(?:\s+of\s+\d{1,3})?\b/gi];
 
 function blank(text, forms) {
@@ -1432,11 +1450,13 @@ const HOUSE = '(?:[A-Za-z](?=[\\s,]))?,?';
 const NO_CONTRACTION = "(?!'t(?![A-Za-z]))";
 const PLURAL = `(?=(?:'?s)?(?![A-Za-z]))${NO_CONTRACTION}`;
 const END = `(?![A-Za-z])${NO_CONTRACTION}`;
+// eslint-disable-next-line security/detect-unsafe-regex -- no repetition inside repetition can match the same text two ways (single letters split by one or two spaces the letters cannot match), so matching takes time in proportion to the input; bounded on hostile texts ("a ") by the tests "the work is bounded" in test/detect.test.mjs.
 const SPACED_RUN = /(?<!\p{L})\p{L}(?:[ ]{1,2}\p{L}){2,}(?!\p{L})/u;
 const MONTH_WORDS = new Set('january february march april may june july august september october november december jan feb mar apr jun jul aug sep sept oct nov dec'.split(' '));
 const TITLES = new Set('mr mrs ms miss mx dr prof sir dame lady lord rev master mister revd fr sgt capt cpl lt col cllr nurse'.split(' '));
 const STREET_WORDS = [['close', 'cl'], ['lane', 'ln'], ['road', 'rd'], ['street', 'st'], ['avenue', 'ave', 'av'], ['drive', 'dr', 'drv'], ['crescent', 'cres', 'cresc'], ['court', 'ct'], ['gardens', 'gdns'], ['place', 'pl'], ['terrace', 'terr', 'tce'], ['square', 'sq'], ['grove', 'gro'], ['park', 'pk'], ['parade', 'pde'], ['green', 'grn'], ['mount', 'mt'], ['house', 'hse']];
 const STREET = new Map(STREET_WORDS.flatMap((group) => group.map((w) => [w, group])));
+// eslint-disable-next-line security/detect-unsafe-regex -- tried at the start of a listed form only, and no repetition inside repetition can match the same text two ways (words split by an apostrophe or hyphen the letters cannot match).
 const PERSON_FORM = /^(\p{L}{2,}(?:['-]\p{L}+)*) (\p{L}{2,}(?:['-]\p{L}+)*)$/u;
 
 function runLengths(chars) {
@@ -1521,6 +1541,7 @@ function formPattern(form, plural = true, gap = GAP) {
 /** The form with its letters spaced out ("G O R R O W B Y"), or null for a form with digits or fewer than three letters. */
 function spacedPattern(form) {
   const words = normalise(form).split(/\s+/).filter(Boolean);
+  // eslint-disable-next-line security/detect-unsafe-regex -- tried at the start of one word of a listed form only, and no repetition inside repetition can match the same text two ways (letters split by an apostrophe or hyphen the letters cannot match).
   if (!words.length || words.some((w) => !/^\p{L}+(?:['-]\p{L}+)*\.?$/u.test(w))) return null;
   if ([...words.join('')].filter(isAlpha).length < 3) return null;
   const out = words.map((w) => [...w].filter(isAlpha).map(escapeRe).join("[ ]{1,2}(?:['-][ ]{1,2})?"));
@@ -1575,7 +1596,9 @@ function formPrefix(form, firstWordOnly) {
 }
 
 function inDate(text, start, end) {
+  // eslint-disable-next-line security/detect-unsafe-regex -- tried on at most 8 characters.
   if (/^\.?,?\s+(?:the\s+)?\d/.test(text.slice(end, end + 8))) return true;
+  // eslint-disable-next-line security/detect-unsafe-regex -- tried on at most 12 characters.
   return /\d(?:st|nd|rd|th)?(?:\s+of)?\s+$/i.test(text.slice(Math.max(0, start - 12), start));
 }
 
@@ -1612,6 +1635,7 @@ export class NamesIndex {
         const [first, last] = form.split(' ');
         entries.push({ form: `${last} ${first}`, month: false, pattern: formPattern(`${last} ${first}`, false, REVERSED_GAP) });
       }
+      // eslint-disable-next-line security/detect-unsafe-regex -- tried on a listed form only, and no repetition inside repetition can match the same text two ways (letters split by an apostrophe the letters cannot match).
       for (const w of form.match(/\p{L}+(?:'\p{L}+)*/gu) ?? []) {
         const f = w.toLowerCase();
         if ([...w].length >= 4 && !MONTH_WORDS.has(f) && !TITLES.has(f)) {
@@ -1625,8 +1649,10 @@ export class NamesIndex {
     // Longest forms first, so that the longest form wins at any place.
     entries.sort((a, b) => [...b.form].length - [...a.form].length);
     for (const e of entries) {
+      // eslint-disable-next-line security/detect-non-literal-regexp -- formPattern writes each character of the operator's listed form through escapeRe or as a fixed class of its own tables, between fixed parts written here.
       e.full = new RegExp(`^(?:${e.pattern})$`, 'i');
       const spaced = spacedPattern(e.form);
+      // eslint-disable-next-line security/detect-non-literal-regexp -- spacedPattern takes only forms of letters, apostrophes and hyphens, and writes each letter through escapeRe, between fixed parts written here.
       e.spaced = spaced === null ? null : new RegExp(`^(?:${spaced})$`, 'i');
       e.spacedSource = spaced;
     }
@@ -1642,6 +1668,7 @@ export class NamesIndex {
         if (key === 'spaced' && !e.spacedSource) continue;
         const form = [...e.form];
         const prefix = isAlnum(form[0]) ? formPrefix(e.form, key !== 'spaced' && e.firstWordOnly) : '';
+        // eslint-disable-next-line security/detect-non-literal-regexp -- the patterns of formPattern and spacedPattern, which write each character of the operator's listed form through escapeRe or as a fixed class of their own tables.
         const tryForm = { order, re: new RegExp(key === 'spaced' ? e.spacedSource : e.pattern, 'iy'), prefix, lead: isDigit(form[0]) ? 'digit' : 'letter' };
         // A form that starts with a character the copy leaves out is filed under that character.
         const k = prefix || `#${form[0].toLowerCase()}`;
@@ -1654,15 +1681,19 @@ export class NamesIndex {
     this.spacedByPrefix = group('spaced');
     this.searches = entries.filter((e) => [...e.form].filter(isAlpha).length >= 4).map((e) => {
       const f = lowerInPlace(e.form);
+      // eslint-disable-next-line security/detect-non-literal-regexp -- ocrEscape writes each character of the operator's listed form through escapeRe or as a fixed class of OCR_CLASS, and each space as the fixed text given.
       const list = [[new RegExp(ocrEscape(f, '\\s+'), 'uy'), false]];
       if (f.includes(' ')) {
         // The words run together ("idalunn"), or joined as in a user name or web address ("marnie.glasswick").
+        // eslint-disable-next-line security/detect-non-literal-regexp -- ocrEscape writes each character of the operator's listed form through escapeRe or as a fixed class of OCR_CLASS, and each space as the fixed text given.
         list.push([new RegExp(ocrEscape(f, ''), 'uy'), true], [new RegExp(ocrEscape(f, '[._/]'), 'uy'), true]);
       }
       return { letters: [...f].filter(isAlpha).length, month: e.month, list, skel: [...f].filter(isAlnum).map(skelChar).join('') };
     });
+    // eslint-disable-next-line security/detect-non-literal-regexp -- the words of the operator's listed people, each written through escapeRe, between fixed parts written here.
     this.partRe = partWords.size ? new RegExp(`(?<!\\p{L})(?:${[...partWords].sort((a, b) => b.length - a.length).map(escapeRe).join('|')})(?!\\p{L})`, 'giu') : null;
     const words = [...listedWords].sort((a, b) => b.length - a.length).map(escapeRe).join('|');
+    // eslint-disable-next-line security/detect-non-literal-regexp -- the words of the operator's listed names and people, each written through escapeRe, between fixed parts written here.
     this.inWordRe = listedWords.size ? new RegExp(`(?<=[\\p{L}\\p{N}])(?:${words})|(?:${words})(?=[\\p{L}\\p{N}])`, 'iu') : null;
   }
 
@@ -1698,6 +1729,7 @@ export class NamesIndex {
       };
       for (const [k, forms] of byPrefix) {
         if (k.startsWith('#')) {
+          // eslint-disable-next-line security/detect-non-literal-regexp -- the first character of an operator's listed form, written through escapeRe.
           for (const m of text.matchAll(new RegExp(escapeRe(k.slice(1)), 'giu'))) add(m.index, forms);
           continue;
         }
