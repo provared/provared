@@ -1686,7 +1686,8 @@ personal data in its tool's results from the agent (DESIGN.md, 18.6):
   the help desk alone. Every member that decides where the call goes
   must be tested in `when`: one no condition tests could take the value
   elsewhere. Anywhere else the call is refused with a signed denial that
-  names the rule and the kind of data, never the value.
+  names the rule (by a fingerprint of its name), and the agent is told
+  the kind of data; the value is written nowhere.
 - A placeholder this session did not give, or one written differently
   (`[[EMAIL_2]]`, a bracket missing), is refused by a tool whose rule has
   `placeholders`. Brackets alone (`[[1,2],[3,4]]`) and a kind with a
