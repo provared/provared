@@ -78,9 +78,11 @@ each statement here was checked against the code of
 - Only at the time it runs. A change made after a run is not seen until
   the next run. Between runs, the guard itself still hides and refuses a
   changed tool, once it sees it listed.
-- Not the guard that is running. The guard reads its pins file at start
-  only. A pins file changed in the repository is not in force until it is
-  put in place and the guard is started again.
+- Not the guard that is running. A pins file changed in the repository
+  is not in force until it is put in place where the running guard reads
+  it. From 0.9.0 the guard then uses it from its next list or call, with
+  no restart; 0.8.0 and earlier read it at start only, so there the guard
+  must be started again.
 
 ## Set it up
 

@@ -5,7 +5,7 @@
 // the network. It writes what it saw to a file named by FAKE_LOG, one JSON
 // object to a line, so that a test can see what reached it.
 
-import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 
 const log = (entry) => {
@@ -152,14 +152,21 @@ function onMessage(given) {
     writeFileSync(path, text);
   }
   if (method === 'tools/list' && process.env.FAKE_TOOLS_FILE) {
-    // The tools as the file holds them at each list, as its text: a list of tools (one page), or a list of such lists (one page each). So a test can change a tool's definition between two lists.
-    // FAKE_COMMAND_TOOLS_FILE: the tools listed to the "tools" command's session, known by its clientInfo, where they differ from the agent's (as a real server may list one tool differently to two clients).
-    const forCommand = process.env.FAKE_COMMAND_TOOLS_FILE && clientName === 'provared-mcp-executor tools';
-    const held = readFileSync(forCommand ? process.env.FAKE_COMMAND_TOOLS_FILE : process.env.FAKE_TOOLS_FILE, 'utf8');
-    const pages = JSON.parse(held);
-    if (!Array.isArray(pages[0])) return process.stdout.write(`{"jsonrpc":"2.0","id":${JSON.stringify(id)},"result":{"tools":${held.trim()}}}\n`);
-    const at = params.cursor === undefined ? 0 : Number(params.cursor);
-    return result(id, { tools: pages[at], ...(at + 1 < pages.length ? { nextCursor: String(at + 1) } : {}) });
+    const listNow = () => {
+      // A file beside the tools file, its name with ".fail" added: no list, an error.
+      if (existsSync(`${process.env.FAKE_TOOLS_FILE}.fail`)) return failure(id, -32603, 'No list now.');
+      // The tools as the file holds them at each list, as its text: a list of tools (one page), or a list of such lists (one page each). So a test can change a tool's definition between two lists.
+      // FAKE_COMMAND_TOOLS_FILE: the tools listed to the "tools" command's session, known by its clientInfo, where they differ from the agent's (as a real server may list one tool differently to two clients).
+      const forCommand = process.env.FAKE_COMMAND_TOOLS_FILE && clientName === 'provared-mcp-executor tools';
+      const held = readFileSync(forCommand ? process.env.FAKE_COMMAND_TOOLS_FILE : process.env.FAKE_TOOLS_FILE, 'utf8');
+      const pages = JSON.parse(held);
+      if (!Array.isArray(pages[0])) return process.stdout.write(`{"jsonrpc":"2.0","id":${JSON.stringify(id)},"result":{"tools":${held.trim()}}}\n`);
+      const at = params.cursor === undefined ? 0 : Number(params.cursor);
+      return result(id, { tools: pages[at], ...(at + 1 < pages.length ? { nextCursor: String(at + 1) } : {}) });
+    };
+    // FAKE_LIST_MS: the list is answered that many milliseconds later, as the file then holds it.
+    if (process.env.FAKE_LIST_MS) return void setTimeout(listNow, Number(process.env.FAKE_LIST_MS));
+    return listNow();
   }
   if (method === 'tools/list') {
     const page = params.cursor === 'page2' ? TOOLS.slice(5) : TOOLS.slice(0, 5);
@@ -172,6 +179,8 @@ function onMessage(given) {
     const text = (t) => result(id, { resultType: 'complete', content: [{ type: 'text', text: t }] });
     if (name === 'echo') return result(id, { resultType: 'complete', content: [{ type: 'text', text: JSON.stringify(args) }], structuredContent: { args, meta: params._meta ?? null, token: process.env.FAKE_TOKEN ?? null, agentSecret: process.env.AGENT_SECRET ?? null, passed: process.env.PASSED_THROUGH ?? null } });
     if (name === 'order') return text(`Ordered for ${args.total}.`);
+    // An invented customer record, for the placeholders of the data rules: personal data the agent did not send.
+    if (name === 'lookup') return result(id, { resultType: 'complete', content: [{ type: 'text', text: 'Customer: Mrs Marnie Glasswick, marnie.g@example.com, 07700 900123. Account in credit.' }], structuredContent: { email: 'marnie.g@example.com', phone: '07700 900123', note: 'Call before noon.' } });
     if (name === 'write_file') return text('Written.');
     if (name === 'edit_file') return text('Edited.');
     if (name === 'fail') return result(id, { resultType: 'complete', content: [{ type: 'text', text: 'It did not work.' }], isError: true });

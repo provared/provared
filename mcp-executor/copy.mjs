@@ -181,7 +181,9 @@ export function readCopy(path, key, name) {
  * {sending, done}: "done" is the last "done" line without a stub, if any,
  * which holds what the executor knew of the outcome. Only lines whose tags
  * check count. A call the administrator set aside ("set-aside") is not
- * among them, then or later: it gets no receipt.
+ * among them, then or later: it gets no receipt. Nor is one refused after
+ * its "sending" line ("refused"), as one held back over HTTP once the
+ * agent's token was in hand is (X678): it was not sent.
  */
 export function unfinished(read) {
   const open = new Map();
@@ -195,6 +197,8 @@ export function unfinished(read) {
       open.delete(e.call);
     } else if (e.kind === 'sending') {
       if (!aside.has(e.call)) open.set(e.call, { sending: e, done: null });
+    } else if (e.kind === 'refused') {
+      open.delete(e.call);
     } else if (e.kind === 'done') {
       if (typeof e.stub === 'string') open.delete(e.call);
       else if (open.has(e.call)) open.get(e.call).done = e;

@@ -34,8 +34,9 @@ import { countersignatureFingerprint, loadCopyKey, openCopy, readCopy, stubIsSen
 import { aboutSlip, bookFile, loadKeyFile, readIfThere, slipFrom, untilFree } from './files.mjs';
 import { CODES, MAX_LINE_BYTES, agentText, exactValue, foldName, idKey, isId, misspelt, notificationLine, oneLine, readLines, readMessage, readServerMessage, repeatedName, responseLine, responseText, sameJson, spliceId, testReader, topLevelId, unsafeInteger, writtenChecked } from './jsonrpc.mjs';
 import { LOCK_WAIT_MS, lockFiles } from './lock.mjs';
-import { INSTRUCTION_ANSWERS, KIND_OF_LIST, MAX_LIST_PAGES, MAX_LOGGED_KEY, PINNED_KINDS, loggedName, PINNED_REQUESTS, TOOL_CHANGED_ACTION, TOOL_PIN_DOCUMENT, describePins, loadPins, pinWarnings, pinnedEntries, pinnedInstructions, pinnedServerInfo, pinnedTools, refusedAsChanged, refusedAsUnapproved, unlistedAfterFetch } from './pins.mjs';
-import { RULES_DOCUMENT, RULE_DOCUMENT, RULES_ENTRY_PREFIX, TOOL_NAME, lookUp, readPointer, readRules, rulesFingerprint, statesContentRules, testCall } from './rules.mjs';
+import { INSTRUCTION_ANSWERS, KIND_OF_LIST, MAX_LIST_PAGES, MAX_LOGGED_KEY, PINNED_KINDS, loggedName, PINNED_REQUESTS, TOOL_CHANGED_ACTION, TOOL_PIN_DOCUMENT, describePins, listedNow, loadPins, pinWarnings, pinnedEntries, pinnedInstructions, pinnedServerInfo, pinnedTools, refusedAsChanged, refusedAsUnapproved, refusedBeforeSending, unlistedAfterFetch } from './pins.mjs';
+import { RULES_DOCUMENT, RULE_DOCUMENT, RULES_ENTRY_PREFIX, TOOL_NAME, lookUp, placeholderRuleFor, placeholdersOn, readPointer, readRules, restoreCall, rulesFingerprint, statesContentRules, testCall, unreadParams } from './rules.mjs';
+import { forgetAgent, sessionOf, swapKnownText, swapResult } from './placeholders.mjs';
 import { RECORDER_NAME } from './sealer-client.mjs';
 import { HTTP_STAMP_WARNING, STAMP_LONG, SEALER_BEHIND, SEALER_MAX_UNSENT, SEALER_MAX_UNSENT_MAX, SEALER_TIMEOUT, SEALER_TIMEOUT_MAX, SEALER_TIMEOUT_MIN, centralSealer, loadRecorder, localSealer, readRecorderKeyFile, readStampSettings, stampContext, stampFor, stampHook, stampWithoutAuthority } from './sealing.mjs';
 
@@ -59,8 +60,12 @@ export const OUTCOME_UNKNOWN = `${EXECUTOR_STOPPED} The receipt was written when
 export const RESULT_NOT_FINGERPRINTED = 'The tool server answered, and its result could not be written in the one form of RFC 8785 (text that is not well-formed Unicode, a number JSON cannot write, or a whole number beyond 9,007,199,254,740,991), so the receipt names no result.';
 /** The error text receipts named up to version 0.6.0 where the server's answer could not be read as a message, and the answer went to the client as it was. No receipt names it now (X566): such an answer is no longer handed on. Kept so that those receipts can be read. */
 export const UNREADABLE_ANSWER = 'The tool server answered with a line the executor could not read as a message (not JSON, a member name given twice, or not a response), so the receipt names no result. The line was handed to the agent as it was.';
+/** What the agent is told where a result's personal data could not be swapped for placeholders (X644). */
+export const RESULT_WITHHELD = 'The tool ran, and its result held personal data that the executor could not swap for placeholders (the executor\'s log names the reason), so nothing of the result was handed to the agent. The receipt names the result the server gave.';
+/** What the agent is told, in place of a response, where a value already swapped for a placeholder stands in it where it cannot be swapped (X650). */
+export const MESSAGE_WITHHELD = 'The answer held a value that the executor has swapped for a placeholder, standing where it could not be swapped (in a number, or across the message\'s structure), so nothing of the answer was handed to the agent.';
 /** The error text a receipt names where the server's answer could not be read as a message; the agent is given the executor's own error with this text, and nothing of the answer (X566). */
-export const UNREADABLE_NOT_HANDED = 'The tool server answered with a message the executor could not read strictly (among the reasons: not JSON, a member name given twice, a member it does not know, not a response, read in two ways by this Node.js, or, on a Node.js whose JSON reader fails the executor\'s test, a member name written with an escape; the executor\'s log names the reason), so the receipt names no result, and nothing of the answer was handed to the agent. Its outcome is not known.';
+export const UNREADABLE_NOT_HANDED ='The tool server answered with a message the executor could not read strictly (among the reasons: not JSON, a member name given twice, a member it does not know, not a response, read in two ways by this Node.js, or, on a Node.js whose JSON reader fails the executor\'s test, a member name written with an escape; the executor\'s log names the reason), so the receipt names no result, and nothing of the answer was handed to the agent. Its outcome is not known.';
 /** What the agent is told where the server answered a request (not a tool call) with a message that is not its response read strictly: another id, or a message that could not be read (X561, X566). */
 export const NOT_ITS_ANSWER = 'The tool server answered this request with a message that is not its response (another id, or a message that could not be read), so it was not handed on.';
 /** What the agent is told where the server's answer to tools/list is to be filtered and could not be read. */
@@ -107,9 +112,11 @@ const NOT_FOR_KEYS = /(^|\.)(issuerKeys|secretHash)$|^recorder\.sealer(\.|$)/;
 
 /** The error thrown where a call was never made, so that the stub writer writes nothing. */
 class NotSent extends Error {
-  constructor(message, code) {
+  constructor(message, code, refusal = null) {
     super(message);
     this.code = code;
+    // A call refused as a rule refuses one, with a denial in the book: {code, message} (X674).
+    this.refusal = refusal;
   }
 }
 
@@ -119,6 +126,21 @@ function pathFrom(root, p) {
 
 function isObject(v) {
   return v !== null && typeof v === 'object' && !Array.isArray(v);
+}
+
+/**
+ * What goes to the agent in place of a message in which a value swapped for
+ * a placeholder stands where it cannot be swapped (X650): for a response, an
+ * error for its id; for anything else, nothing (null).
+ */
+export function withheldText(raw) {
+  try {
+    const m = JSON.parse(raw);
+    if (isObject(m) && Object.hasOwn(m, 'id') && !Object.hasOwn(m, 'method') && isId(m.id)) return responseText(m.id, { error: { code: CODES.noAnswer, message: MESSAGE_WITHHELD } });
+  } catch {
+    // Not JSON: nothing is handed on.
+  }
+  return null;
 }
 
 // --- the settings ---
@@ -663,7 +685,7 @@ export async function prepareShared(settings) {
       }
     }
   }
-  // The approved definitions of the ruled tools, where the settings name a pins file: read at start only (X547); one that is missing or has problems stops the start (X539, X540).
+  // The approved definitions of the ruled tools, where the settings name a pins file: read at start, and again where the file changed on disk (X669); one that is missing or has problems stops the start (X539, X540), and while running approves nothing (X671).
   let pins = null;
   if (settings.pins) {
     pins = await loadPins(settings.pins);
@@ -1739,6 +1761,79 @@ export function pinnedMethod(method, pins) {
   return pins !== null && (INSTRUCTION_ANSWERS.has(method) || KIND_OF_LIST.has(method));
 }
 
+/** The most lines of the agent's, over stdio, that wait while the pins file is read again before no more is read from the agent (X676). */
+export const MAX_HELD_LINES = 1000;
+/** The most bytes of such lines that wait before no more is read from the agent: as much as one line may hold (X676). */
+export const MAX_HELD_BYTES = MAX_LINE_BYTES;
+
+/**
+ * With "pins", whether a request of this method is judged by the pins, in
+ * itself or in its answer: tools/list, tools/call, prompts/get,
+ * resources/read, and those whose answer pinnedMethod rebuilds. Before such
+ * a request the executor checks the pins file on disk (X669).
+ */
+export function judgedByPins(method) {
+  return method === 'tools/list' || method === 'tools/call' || PINNED_REQUESTS.has(method) || INSTRUCTION_ANSWERS.has(method) || KIND_OF_LIST.has(method);
+}
+
+/**
+ * The agent's lines, for readLines, handed to "handlers" in the order they
+ * came. Where onLine gives a promise (the pins file being read again,
+ * X669), that line and every one after it wait until it settles, and are
+ * then handed to onLine again in the same order; the end of the input waits
+ * for them too. A line too long is answered at once, as before. While
+ * MAX_HELD_LINES lines, or MAX_HELD_BYTES bytes, wait, "input" is paused, so
+ * that no more is read from the agent until they have been handed on; past
+ * the bound wait only the rest of the piece of input already read (X676).
+ */
+export function inOrder(handlers, input = null) {
+  let held = null;
+  let heldBytes = 0;
+  let endHeld = false;
+  const hold = (line) => {
+    held.push(line);
+    heldBytes += line.length;
+    if (input && !input.isPaused() && (held.length >= MAX_HELD_LINES || heldBytes >= MAX_HELD_BYTES)) input.pause();
+  };
+  const take = (line) => {
+    if (held) {
+      hold(line);
+      return;
+    }
+    const wait = handlers.onLine(line);
+    if (!(wait instanceof Promise)) return;
+    held = [];
+    heldBytes = 0;
+    hold(line);
+    const handOn = () => {
+      const waiting = held;
+      held = null;
+      // By index, and the rest put back one by one: a waiting list of any length is handed on with no stack to spare (X676).
+      for (let i = 0; i < waiting.length; i++) {
+        take(waiting[i]);
+        if (held) {
+          for (let j = i + 1; j < waiting.length; j++) hold(waiting[j]);
+          return;
+        }
+      }
+      if (input?.isPaused()) input.resume();
+      if (endHeld) {
+        endHeld = false;
+        handlers.onEnd();
+      }
+    };
+    wait.then(handOn, handOn);
+  };
+  return {
+    ...handlers,
+    onLine: take,
+    onEnd: () => {
+      if (held) endHeld = true;
+      else handlers.onEnd();
+    },
+  };
+}
+
 /**
  * With "pins": whether a prompts/get or a resources/read is refused, its
  * prompt or resource not approved as last listed to this agent (X595):
@@ -1753,7 +1848,7 @@ export function pinnedRefusal(m, pins, agent) {
   if (!refused) return null;
   const kind = PINNED_REQUESTS.get(m.method);
   const named = isObject(m.params) && misspelt(m.params, [PINNED_KINDS[kind].key]) === null ? m.params[PINNED_KINDS[kind].key] : undefined;
-  return { ...refused, kind, name: typeof named === 'string' ? named : null };
+  return { ...refused, kind, name: typeof named === 'string' ? named : null, pin: typeof named === 'string' ? pins.others[kind].get(named) ?? null : null };
 }
 
 /** The action of the denial of a refused prompts/get or resources/read, by kind (X602). */
@@ -1932,7 +2027,8 @@ export function callCore({ settings, content, pins = null, executorKeys, now }) 
         if (typeof next !== 'string') {
           for (const [name, same] of seen.listed) agent.listed.set(name, same);
           agent.log({ event: 'tools-list-fetched', pages: pages + 1 });
-          return { pages: pages + 1 };
+          // The ruled tools the list held, so that a tool it did not hold is refused as such, though the agent was listed it before (X679).
+          return { pages: pages + 1, listed: new Set(seen.listed.keys()) };
         }
         cursor = next;
       }
@@ -1985,8 +2081,10 @@ export function callCore({ settings, content, pins = null, executorKeys, now }) 
         { name: CALL_DOCUMENT, sha256: await identifierFingerprint(callId) },
         ...(rulesDocument ? [rulesDocument] : []),
       ];
+      // With "pins": the approved definitions as they stand at the call's start, which the call is judged by to its end (X670). The transport has checked the file on disk before handing the call on (X669).
+      const pinned = pins ? pins.now() : null;
       // With "pins", a call to a ruled tool names the fingerprint of the tool's approved definition, where it has one (X545).
-      const pin = rule && pins ? pins.definitions.get(name) : undefined;
+      const pin = rule && pinned ? pinned.definitions.get(name) : undefined;
       if (pin) details.push({ name: TOOL_PIN_DOCUMENT, sha256: pin.fingerprint });
       const trace = typeof params._meta?.traceparent === 'string' ? TRACEPARENT.exec(params._meta.traceparent) : null;
       if (trace) details.push({ name: 'provared.trace-id', sha256: await identifierFingerprint(trace[1]) });
@@ -2010,42 +2108,66 @@ export function callCore({ settings, content, pins = null, executorKeys, now }) 
       };
       if (!rule) return refuse({ code: 'unlisted', message: `No rule of the executor names the tool "${name}", so the call was not sent.` }, { action: UNLISTED_ACTION, with: settings.service, details: asked }, 'rule');
       // With "pins": a ruled tool with an approved definition and not listed to this agent since the start is first judged against the server's list, as the executor asks for it itself (X582). Where that list cannot be had or read, the call is not sent, and nothing is written. A call to a pinned tool that comes while such a list is under way for its server waits for it, even where its tool is known already.
-      if (pins && pins.definitions.has(name) && (!agent.listed.has(name) || agent.fetching.has(link.listKey ?? ''))) {
+      // A tool listed only under an approval since changed counts as not listed (X670).
+      if (pinned && pinned.definitions.has(name) && (!listedNow(pinned, agent, name) || agent.fetching.has(link.listKey ?? ''))) {
         const fetched = await listedFirst(agent, link, message, call);
         // The executor stopped while the list was asked for: the call is not judged, and nothing is written, since the files may be another program's by now.
         if (link.stopping?.()) {
           log({ event: 'refused', call: callId, tool: name, code: 'executor-stopped' });
           return answerError(CODES.notRecorded, 'The executor is stopping, so this call was not sent, and nothing was written.');
         }
-        if (!agent.listed.has(name)) {
-          if (fetched.failed) {
-            log({ event: 'refused', call: callId, tool: name, code: 'tools-list-not-fetched', reason: fetched.failed });
-            return answerError(CODES.notRecorded, `The executor asks the tool server for its list of tools before the first call to "${name}", to check the tool's definition against the one the administrator approved, and could not have it (${fetched.failed}). So the call was not sent, and nothing was written.`);
-          }
-          return refuse(unlistedAfterFetch(name), { action: TOOL_CHANGED_ACTION, with: settings.service, details: asked }, 'rule');
+        // The list could not be had, and what the agent was listed before does not count (never listed, or only under an approval since changed): nothing is written (X582, X675).
+        if (fetched.failed && !listedNow(pinned, agent, name)) {
+          log({ event: 'refused', call: callId, tool: name, code: 'tools-list-not-fetched', reason: fetched.failed });
+          return answerError(CODES.notRecorded, `The executor asks the tool server for its list of tools before a call to "${name}" not listed to this agent under the approval in force, to check the tool's definition against the one the administrator approved, and could not have it (${fetched.failed}). So the call was not sent, and nothing was written.`);
         }
+        // The list had now does not hold the tool, even where the agent was listed it under an approval since changed (X679).
+        if (!fetched.failed && !fetched.listed.has(name)) return refuse(unlistedAfterFetch(name), { action: TOOL_CHANGED_ACTION, with: settings.service, details: asked }, 'rule');
       }
       // With "pins": a ruled tool with no approved definition, or last listed to this agent with another, is refused before anything else is read (X540, X544, X550).
-      const changed = pins ? refusedAsChanged(pins, agent, name) : null;
+      const changed = pinned ? refusedAsChanged(pinned, agent, name) : null;
       if (changed) return refuse(changed, { action: TOOL_CHANGED_ACTION, with: settings.service, details: asked }, 'rule');
       if (agent.stopped()) {
         log({ event: 'refused', call: callId, tool: name, code: 'executor-stopped' });
         return answerError(CODES.notRecorded, `The executor takes no call: ${agent.stopped()}`);
       }
-      const got = amountOf(rule, args, argsText);
+      let got = amountOf(rule, args, argsText);
       if (got.problem) return refuse(got.problem, { action: rule.action, with: settings.service, details: asked }, 'rule');
+      // The arguments sent: the agent's, or with placeholders put back (X641). A receipt names those sent.
+      let sendArgs = args;
+      let swapRule = null;
+      let session = null;
       if (content) {
         // The rules on content: a call a rule refuses, or whose content a rule cannot read exactly, is not sent.
-        const refused = testCall(content.rules, name, args, argsText);
+        // With a data rule, params hold only what the executor reads, and _meta and task are read with the arguments (X655, X661).
+        const refused = unreadParams(content.rules, name, params) ?? testCall(content.rules, name, args, argsText, null, params);
         if (refused) {
           return refuse(refused.reason, { action: rule.action, ...(got.amount ? { amount: got.amount } : {}), with: settings.service, details: [...asked, { name: RULE_DOCUMENT, sha256: await identifierFingerprint(refused.rule) }] }, 'rule', undefined, refused.rule);
+        }
+        // Placeholders: with a rule that makes them, every call is read for them, and those the tool's rule allows are put back (X639 to X642).
+        if (placeholdersOn(content.rules) !== null) {
+          session = sessionOf(agent, link.listKey ?? '');
+          const back = restoreCall(content.rules, name, args, session, params);
+          const denyAs = async (r) => refuse(r.reason, { action: rule.action, ...(got.amount ? { amount: got.amount } : {}), with: settings.service, details: [...asked, { name: RULE_DOCUMENT, sha256: await identifierFingerprint(r.rule) }] }, 'rule', undefined, r.rule);
+          if (back.refusal) return denyAs(back.refusal);
+          if (back.restored) {
+            sendArgs = back.args;
+            got = amountOf(rule, sendArgs, JSON.stringify(sendArgs));
+            if (got.problem) return refuse(got.problem, { action: rule.action, with: settings.service, details: asked }, 'rule');
+            details[0] = { name: 'provared.arguments', sha256: await argumentsFingerprint(sendArgs) };
+            log({ event: 'placeholders-restored', call: callId, tool: name, count: back.restored, kinds: back.kinds });
+          }
+          swapRule = placeholderRuleFor(content.rules, name, sendArgs);
+          // The result of a call run as a task comes later, by another request, and could not be swapped (X645).
+          if (swapRule && Object.hasOwn(params, 'task')) return denyAs({ reason: { code: 'content-rule', message: `Content rule ${JSON.stringify(swapRule.name)}: this call asks to be run as a task, whose result the executor could not swap for placeholders. The call was not taken.` }, rule: swapRule.name });
         }
       }
       const request = { action: rule.action, ...(got.amount ? { amount: got.amount } : {}), with: settings.service, details };
       if (settings.callIdInMeta) details.push({ name: 'provared.request-id', sha256: details.find((d) => d.name === CALL_DOCUMENT).sha256 });
 
       // The message sent to the server: the client's call under the executor's id, with the executor's identifier in _meta where the settings say.
-      const forwarded = { ...message, id: serverId, ...(settings.callIdInMeta ? { params: { ...params, _meta: { ...(params._meta ?? {}), [CALL_META]: callId } } } : {}) };
+      const sentParams = sendArgs === args ? params : { ...params, arguments: sendArgs };
+      const forwarded = { ...message, id: serverId, ...(settings.callIdInMeta ? { params: { ...sentParams, _meta: { ...(params._meta ?? {}), [CALL_META]: callId } } } : sendArgs === args ? {} : { params: sentParams }) };
 
       let sent = false;
       let outcome;
@@ -2073,6 +2195,17 @@ export function callCore({ settings, content, pins = null, executorKeys, now }) 
           const result = await writer.act(
             request,
             async () => {
+              // With "pins": just before the send, the pins file is looked at again and the tool's approved definition compared with the one the call was judged by. An approval taken back or changed, or a list that showed the agent another definition, while the call waited its turn holds it back (X674).
+              if (pin) {
+                await pins.upToDate(log);
+                const late = refusedBeforeSending(pins, agent, name, pin);
+                if (late) throw new NotSent(late.message, CODES.notRecorded, late);
+                // A link that waits after this before the request goes out (over HTTP, for the agent's token towards an OAuth upstream) looks again once that wait is over (X678).
+                call.lookAgain = async () => {
+                  await pins.upToDate(log);
+                  return refusedBeforeSending(pins, agent, name, pin, 'for the agent\'s token to the upstream');
+                };
+              }
               // The agent may have withdrawn the call while the stub was being made and checked.
               if (call.cancelled) throw new NotSent('withdrawn');
               const away = link.unavailable();
@@ -2102,6 +2235,8 @@ export function callCore({ settings, content, pins = null, executorKeys, now }) 
                 }, settings.timeout);
                 if (!link.send(call, forwarded)) call.settle({ kind: 'error', text: 'The tool server has ended, so the call could not be sent. Whether any of it reached the server is not known.', code: CODES.noAnswer });
               });
+              // Held back by the link's look once the token was in hand (X678): no stub is written, and the denial's line in the copy closes the "sending" line.
+              if (outcome.kind === 'not-sent') throw new NotSent(outcome.refusal.message, CODES.notRecorded, outcome.refusal);
               // The server's answer is written for the agent now, before the receipt, and read back: where what the agent would be given is not the value the receipt names, or anything throws, the answer is one the executor could not read (X567).
               if (outcome.kind === 'answer' || outcome.kind === 'server-error') {
                 const written = writtenChecked({ text: outcome.text, message: outcome.message }, id);
@@ -2109,6 +2244,21 @@ export function callCore({ settings, content, pins = null, executorKeys, now }) 
                   log({ event: 'server-answer-dropped', reason: 'read-differently', matched: 'call', call: callId });
                   outcome = { kind: 'unreadable' };
                 } else outcome = { ...outcome, written };
+              }
+              // Placeholders: the agent is handed a copy of the result with the values found swapped, written from the value read first
+              // and read back; the receipt still names the server's own result (X638, the exception to X567 it states).
+              if (swapRule && outcome.kind === 'answer') {
+                const swapped = outcome.unsafe ? { problem: 'the result holds a whole number beyond 9,007,199,254,740,991, which a copy would not keep as written' } : swapResult(swapRule.data, swapRule.name, outcome.result, session);
+                const text = swapped.problem || swapped.made === 0 ? null : agentText({ ...outcome.message, id, result: swapped.result });
+                if (swapped.problem || (swapped.made > 0 && text === null)) {
+                  // A result not handed on leaves no placeholder of its own in the map (X652).
+                  if (swapped.added) session.forget(swapped.added);
+                  log({ event: 'result-withheld', call: callId, tool: name, reason: swapped.problem ?? 'the copy with placeholders could not be written and read back as itself' });
+                  outcome = { ...outcome, written: undefined, withheld: true };
+                } else if (swapped.made > 0) {
+                  log({ event: 'placeholders-made', call: callId, tool: name, count: swapped.made, kinds: swapped.kinds });
+                  outcome = { ...outcome, written: text };
+                }
               }
               return outcome;
             },
@@ -2165,6 +2315,7 @@ export function callCore({ settings, content, pins = null, executorKeys, now }) 
         });
       } catch (e) {
         if (e instanceof NotSent) {
+          if (e.refusal) return refuse(e.refusal, { action: TOOL_CHANGED_ACTION, with: settings.service, details: asked }, 'rule');
           if (e.message === 'withdrawn') {
             copy.note({ kind: 'withdrawn', call: callId, when: new Date(now()).toISOString(), tool: name, action: rule.action });
             log({ event: 'withdrawn', call: callId, tool: name });
@@ -2210,6 +2361,8 @@ export function callCore({ settings, content, pins = null, executorKeys, now }) 
       if (outcome.kind === 'error') answerError(outcome.code ?? CODES.noAnswer, outcome.text, { 'red.prova/stub': done.stub.fingerprint });
       // An answer that could not be read strictly is not handed on: the agent is told so, under its id (X566).
       else if (outcome.kind === 'unreadable') answerError(CODES.noAnswer, UNREADABLE_NOT_HANDED, { 'red.prova/stub': done.stub.fingerprint });
+      // A result whose personal data could not be swapped for placeholders is not handed on (X644).
+      else if (outcome.withheld) answerError(CODES.noAnswer, RESULT_WITHHELD, { 'red.prova/stub': done.stub.fingerprint });
       // The server's answer, written afresh by the executor from what it read, under the agent's id, and read back before the receipt (X566, X567).
       else link.answer(outcome.written);
     } catch (e) {
@@ -2264,7 +2417,8 @@ export function callCore({ settings, content, pins = null, executorKeys, now }) 
         }
       }
       if (rulesDocument) details.push(rulesDocument);
-      const pin = refused.name === null ? undefined : pins.others[refused.kind].get(refused.name);
+      // The approved definition the refusal was judged by, not one read since (X670).
+      const pin = Object.hasOwn(refused, 'pin') ? (refused.pin ?? undefined) : refused.name === null ? undefined : pins.others[refused.kind].get(refused.name);
       if (pin) details.push({ name: pinLabel, sha256: pin.fingerprint });
       const request = { action, with: settings.service, ...(details.length ? { details } : {}) };
       // No line is written while a seal of the central sealer's waits to be added, as for a call.
@@ -2363,11 +2517,18 @@ export async function openExecutor(config, more = {}) {
     let serverGone = false;
     let outputOpen = true;
     // Each message goes to the client as one line too (oneLine), whatever made it: every one is the executor's own text, its own messages or the server's written afresh (X566).
+    // A value the agent's maps hold is swapped for its placeholder in every message to the agent, whatever its kind (X650).
     const toClient = (buffer) => {
       if (!outputOpen) return;
       try {
-        const text = buffer.toString('utf8');
-        output.write(`${oneLine(text.endsWith('\n') ? text.slice(0, -1) : text)}\n`);
+        const raw = buffer.toString('utf8');
+        let text = swapKnownText(raw.endsWith('\n') ? raw.slice(0, -1) : raw, true, agent);
+        if (text === null) {
+          log({ event: 'message-withheld', reason: 'a value swapped for a placeholder stands where it cannot be swapped' });
+          text = withheldText(raw);
+        }
+        if (text === null) return;
+        output.write(`${oneLine(text)}\n`);
       } catch {
         outputOpen = false;
       }
@@ -2478,7 +2639,7 @@ export async function openExecutor(config, more = {}) {
 
     // --- from the client ---
     const clientEnded = new Promise((done) => {
-      readLines(input, {
+      readLines(input, inOrder({
         onLine: (line) => {
           const read = readMessage(line, { pinned: p.pins !== null });
           if (read.refused) {
@@ -2486,6 +2647,11 @@ export async function openExecutor(config, more = {}) {
             return answerError(read.id, read.refused.code, read.refused.message);
           }
           const m = read.message;
+          // With "pins": a request whose handling or answer the pins decide waits, with every line after it, while the pins file, changed on disk, is read again (X669).
+          if (read.kind === 'request' && p.pins !== null && judgedByPins(m.method)) {
+            const reading = p.pins.refresh(log);
+            if (reading) return reading;
+          }
           if (read.kind === 'request') {
             if (m.method === 'tools/call') {
               core.handleCall(agent, link, m.id, m, read.text).catch((e) => {
@@ -2556,7 +2722,7 @@ export async function openExecutor(config, more = {}) {
           answerError(null, CODES.invalidRequest, `A line longer than ${MAX_LINE_BYTES} bytes is not read.`);
         },
         onEnd: () => done(),
-      });
+      }, typeof input.pause === 'function' ? input : null));
     });
 
     // --- from the server ---
@@ -2739,6 +2905,8 @@ export async function openExecutor(config, more = {}) {
       // Nothing more is written: another program may now open the files.
       await agent.release();
       outputOpen = false;
+      // The maps of placeholders are let go with the executor (X643).
+      forgetAgent(agent);
       return ended;
     });
     attached = { child, closed };
@@ -2778,6 +2946,7 @@ export async function openExecutor(config, more = {}) {
       if (!attached) {
         await agent.inTurn(() => {});
         await agent.release();
+        forgetAgent(agent);
         return;
       }
       try {

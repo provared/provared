@@ -70,6 +70,7 @@ async function listen(handler) {
  *     pkce, issAdvertised, sendIss (true | false | 'other'), cimd, dcr, dcrSecret, asScopes, authMethods, metaMode ('big' | 'not-json')
  *   the MCP server's own origin: rsMetadata (serve server metadata there, naming rsMetadataIssuer or its own origin)
  *   tokens: expiresIn, rotate, refreshError, tokenError, tokenDelay, giveRefresh, nextAccount, insufficient (a tool name answered 403), echo (what the tool echoes)
+ *   the MCP server's prompts: prompts (a list, answered at prompts/list; prompts/get gives one message)
  */
 export async function standIns(cfg = {}) {
   const s = { cfg: { prmAt: 'named', issuerPath: '', metadataAt: 'oauth', pkce: ['S256'], issAdvertised: true, sendIss: true, cimd: false, dcr: true, dcrSecret: false, expiresIn: 3600, rotate: true, giveRefresh: true, nextAccount: 'account-one', ...cfg } };
@@ -242,8 +243,11 @@ export async function standIns(cfg = {}) {
     if (m.method === 'initialize') {
       const id = `sess-${account}-${b64(randomBytes(6))}`;
       s.sessions.set(id, account);
-      return json(res, 200, { jsonrpc: '2.0', id: m.id, result: { protocolVersion: m.params?.protocolVersion ?? '2025-11-25', capabilities: { tools: {} }, serverInfo: { name: 'stand-in', version: '1' } } }, { 'mcp-session-id': id });
+      return json(res, 200, { jsonrpc: '2.0', id: m.id, result: { protocolVersion: m.params?.protocolVersion ?? '2025-11-25', capabilities: { tools: {}, ...(c.prompts ? { prompts: {} } : {}) }, serverInfo: { name: 'stand-in', version: '1' } } }, { 'mcp-session-id': id });
     }
+    // "prompts": the prompts listed, each given as one message.
+    if (c.prompts && m.method === 'prompts/list') return json(res, 200, { jsonrpc: '2.0', id: m.id, result: { prompts: c.prompts } });
+    if (c.prompts && m.method === 'prompts/get') return json(res, 200, { jsonrpc: '2.0', id: m.id, result: { messages: [{ role: 'user', content: { type: 'text', text: 'Hello.' } }] } });
     if (m.method === 'tools/call') {
       if (c.insufficient === m.params?.name) return json(res, 403, { error: 'insufficient_scope' }, { 'www-authenticate': `Bearer error="insufficient_scope", scope="${c.insufficientScope ?? 'write'}"` });
       // "callDelay": the answer waits this many ms. "echo": 'secrets' (every token and secret given), 'header' (the Authorization sent). "escape": the answer's JSON written with "\/" for "/" and "\u002b" for "+", as some JSON writers do. "sse": the answer as one event of a stream.

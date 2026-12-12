@@ -1540,6 +1540,183 @@ The rule writer has to know the tool: which argument carries the whole new
 content, under which name the path is given, and which other tools reach
 the same file.
 
+### Rules on personal data and secrets
+
+From version 0.9.0, not yet released. A rule may carry `data` in place
+of `content` and `test`. It runs detectors of personal data and secrets
+over the call's arguments and its `_meta`, and refuses the call where
+one finds something (DESIGN.md, section 18):
+
+```json
+{
+  "name": "no personal data in an email",
+  "tool": "send_email",
+  "when": { "pointer": "/to", "matches": "*@example.org" },
+  "data": {
+    "find": ["email", "uk-phone", "card", "iban", "secret", "names", "values"],
+    "pointers": ["/subject", "/body"],
+    "allow": ["help@example.org"],
+    "people": ["Marnie Glasswick"],
+    "values": ["Hollow Oak", "1284.17"]
+  }
+}
+```
+
+- `find`: the detectors to run, each named once: `email`, `uk-phone`,
+  `card` (with the Luhn check), `iban` (with its check),
+  `uk-sort-code-account`, `bank-details`, `uk-ni`, `nhs` (with its check
+  digit), `uk-postcode`, `uk-postcode-district` (only with a label such
+  as "postcode" or "area" near it), `uk-utr`, `passport`,
+  `driving-licence`, `vehicle-registration`, `date-of-birth` (with a
+  label such as "born" or "DOB"), `reference` (a number after a label
+  such as "account no"), `long-number` (6 digits or more),
+  `title-name` ("Mrs Glasswick"), `secret` (a password, PIN, one-time
+  code, key or recovery phrase given in the text), `names`, `values`,
+  `sensitive-words` (wording about health or children), `web-address`,
+  `instruction` (wording addressed to an AI), `order-to-act` (an order
+  to contact someone, send something or open a link, at the start of a
+  sentence) and `hidden-text` (characters that cannot be seen).
+  `long-number`, `bank-details` and `order-to-act` are broad: they are
+  for a tool whose arguments should hold no such thing.
+- `pointers` (optional): 1 to 64 JSON Pointers to read; without it, the
+  whole of the arguments. Every text, member name and number is read,
+  and JSON held as text is read as its value, to 4 layers, as strictly
+  as the arguments: a name given twice, or JSON a fifth layer down, is
+  refused as `content-unreadable`. The call's `_meta` and `task` are
+  read too, within the same limit. Of `task`, every value and member
+  name. Of `_meta`, every value and member name, but: of a name the
+  protocol keeps for itself (one ending in `modelcontextprotocol/…` or
+  `mcp/…`, with or without a prefix) only the label before and the whole
+  of what follows the slash, each as one text
+  (`io.modelcontextprotocol/protocolVersion` is read as `io` and
+  `protocolVersion`, `mcp/4111.1111.1111.1111` as `4111.1111.1111.1111`); the names `traceparent` and `red.prova/call-id`
+  are not read, though their values are; and a `traceparent` written
+  exactly as W3C Trace Context writes one is read only as those of its
+  two ids that are digits alone, read as numbers. Where a data rule
+  names a tool, a call whose `params` hold any member but `name`,
+  `arguments`, `_meta` and `task` is refused.
+- `allow` (optional): up to 256 exact values that pass, compared in small
+  letters with spaces taken out, as written and as the detectors find
+  them: `help@example.org` also lets `HELP@example.org` through.
+- `names` and `people` (optional, with `names` in `find`): up to 256
+  names to find, case ignored, however they are joined, spaced or
+  misspelt by a scan. A name in `people` is also found surname first,
+  with a middle initial, and by one of its words of four letters or more
+  standing alone with a capital.
+- `values` (optional, with `values` in `find`): up to 256 of your own
+  values, each with 4 letters and digits or more, found wherever their
+  letters and digits are, in small letters: `1284.17` is found in
+  `£1,284.17` and `1 2 8 4 . 1 7`. List each form that matters: `86.4`
+  is not found for `86.40`.
+
+Every detector reads the text after look-alike letters, invisible
+characters, accents, odd dashes and odd spaces are written plainly, and
+the number detectors read it again with O, o, I and l among digits taken
+as digits. A refusal is a content rule's: the code `content-rule`, a
+signed denial, and a message that names the rule and the kinds found,
+never the value: `Content rule "no personal data in an email": the
+arguments at "/body" hold an email address, which the rule does not let
+this call send.` The value is not written to the log, the copy or the
+denial. Names, people and values are in the rules file only.
+
+Limits: a rule reads at most 65,536 characters of a call, and a call with
+more is refused as `content-unreadable`; at most 4 data rules may name
+one tool. The detectors judge wording: they can miss a value written in
+an unusual way, and they do not decode base64, percent escapes or HTML
+entities. Names and values are found only from your lists. Measured on
+95 invented outgoing requests, 70 that leak and 25 that do not
+(DESIGN.md, 18.5), with the set's names, people, amounts and dates
+listed: a data rule with every detector on the two fields written freely
+refused 45 of the 70; with `oneOf` rules on the request's kind and
+region as well, 50; neither refused any of the 25. With no lists the
+data rule refused 27. Over the whole of the arguments, every detector
+refused 62 of the 70, and 11 of the 25 as well. None of 140 ordinary
+sentences was refused.
+
+### Placeholders for personal data in tool results
+
+From version 0.9.0, not yet released. A data rule may also keep
+personal data in its tool's results from the agent (DESIGN.md, 18.6):
+
+```json
+"placeholders": {
+  "find": ["email", "uk-phone", "names"],
+  "restore": {
+    "at": ["/subject", "/body"],
+    "when": [
+      { "pointer": "/to", "oneOf": ["help@example.org"] },
+      { "pointer": "/cc", "absent": true },
+      { "pointer": "/bcc", "absent": true }
+    ]
+  }
+}
+```
+
+- The agent is handed the tool's results with the values these
+  detectors find swapped for a placeholder such as
+  `[[EMAIL-2-k3f9xqab]]`; one value has one placeholder. The detectors
+  are those whose finds have a place in the text: `email`, `uk-phone`,
+  `card`, `iban`, `uk-sort-code-account`, `uk-ni`, `nhs`, `uk-postcode`,
+  `uk-postcode-district`, `uk-utr`, `passport`, `driving-licence`,
+  `vehicle-registration`, `date-of-birth`, `reference`, `long-number`,
+  `title-name` and `names`. One rule at most may have `placeholders`
+  for one tool.
+- Once a value has a placeholder, it is swapped for it in every message
+  the executor hands that agent, from any tool: results, protocol errors,
+  notifications and the events of a stream. Only the agent's own maps
+  are searched. Small and capital letters are alike, each letter lowered
+  on its own (`Σ`, `σ` and `ς` are one). Where the value stands inside a
+  longer word or as a JSON number, overlaps another known value, or is
+  written, whole or in part, with JSON's escapes (`@`, `\/`) or HTML
+  character references (`&#64;`, `&#x40;`, `&amp;`, and the named ones of
+  HTML 4.01 for letters and punctuation, such as `&euml;`, `&rsquo;` and
+  `&shy;`), the message is not handed on; a response becomes an error
+  saying so. So is a message of more than 1,048,576 characters, once the
+  agent's maps hold a value. The named references HTML5 adds are not read.
+- The map from placeholder to value is kept in memory only, for that
+  agent and that session, and is never written: not to the log, the
+  executor's copy file, the book or a denial. It is let go when the
+  executor stops. Over HTTP, an agent's requests with no session share
+  one map. One agent's maps hold at most 262,144 characters of values.
+- A placeholder in a later call is put back only where the called
+  tool's rule has `restore`, the placeholder stands at or under one of
+  its `at` pointers, its kind is one the rule swaps, and every condition
+  of `restore.when` holds on the arguments as they would be sent. The
+  example lets an address go into the subject or body of a message to
+  the help desk alone. Every member that decides where the call goes
+  must be tested in `when`: one no condition tests could take the value
+  elsewhere. Anywhere else the call is refused with a signed denial that
+  names the rule and the kind of data, never the value.
+- A placeholder this session did not give, or one written differently
+  (`[[EMAIL_2]]`, a bracket missing), is refused by a tool whose rule has
+  `placeholders`. Brackets alone (`[[1,2],[3,4]]`) and a kind with a
+  number (`NHS111`) are ordinary text.
+- The receipt names the result or error the server gave, and the
+  arguments as sent, with the values put back; where a result or error
+  is not handed on, the receipt still names what the server gave. The agent's view, with placeholders,
+  is in no record: the book cannot show what the agent was handed, only
+  the rules file whose fingerprint each receipt names says that values
+  were swapped.
+- A result that cannot be swapped is not handed on: a value in a member
+  name or a number, a listed person's name or one-word name inside a
+  longer word, a name split between two texts, a value written, whole or
+  in part, with escapes or character references, more than 262,144
+  characters of text,
+  maps that would hold more than their limit, or anything that goes
+  wrong while it is swapped. JSON held as text in a result is read as
+  its value and written again as JSON. The agent is told the tool ran and nothing
+  of its result was handed on, and the placeholders made for it are let
+  go.
+
+Limits: only what the detectors find, and values already swapped written
+as they were swapped, capitals aside, are swapped; base64, percent
+escapes, other HTML references and values broken by markup are not
+written out, so a value so written is not found; prompts and resources
+are not read; a call to the tool that asks to be run as a task is
+refused, since its result would come by another request; and a call to
+a tool with no rule, passed on under `unlisted: "forward"`, is not read
+for placeholders.
+
 ## Pinned tools
 
 The executor lets a call through by the tool's name. What the agent's
@@ -1643,8 +1820,9 @@ What it does:
   other refusals, with `red.prova/refused` set to `tool-changed`. The
   memory is lost at a restart.
 - A call to a ruled tool that has an approved definition and was not
-  listed to that agent since the start (a client may call straight
-  after it reconnects, before it lists again) is judged against a list
+  listed to that agent since the start, or only under an approval since
+  changed (a client may call straight after it reconnects, before it
+  lists again) is judged against a list
   the executor asks for itself. It sends a `tools/list` of its own,
   under its own id, to the server the call would go to: the stdio
   server, the session's local program, or the upstream with the call's
@@ -1676,6 +1854,48 @@ What it does:
   9,007,199,254,740,991 (whole, or with a fraction or an exponent, such as
   `9007199254740992.0` or `1e300`), is not `version` 1, has another member at its top
   level, or is over 4 MiB, stops the start.
+- From 0.9.0, the running executor uses the pins file as it stands on
+  disk. Before each `tools/list`, `tools/call`, `prompts/list`,
+  `prompts/get`, `resources/list`, `resources/read`,
+  `resources/templates/list`, `initialize` and `server/discover` from an
+  agent, it looks at the file's size, times of change and file number,
+  without reading it, and reads it again where any of them changed. So an
+  approval takes effect from the next list or call, with no restart and
+  no signal. While it reads, that request waits (on stdio, with every
+  message after it; over HTTP, with that agent's later messages), and
+  where the file changed again meanwhile, it is read again before the
+  request goes on. On stdio, while 1,000 messages, or 16 MiB of them,
+  wait, the executor reads no more from the agent until they have been
+  handled. A call to a pinned tool is checked again just before it is
+  sent: where its approval was taken back or changed, or a list showed
+  the tool changed, while it waited its turn (behind a slow call, say), it
+  is not sent, and is refused with a denial in the book. Through OAuth
+  towards the upstream, a call, a `prompts/get` or a `resources/read` is
+  judged again once the agent's token is in hand, since renewing it may
+  take a while, the first time and again after the upstream's 401; one
+  whose approval was taken back or changed meanwhile is not sent, and is
+  refused in the same way. Where the pins file cannot be read at that
+  moment, nothing is approved, and the words of the refusal say the file
+  could not be read. The log
+  says `pins-read`, with the file's fingerprint (as `keys` prints it),
+  each time it reads a changed file; over HTTP, on the line of the agent
+  whose request found the change.
+- While the executor runs, a pins file that is missing, empty, cannot be
+  opened for 2 seconds of trying, or fails any of the checks above
+  approves nothing: every ruled tool is hidden and refused, and every
+  instruction, server title and description, prompt and resource held
+  back, as with a pins file that approves none. It never falls back to
+  no pinning. The log says `pins-not-read`, with the reason, once for each
+  change of the file. A file that was read and failed a check is used
+  again once it changes and can be read. A file that could not be opened
+  (held by another program, say) is tried again, with one quick open, at
+  the first request a second or more after the last try, and is used
+  once it can be opened, whether or not it changed. The command writes the file by renaming a whole new
+  file over it, so the executor reads either the old file or the new one,
+  whole. Edit the file by hand the same way (write a new file, then
+  rename it over the old one): an edit made in place can be caught half
+  written, and every pinned tool is then hidden from the lists made until
+  it is finished.
 - `check` reports `pins`: the path, how many definitions are approved
   (`approved`), the ruled tools with none (`notApproved`) and the entries
   for tools that `tools` does not name (`notRuled`). `keys` prints the
@@ -1735,8 +1955,11 @@ fingerprint. It keeps every other entry,
 and writes to a temporary file of a name of its own, flushed to the
 disk and with the old file's mode, then renamed over the old file. Where
 the pins file changed while the command ran, nothing is written and it
-says so. The executor reads the pins file at start only:
-restart it after approving.
+says so. A running executor uses what was written from its next list or
+call, with no restart (see above). Where the settings name
+`upstream.oauth`, the command is refused while the executor runs (the
+lock above): approve from the seen file (below), which reaches no tool
+server and may run beside it, or stop the executor to run the command.
 
 To run the command without `--approve` in continuous integration (CI), on
 a schedule and on each pull request, see
@@ -1789,9 +2012,10 @@ it from the agent):
    to it are refused (for two clients of one agent, while the last list
    to that agent hid it: the executor remembers lists for each agent,
    not each session).
-4. Restart the executor, then have the agent list its tools again: a
-   client that keeps its own copy of the list shows the tool only once
-   it lists again.
+4. Have the agent list its tools again. The running executor uses the
+   approval from its next list or call, with no restart; a client that
+   keeps its own copy of the list shows the tool only once it lists
+   again.
 
 What it does not do:
 
@@ -1832,7 +2056,40 @@ What it does not do:
 - Where one tool is listed on two pages, the executor judges each page
   and keeps what the last page listed for the calls; the command does
   not approve such a tool.
-- Approving needs a restart.
+- An approval written while the executor runs reaches the agent only
+  through the executor's next answers: the executor sends no
+  notification of its own that the list changed. A tool the executor hid
+  from a session is shown at the agent's next `tools/list`; a client that
+  keeps its copy of the list does not show it until it lists again. A
+  call to it before then is judged against a list the executor asks the
+  tool server for itself, as for a first call, and is taken where the
+  server lists the definition now approved. Instructions and the
+  server's title and description approved while a session is open reach
+  the agent only in the next answer to `initialize` or
+  `server/discover`, so in practice in its next session. A prompt or
+  resource whose approval changed is refused until the agent lists the
+  prompts or resources again.
+- What the agent was last listed counts only under the approval it was
+  judged by. After an approval changes, a call to that tool is judged
+  against a fresh list, so an approval taken back holds the tool back
+  from the next call, and calls already waiting their turn, or waiting
+  for the agent's token to an OAuth upstream, are refused as they would
+  be sent. Tools whose approved definition did not change
+  keep what was listed.
+- A list, `initialize` or `server/discover` asked for before an approval
+  is taken back and answered after it, with no other request between, is
+  judged by the approval as last read, so the agent may be shown what
+  was just taken back; calls to it are still refused.
+- A file written in place twice within one step of the file system's
+  clock, to the same size, is not seen as changed until its next change.
+  NTFS stores these times to 100 nanoseconds, but its clock moves in
+  steps: measured on Windows 10, 1 millisecond as a rule and 15.6
+  milliseconds or more at times, so a second same-size write in place
+  straight after the first was missed more often than not; on a Windows
+  folder shared into a Linux container, 7 milliseconds as a rule. A file
+  put in place by a rename, as the command does, was never missed: on
+  Windows it has a new file number, and on Linux, which may give it the
+  number of the file it replaced, its times tell the two apart.
 - The permission does not state the pins: the person signs which actions
   the agent may take, and the pins are the administrator's settings, as
   `tools` is.
@@ -1847,7 +2104,7 @@ What it does not do:
 - Nothing is kept in the seen file for a tool listed twice, or for a
   definition with a number beyond 9,007,199,254,740,991: neither can be
   approved. An entry stays after it is approved, shown as `same`, until
-  the restarted executor lists the tool to that agent as approved.
+  the executor next lists the tool to that agent as approved.
 - An entry left out at a bound, or lost with a seen file that could not
   be read, is kept again only when the tool is listed to that agent with
   another definition, or as approved and then otherwise again, or after
@@ -1856,7 +2113,8 @@ What it does not do:
 - The executor writes the seen file from what it holds in memory. Where
   several executors share one pins file (stdio executors started from
   the same settings), the file holds only the entries of the one that
-  wrote it last.
+  wrote it last. Each of them checks the pins file on its own, so an
+  approval reaches every one of them at its own next list or call.
   A seen file changed or moved away by hand while the executor runs is
   written over at its next write: stop the executor first.
 
@@ -1905,7 +2163,8 @@ of what this sub-section describes.
   with no denial for the rest of the hour. The name and URI fingerprints
   hide nothing from someone who can guess them; the log's `refused` line
   gives the name or URI itself, which the book and the copy do not. After
-  a restart, have the client list its prompts and resources again.
+  a restart, and after approving a prompt or resource while the executor
+  runs, have the client list its prompts and resources again.
 - `prompts/list`, `prompts/get`, `resources/list`, `resources/read` and
   `resources/templates/list` written in other capitals (`Prompts/Get`)
   are refused with -32600; so is `server/discover` in other capitals,
@@ -1984,6 +2243,13 @@ logged (`server-line-failed`, `server-event-failed`,
 `server-answer-failed`) and that message goes no further; over HTTP a
 call is then answered 1002, and another request gets the executor's own
 error, or the end of its stream where events had begun.
+
+One exception, from version 0.9.0, with a content rule that makes
+placeholders: the agent may then be handed a copy with values swapped
+for placeholders, which is not the value the receipt names; the copy is
+itself written and read back as above. This holds for the results of a
+tool whose rule has `placeholders`, and for any message once a value has
+a placeholder ("Placeholders for personal data in tool results").
 
 The check is needed because the JSON reader of some Node.js releases
 (found in every Node.js 24 tried up to 24.22.0, and in 25.9.0; see
@@ -2223,7 +2489,10 @@ the call was sent, and its countersignature is dated at the restart, so a
 reader sees the two times apart. Where the call was sent under another
 permission than the one now in force, the executor writes no receipt by
 itself: the call waits for the administrator (see "A call sent under a
-permission no longer in force").
+permission no longer in force"). A call held back over HTTP once the
+agent's token for an OAuth upstream was in hand (see "Pinned tools") has a
+`refused` line after its `sending` line: it was not sent, and gets no
+receipt.
 
 Where the book already holds a receipt for such a call (the executor
 stopped after the book took it and before the copy said so), that receipt

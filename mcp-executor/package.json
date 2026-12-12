@@ -54,6 +54,8 @@
     "jsonrpc.mjs",
     "files.mjs",
     "rules.mjs",
+    "detect.mjs",
+    "placeholders.mjs",
     "pins.mjs",
     "tools-command.mjs",
     "sealing.mjs",

@@ -307,7 +307,7 @@ test('the command: shows the instructions, prompts, resources and resource templ
   const some = await command(['tools', '--config', w.configPath, '--approve-instructions', '--approve-prompt', 'greet', '--approve-resource', README.uri, '--approve-template', LOGS.uriTemplate, '--approve-prompt', 'nothing'], w.folder);
   assert.equal(some.code, 0, some.out + some.err);
   assert.match(some.out, /^Refused: prompt "nothing" is not given by the tool server, so there is nothing to approve\.$/m);
-  assert.match(some.out, /^Approved, and written to .*: instructions \(.*\), prompt "greet" \(.*\), resource "file:\/\/\/readme\.txt" \(.*\), resource template "file:\/\/\/logs\/\{day\}\.txt" \(.*\)\. The executor reads the pins file at start only: restart it\.$/m);
+  assert.match(some.out, /^Approved, and written to .*: instructions \(.*\), prompt "greet" \(.*\), resource "file:\/\/\/readme\.txt" \(.*\), resource template "file:\/\/\/logs\/\{day\}\.txt" \(.*\)\. A running executor uses it from its next list or call\.$/m);
   assert.deepEqual(JSON.parse(readFileSync(w.pinsFile, 'utf8')), { version: 1, tools: { echo: ECHO }, ...APPROVED });
   // Approved already; the others still new; a change shown member by member.
   w.setOffer({ ...OFFER, instructions: STEERED, prompts: [{ ...GREET, title: 'Greet, changed' }, SUMMARY] });
@@ -512,8 +512,10 @@ test('stdio: an entry with a second name in other capitals, or with a number bey
     // The reader refuses params with two names that differ only in capitals; the check itself refuses them too, should the reader ever let them by.
     assert.equal((await w.client.request('prompts/get', { name: 'greet', Name: 'summary' })).error.code, -32600);
     assert.equal(seenMethod(w, 'prompts/get').length, 0);
-    const agent = { pinned: new Map([['prompt\ngreet', true]]) };
-    const pins = { others: { prompt: new Map([['greet', { definition: GREET, fingerprint: 'x' }]]), resource: new Map(), template: new Map() } };
+    // What was listed is remembered with the approved definition it was judged against (X670).
+    const pin = { definition: GREET, fingerprint: 'x' };
+    const agent = { pinned: new Map([['prompt\ngreet', { pin, same: true }]]) };
+    const pins = { others: { prompt: new Map([['greet', pin]]), resource: new Map(), template: new Map() } };
     assert.equal(refusedAsUnapproved('prompts/get', { name: 'greet' }, pins, agent), null);
     assert.match(refusedAsUnapproved('prompts/get', { name: 'greet', Name: 'summary' }, pins, agent).message, /names no prompt by a "name" the executor can read/);
   } finally {

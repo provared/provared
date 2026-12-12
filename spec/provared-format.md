@@ -2192,10 +2192,10 @@ exactly this text, in UTF-8:
 | `provared.trace-id` | The trace-id of the W3C Trace Context `traceparent` header that the agent's side sent, exactly as sent. That standard writes it as 32 lower-case hexadecimal characters; this format does not check the form, and a checker cannot |
 | `provared.request-id` | An identifier that the agent's side chose and sent with the call, exactly as sent |
 | `provared.event-id` | An identifier that the platform gave for the call, exactly as it gave it |
-| `provared.error` | The error text that the agent's software was given, exactly as given |
+| `provared.error` | The error text of the call's outcome, exactly as written: the error the tool or its server gave, as given or in a text that holds it whole, or a text from whoever writes the stub where there is none to give (no answer, an answer not read). Where the agent's software is handed a changed copy or nothing (from version 0.9.0 of the MCP executor, values swapped for placeholders, or the answer withheld), it is still the error the server gave, not the copy |
 | `provared.tool-name` | The name of the tool, exactly as the agent's software called it: the name the tool server, the framework or the model knows it by, which is not the action name of the slip (several tools may be one action) |
 | `provared.tool-call-id` | The identifier that the model gave the tool call, exactly as the agent's software received it (such as the `id` of a tool call in the model's answer) |
-| `provared.tool-result` | The tool's result, written in the one form of RFC 8785, as the arguments are: the whole value the tool gave back to the agent's software. Never the result itself |
+| `provared.tool-result` | The tool's result, written in the one form of RFC 8785, as the arguments are: the whole value the tool gave back. Where the agent's software is handed a changed copy (from version 0.9.0 of the MCP executor, values swapped for placeholders), it is still the value the tool gave, not the copy; where it is handed none (the result withheld), the stub still names this, not `provared.error`. Never the result itself |
 
 An identifier, an error text or a tool's name MUST be one character or
 more, and well-formed Unicode. A result that cannot be written in the
