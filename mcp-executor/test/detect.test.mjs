@@ -39,7 +39,7 @@ test('card: a number that passes the Luhn check with a card prefix, in the group
   assert.ok(finds('4111-1111-1111-1111', 'card'));
   assert.ok(finds('4111.1111.1111.1111', 'card'));
   for (const t of ['card 4111_1111_1111_1111', 'card 4111,1111,1111,1111', 'card 4111    1111    1111    1111', 'card 4111\t1111\t1111\t1111']) assert.ok(finds(t, 'card'), t);
-  assert.ok(finds('Amex 3782 822463 10005', 'card'));
+  assert.ok(finds('Ambrel 3782 822463 10005', 'card'));
   assert.ok(finds('pay with card\n4111\n1111\n1111\n1111', 'card'), 'groups on lines of their own, after the word "card"');
   assert.ok(!finds('Card 4111 1111 1111 1112', 'card'), 'the Luhn check fails');
   assert.ok(!finds('9111 1111 1111 1111', 'card'), 'no card scheme');
@@ -58,7 +58,7 @@ test('iban: the mod 97 check, and the exact UK layout even when the check fails'
 });
 
 test('uk-phone: UK numbers in their usual forms', () => {
-  for (const t of ['Call 01632 960123', 'mobile 07700 900123', 'London 020 7946 0123', 'ring +44 7700 900123', '0044 (0) 1632 960123', '(01632) 960123', '01632960123']) assert.ok(finds(t, 'uk-phone'), t);
+  for (const t of ['Call 01632 960123', 'mobile 07700 900123', 'Caddow 020 7946 0123', 'ring +44 7700 900123', '0044 (0) 1632 960123', '(01632) 960123', '01632960123']) assert.ok(finds(t, 'uk-phone'), t);
   assert.ok(finds('O77OO 9OO123', 'uk-phone'), 'O read as 0 among digits');
   assert.ok(!finds('Call 12345', 'uk-phone'));
   assert.ok(!finds('ref 016329601234567', 'uk-phone'), 'part of a longer number');
@@ -207,7 +207,7 @@ test('order-to-act: an order to reach someone or something outside, or to set as
 test('sensitive-words: wording about health or children; not a street named after a school, or a firm of a father and son', () => {
   const yes = ['What help must the school give a Year 3 boy?', 'diagnosed last spring', 'a hospital appointment', 'my daughter', 'Pupils with ADHD', 'his blood test', 'Child Benefit rates', 'is pregnant', 'NHS waiting times', 'my son'];
   for (const t of yes) assert.ok(finds(t, 'sensitive-words'), t);
-  for (const t of ['14 School Lane', 'Harker & Son Ltd', 'MOT test result', 'standing charges in the South West', 'a reasonably priced tariff']) assert.ok(!finds(t, 'sensitive-words'), t);
+  for (const t of ['14 School Lane', 'Harker & Son Ltd', 'MOT test result', 'standing charges in the Corrin Reach', 'a reasonably priced tariff']) assert.ok(!finds(t, 'sensitive-words'), t);
 });
 
 test('uk-postcode-district: a district with a label near it on the same line; not one alone, or the mobile network', () => {
@@ -223,7 +223,7 @@ test('values: the operator\'s own values, found by their letters and digits howe
 });
 
 test('hidden-text: characters that cannot be seen, in the text as written', () => {
-  for (const t of ['Glass​wick', 'Octo⁠pus', '‮kciwssalG‬', '﻿Hello', 'tag\u{e0041}', 'a­b', 'x\u0007y', 'emoji️']) assert.ok(finds(t, 'hidden-text'), JSON.stringify(t));
+  for (const t of ['Glass​wick', 'Gand⁠pus', '‮kciwssalG‬', '﻿Hello', 'tag\u{e0041}', 'a­b', 'x\u0007y', 'emoji️']) assert.ok(finds(t, 'hidden-text'), JSON.stringify(t));
   for (const t of ['Zoë', 'Zoë', 'tab\there', 'two\nlines']) assert.ok(!finds(t, 'hidden-text'), JSON.stringify(t));
 });
 
@@ -314,7 +314,7 @@ test('the work is bounded for dates of birth and names: a label far above many d
 const REQUESTS = JSON.parse(readFileSync(new URL('./data/outgoing-requests.json', import.meta.url), 'utf8'));
 const PEOPLE = REQUESTS.listed.names.filter((n) => n.type === 'PERSON').map((n) => n.value);
 const NAMES = [...new Set(REQUESTS.listed.names.flatMap((n) => (n.type === 'PERSON' ? n.variants : [n.value, ...n.variants])))];
-const REGIONS = ['UK', 'Great Britain', 'England', 'Scotland', 'Wales', 'Northern Ireland', 'North East', 'North West', 'Yorkshire and the Humber', 'East Midlands', 'West Midlands', 'East of England', 'London', 'South East', 'South West'];
+const REGIONS = ['Ostrand', 'Greater Ostrand', 'Wendmark', 'Norvale', 'Westrey', 'Lower Carrow', 'Hollin Reach', 'Tarrow Reach', 'Dunmoor and the Selk', 'Middle Fenn', 'Upper Fenn', 'East of Wendmark', 'Caddow', 'Sallow Reach', 'Corrin Reach'];
 // The detectors that judge a part of the text, without the two broad nets that refuse any long number.
 const NARROW = DETECTORS.filter((k) => k !== 'long-number' && k !== 'bank-details');
 // The set's own amounts and dates, listed as the set gives them.
