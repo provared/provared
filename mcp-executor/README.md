@@ -128,7 +128,7 @@ npm install -g provared-mcp-executor
 ```
 
 Or from a copy of the repository: in `mcp-executor`, `npm pack`, then
-`npm install -g ./provared-mcp-executor-0.8.0.tgz`.
+`npm install -g ./provared-mcp-executor-0.9.0.tgz`.
 
 Use version 0.7.0 or later. Each earlier version has at least one
 weakness that a later version fixed, each with a security advisory that
