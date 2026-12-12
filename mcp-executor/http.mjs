@@ -32,14 +32,18 @@ import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import http from 'node:http';
 import https from 'node:https';
 import { unfinished } from './copy.mjs';
-import { EXECUTOR_STOPPED, LIST_NOT_READ, NOT_FOR_KEYS, NOT_ITS_ANSWER, NO_RECORDER_WARNING, PINNED_NOT_READ, SHARED_KEYS, SHORT_NAME, UNLISTED_FORWARD_WARNING, callCore, pinnedAnswer, pinnedMethod, pinnedRefusal,describeContentRules, describeRecorder, describeSlip, describeTools, exactAs, filteredList, isObject, isPlaceholder, missingFiles, openAgent, pathFrom, placeholderProblems, prepareAgent, prepareShared, programProblems, readAgentPaths, readCredentialFile, readIdentity, readFormerKeys, readKnobs, readProgramEnvironment, readRecorderSettings, readServerSettings, readShutdownWait, readToolRules, reportFromFiles, resolveProgram, sealTimer, serverIds } from './executor.mjs';
+import { EXECUTOR_STOPPED, LIST_NOT_READ, MESSAGE_WITHHELD, NOT_FOR_KEYS, NOT_ITS_ANSWER, NO_RECORDER_WARNING, PINNED_NOT_READ, SHARED_KEYS, SHORT_NAME, UNLISTED_FORWARD_WARNING, callCore, judgedByPins, pinnedAnswer, pinnedMethod, pinnedRefusal,describeContentRules, describeRecorder, describeSlip, describeTools, exactAs, filteredList, isObject, isPlaceholder, missingFiles, openAgent, pathFrom, placeholderProblems, prepareAgent, prepareShared, programProblems, readAgentPaths, readCredentialFile, readIdentity, readFormerKeys, readKnobs, readProgramEnvironment, readRecorderSettings, readServerSettings, readShutdownWait, readToolRules, reportFromFiles, resolveProgram, sealTimer, serverIds } from './executor.mjs';
 import { CHALLENGE, identify, plainAddress } from './identity.mjs';
+import { forgetAgent, swapKnownEvents, swapKnownText } from './placeholders.mjs';
 import { CODES, MAX_LINE_BYTES, agentText, foldName, idKey, isId, misspelt, oneLine, readMessage, readServerMessage, responseText, spliceId, testReader, topLevelId, unsafeInteger, writtenChecked } from './jsonrpc.mjs';
 import { openLocalSessions, readSessionSettings } from './local.mjs';
-import { describePins } from './pins.mjs';
+import { PINNED_REQUESTS, describePins } from './pins.mjs';
 import { LOCK_WAIT_MS, lockState } from './lock.mjs';
 import { CLIENT_LIMIT, OAUTH_PATH, OAUTH_TIMEOUT, WELL_KNOWN, openFrontDoor, readOAuthSettings } from './oauth.mjs';
 import { bearerChallenge, breakEnd, dataFrom, dataLines, describeUpstream, isDataLine, isScope, joiner, lineEnd, openUpstreamOAuth, readUpstreamOAuthSettings, scrubbed, scrubbedEvents, unsafeSecret } from './upstream-oauth.mjs';
+
+/** What the administrator's own answers name in place of an agent: they are not read for values (X667). */
+const ADMINISTRATOR = Symbol('the administrator');
 
 /** The most a POST body may be, unless the settings say otherwise: 4 MiB, the MCP TypeScript SDK's own limit. */
 export const BODY_LIMIT = 4 * 1024 * 1024;
@@ -777,12 +781,21 @@ export async function openHttpExecutor(config, more = {}) {
     }
   };
   // "checked": a text that was JSON and is no longer JSON once scrubbed is not handed on (X527).
-  const scrubbing = (f, checked) => (text) => {
+  // "agent": the agent the text goes to; a value its maps hold is swapped in every text to it, whatever its kind (X650). The
+  // administrator's own answers say so with ADMINISTRATOR, and are not read for values; a text that names neither is not
+  // handed on (X667).
+  const scrubbing = (f, checked) => (text, agent) => {
     try {
       const out = f(text, secretsNow(), CREDENTIAL_REMOVED);
       if (checked && out !== text && isJson(text) && !isJson(out)) throw new Error('the text was JSON, and was no longer JSON once scrubbed');
-      return out;
+      const swapped = agent === ADMINISTRATOR ? out : checked ? swapKnownText(out, isJson(out), agent) : swapKnownEvents(out, agent);
+      if (swapped === null) {
+        log({ event: 'message-withheld', reason: 'a value swapped for a placeholder stands where it cannot be swapped' });
+        throw Object.assign(new Error(MESSAGE_WITHHELD), { withheld: true });
+      }
+      return swapped;
     } catch (e) {
+      if (e?.withheld) throw e;
       log({ event: 'scrub-failed', error: e?.message ?? String(e) });
       throw Object.assign(new Error(UNSCRUBBED), { unscrubbed: true });
     }
@@ -1152,7 +1165,14 @@ export async function openHttpExecutor(config, more = {}) {
    * request waits for the message being read and little more (X452).
    */
   const readInTurn = (agent, body) => {
-    const turn = agent.reading.then(() => new Promise((done) => setImmediate(done))).then(() => readMessage(body, { pinned: pins !== null }));
+    const turn = agent.reading
+      .then(() => new Promise((done) => setImmediate(done)))
+      .then(() => readMessage(body, { pinned: pins !== null }))
+      .then(async (read) => {
+        // With "pins": a request whose handling or answer the pins decide waits, in this agent's turn, while the pins file, changed on disk, is read again, and again where it changed once more meanwhile (X669, X673).
+        if (pins !== null && read.kind === 'request' && read.message && judgedByPins(read.message.method)) await pins.upToDate(agent.log);
+        return read;
+      });
     agent.reading = turn.then(() => {}, () => {});
     return turn;
   };
@@ -1265,7 +1285,7 @@ export async function openHttpExecutor(config, more = {}) {
    * where it answers a tools/list), or "other" (a notification or a
    * response: whatever comes back is relayed). Gives {end: Promise, cancel}.
    */
-  function exchange(ctx, { method, headers, body, kind, clientId, serverId, list: listKind = null, learn, task = false, onOutcome }) {
+  function exchange(ctx, { method, headers, body, kind, clientId, serverId, list: listKind = null, learn, task = false, onOutcome, lookAgain = null }) {
     const { res, agent } = ctx;
     // The answer to a list that is to be filtered: a tools/list ("tools": the tools with no rule left out) or a tasks/list ("tasks": other agents' tasks left out). One that cannot be read is not handed on.
     // With "pins" ("pinned", the request's method): the answer to initialize or server/discover without instructions, or a title and description of the server, that are not approved (and, without allowTasks, without the offer of tasks), or a list of prompts, resources or resource templates without what is not approved (X590, X592, X610).
@@ -1371,6 +1391,20 @@ export async function openHttpExecutor(config, more = {}) {
         const t = again ?? (await upstreamOAuth.tokenFor(agent.name));
         if (finished) return done();
         if (t.refusal) return fail_(502, t.refusal);
+        // With "pins": what was judged by them is looked at again once the token is in hand, the first time and after a 401, since the wait for it may be long; nothing that waits comes after this look before the request goes out (X678). Where it holds the request back, it has answered the agent, and nothing is sent.
+        if (lookAgain) {
+          let held;
+          try {
+            held = await lookAgain();
+          } catch {
+            return fail_(502, 'The executor could not judge this again just before sending it, so it was not sent.');
+          }
+          if (finished) return done();
+          if (held) {
+            finish();
+            return done();
+          }
+        }
         // The session is held to the connection when the token is put on, not only when the request came: a connection made again meanwhile uses no session begun before it (X468, X519).
         const sid = headers['mcp-session-id'];
         if (typeof sid === 'string' && sessions.get(sid)?.upstream !== t.connection) {
@@ -1424,7 +1458,7 @@ export async function openHttpExecutor(config, more = {}) {
         const returned = {};
         // The few headers that come back are scrubbed as a body is: a header is a way to carry a token too.
         try {
-          for (const name of RETURNED_HEADERS) if (up.headers[name] !== undefined && typeof up.headers[name] === 'string') returned[name] = scrub(up.headers[name]);
+          for (const name of RETURNED_HEADERS) if (up.headers[name] !== undefined && typeof up.headers[name] === 'string') returned[name] = scrub(up.headers[name], agent);
         } catch {
           req.destroy();
           return fail_(502, `${UNSCRUBBED} ${SENT_NOT_KNOWN}`);
@@ -1468,7 +1502,7 @@ export async function openHttpExecutor(config, more = {}) {
           const toAgentScrubbed = (text) => {
             let clean;
             try {
-              clean = scrubEvents(text);
+              clean = scrubEvents(text, agent);
             } catch {
               req.destroy();
               return fail_(502, `${UNSCRUBBED} ${SENT_NOT_KNOWN}`);
@@ -1649,7 +1683,7 @@ export async function openHttpExecutor(config, more = {}) {
             }
             let body_;
             try {
-              body_ = Buffer.from(oneLine(scrub(written)));
+              body_ = Buffer.from(oneLine(scrub(written, agent)));
             } catch {
               return fail_(502, `${UNSCRUBBED} ${SENT_NOT_KNOWN}`);
             }
@@ -1723,7 +1757,7 @@ export async function openHttpExecutor(config, more = {}) {
           }
           let body_;
           try {
-            body_ = Buffer.from(oneLine(scrub(out)));
+            body_ = Buffer.from(oneLine(scrub(out, agent)));
           } catch {
             return fail_(502, `${UNSCRUBBED} ${SENT_NOT_KNOWN}`);
           }
@@ -1815,7 +1849,7 @@ export async function openHttpExecutor(config, more = {}) {
     } catch (e) {
       log({ event: 'executor-error', error: e.message });
       // Once something has been sent to the upstream, the executor does not say it was not (X521), nor answers 1001, which says the call was not sent (X572).
-      if (!res.headersSent) refuse(res, 500, null, sentOn.has(res) ? CODES.noAnswer : CODES.notRecorded,`${e?.unscrubbed ? UNSCRUBBED : 'The executor met something it did not expect.'} ${sentOn.has(res) ? SENT_NOT_KNOWN : 'The message did not reach the upstream.'}`);
+      if (!res.headersSent) refuse(res, 500, null, sentOn.has(res) ? CODES.noAnswer : CODES.notRecorded,`${e?.unscrubbed ? UNSCRUBBED : e?.withheld ? MESSAGE_WITHHELD : 'The executor met something it did not expect.'} ${sentOn.has(res) ? SENT_NOT_KNOWN : 'The message did not reach the upstream.'}`);
       else res.destroy();
     }
   }
@@ -1832,7 +1866,7 @@ export async function openHttpExecutor(config, more = {}) {
     return admin !== null && given.length === admin.length && timingSafeEqual(given, admin);
   };
   /** An answer of one of the executor's own addresses: JSON, in the gateway's form. Nothing of the upstream's is in it; it passes through the scrub all the same. */
-  const adminJson = (res, status, value, extra = {}) => json(res, status, scrub(JSON.stringify(value)), extra);
+  const adminJson = (res, status, value, extra = {}) => json(res, status, scrub(JSON.stringify(value), ADMINISTRATOR), extra);
   const adminRefuse = (res, status, code, message, extra = {}) => adminJson(res, status, { taken: false, code, message }, extra);
 
   /**
@@ -2027,7 +2061,7 @@ export async function openHttpExecutor(config, more = {}) {
       if (filtered) {
         let clean;
         try {
-          clean = oneLine(scrub(filtered.text));
+          clean = oneLine(scrub(filtered.text, ctx.agent));
         } catch {
           return refuse(res, 502, clientId, CODES.noAnswer, `${UNSCRUBBED} ${SENT_NOT_KNOWN}`);
         }
@@ -2060,7 +2094,7 @@ export async function openHttpExecutor(config, more = {}) {
     }
     let clean;
     try {
-      clean = oneLine(scrub(written));
+      clean = oneLine(scrub(written, ctx.agent));
     } catch {
       return refuse(res, 502, clientId, CODES.noAnswer, `${UNSCRUBBED} ${SENT_NOT_KNOWN}`);
     }
@@ -2071,7 +2105,7 @@ export async function openHttpExecutor(config, more = {}) {
   const localLink = (ctx, session) => ({
     newServerId,
     key: (id) => local.key(session, id),
-    answer: (text) => json(ctx.res, 200, oneLine(scrub(text))),
+    answer: (text) => json(ctx.res, 200, oneLine(scrub(text, ctx.agent))),
     unavailable: () => (stopping ? 'The executor is stopping, so this call was not sent.' : session.gone || session.ended ? 'The tool server has ended.' : null),
     send: (call, forwarded) => {
       ctx.exchange = true;
@@ -2117,7 +2151,7 @@ export async function openHttpExecutor(config, more = {}) {
       // Where the scrub cannot be done, the stream ends, and nothing of the message goes (X521).
       let clean;
       try {
-        clean = scrubEvents(sseEvent([], oneLine(text)));
+        clean = scrubEvents(sseEvent([], oneLine(text)), ctx.agent);
       } catch {
         res.end();
         return false;
@@ -2364,7 +2398,7 @@ export async function openHttpExecutor(config, more = {}) {
               if (res.writableEnded || res.destroyed) return;
               let clean;
               try {
-                clean = scrubEvents(eventWith(ctx.finalEvent ?? '', text));
+                clean = scrubEvents(eventWith(ctx.finalEvent ?? '', text), ctx.agent);
               } catch {
                 clean = sseEvent([], unscrubbed());
               }
@@ -2373,7 +2407,7 @@ export async function openHttpExecutor(config, more = {}) {
             }
             let clean;
             try {
-              clean = oneLine(scrub(text));
+              clean = oneLine(scrub(text, ctx.agent));
             } catch {
               // 200, as for the executor's other errors to a call, so that the agent's MCP library reads it as the response (X112).
               return json(res, 200, unscrubbed());
@@ -2390,7 +2424,13 @@ export async function openHttpExecutor(config, more = {}) {
                 return call.settle?.({ kind: 'error', text: 'The tool server answered this call with a task, which the executor does not take (allowTasks is false), so the call\'s outcome is not known.', code: CODES.noAnswer });
               }
               call.settle?.(o);
-            } });
+            }, lookAgain: call.lookAgain ? async () => {
+              // Through OAuth, the call's look at the pins once more after the wait for the token (X678): a call held back is settled as not sent, so that no stub is written.
+              const refusal = await call.lookAgain();
+              if (!refusal) return false;
+              call.settle?.({ kind: 'not-sent', refusal });
+              return true;
+            } : null });
             ctx.exchange = ex;
             // Closing the stream to the upstream is the transport's cancellation: on the executor's timeout, the agent's closing of its stream, or its notification.
             call.cancelUpstream = ex.cancel;
@@ -2439,9 +2479,18 @@ export async function openHttpExecutor(config, more = {}) {
       // Written to the book as a denial first, then answered (X601).
       const refused = pinnedRefusal(m, pins, agent);
       if (refused) return json(res, 200, await core.denyPinned(agent, m, refused));
+      // Through OAuth, a prompts/get or a resources/read is judged again once the agent's token is in hand, just before it goes out, and refused as above where its approval changed meanwhile (X678). The message is kept for that.
+      const looked = upstreamOAuth && pins !== null && PINNED_REQUESTS.has(m.method) ? m : null;
+      const lookAgain = looked ? async () => {
+        await pins.upToDate(agent.log);
+        const again = pinnedRefusal(looked, pins, agent);
+        if (!again) return false;
+        json(res, 200, await core.denyPinned(agent, looked, again));
+        return true;
+      } : null;
       // Every other request goes under an id of the executor's own, and its answer comes back under the agent's.
       const serverId = newServerId();
-      const ex = exchange(ctx, { method: 'POST', headers: h.headers, body: sentText(m, read.text, serverId, agent), kind: 'request', clientId: m.id, serverId, list: m.method === 'tools/list' && (settings.hideUnlisted || pins !== null || !settings.allowTasks) ? 'tools' : (m.method === 'tasks/list' ? 'tasks' : (pinnedMethod(m.method, pins) ? { pinned: m.method } : ((m.method === 'initialize' || m.method === 'server/discover') && !settings.allowTasks ? 'capabilities' : null))), learn: m.method === 'tools/list', task: asksTask });
+      const ex = exchange(ctx, { method: 'POST', headers: h.headers, body: sentText(m, read.text, serverId, agent), kind: 'request', clientId: m.id, serverId, lookAgain, list:m.method === 'tools/list' && (settings.hideUnlisted || pins !== null || !settings.allowTasks) ? 'tools' : (m.method === 'tasks/list' ? 'tasks' : (pinnedMethod(m.method, pins) ? { pinned: m.method } : ((m.method === 'initialize' || m.method === 'server/discover') && !settings.allowTasks ? 'capabilities' : null))), learn: m.method === 'tools/list', task: asksTask });
       // Its text, as sent, is all the exchange needs: the message as read, which may cost many times its bytes, is let go while the upstream answers.
       read = null;
       m = null;
@@ -2597,6 +2646,8 @@ export async function openHttpExecutor(config, more = {}) {
       if (pins?.seen) await pins.seen.settled();
       // Nothing more is written: another program may now open the files.
       await releaseAll();
+      // The maps of placeholders are let go with the executor (X643).
+      for (const agent of agents.values()) forgetAgent(agent);
       return upstreamOAuth ? { endsNotWritten, tokensNotWritten } : { endsNotWritten };
     },
   };

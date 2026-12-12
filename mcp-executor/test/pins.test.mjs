@@ -119,7 +119,7 @@ test('stdio: a ruled tool whose definition changed is hidden and its call refuse
   assert.equal(JSON.parse(readFileSync(w.pinsFile, 'utf8')).tools.echo.description, ECHO.description, 'without --approve nothing changes');
   const approved = await command(['tools', '--config', w.configPath, '--approve', 'echo'], w.folder);
   assert.equal(approved.code, 0, approved.err);
-  assert.match(approved.out, /restart it/);
+  assert.match(approved.out, /A running executor uses it from its next list or call\./);
   assert.deepEqual(JSON.parse(readFileSync(w.pinsFile, 'utf8')).tools, { echo: changed, order: ORDER });
   await openWorld(w);
   try {

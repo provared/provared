@@ -113,7 +113,7 @@ test('stdio: the agent is listed a definition the command is not; its list hides
   // Given as --fingerprint=<value> (X587).
   const done = await command(['tools', '--config', w.configPath, '--seen', '--approve', 'echo', `--fingerprint=${shown}`], w.folder);
   assert.equal(done.code, 0, done.out + done.err);
-  assert.match(done.out, /restart it/);
+  assert.match(done.out, /A running executor uses it from its next list or call\./);
   assert.deepEqual(readJson(w.pinsFile).tools, { echo: ECHO_SHOWN, order: ORDER });
   // Before the restart the entry stays, shown as "same", and is not written again.
   const same = await command(['tools', '--config', w.configPath, '--seen'], w.folder);

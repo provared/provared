@@ -184,8 +184,8 @@ ones. It also compares the instructions and the server's title and description (
 server's answer to initialize, and each prompt, resource and resource template it lists, with the pins
 file; --approve-instructions, --approve-server-info, --approve-prompt, --approve-resource and
 --approve-template write them, and --approve-all writes every one that is new or changed as well. A list
-the server does not answer (method not found) is taken as listing nothing. --seen shows tools only. The
-executor reads the pins file at start only.
+the server does not answer (method not found) is taken as listing nothing. --seen shows tools only. A
+running executor uses what is written from its next list or call, with no restart.
 
 Exit codes: 0 done, or all is well; 1 not done, or something to look at (status: a book that fails its check,
 a call waiting, an agent stopped; compare: a disagreement; acknowledge: a call still waits; http, at its stop:

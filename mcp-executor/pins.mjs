@@ -27,7 +27,7 @@
 
 import { argumentsFingerprint } from 'provared';
 import { randomBytes } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { closeSync, fstatSync, openSync, readFileSync, statSync } from 'node:fs';
 import { open, rename, rm } from 'node:fs/promises';
 import { untilFree } from './files.mjs';
 import { MAX_DEPTH, MAX_ELEMENTS, MAX_LINE_BYTES, escapedName, foldName, misspelt, printable, refusingEscapedNames, repeatedName, walkText } from './jsonrpc.mjs';
@@ -182,25 +182,57 @@ export function readPins(input) {
 }
 
 /**
- * Read the pins file strictly and fingerprint each definition, and the file
- * itself (X548: the SHA-256 of its parsed content in the one form of RFC
- * 8785). Gives {path, fingerprint, definitions: Map of name to {definition,
- * fingerprint}, seen: the seen file beside it (seenFile; nothing is read or
- * written until a list holds a ruled tool)}. Throws where the file is
- * missing or empty (with the command that makes it) or has problems.
+ * What the pins file is on disk, as the executor compares it before each
+ * list, call and request it judges by the pins (X669): its device, its file
+ * number, its size and its times of last change, each to the nanosecond the
+ * system gives; "missing" where there is no file, and the error's code where
+ * it cannot be looked at. A file written again, or replaced by a rename,
+ * differs in one of these.
  */
-export async function loadPins(path) {
-  let bytes;
+function identityOf(stats) {
+  return stats ? `${stats.dev}:${stats.ino}:${stats.size}:${stats.mtimeNs}:${stats.ctimeNs}` : 'missing';
+}
+
+/** The identity of the file at "path" now (identityOf), without reading it. */
+function identityAt(path) {
   try {
-    bytes = untilFree(() => readFileSync(path));
+    return identityOf(statSync(path, { bigint: true, throwIfNoEntry: false }));
   } catch (e) {
-    if (e.code !== 'ENOENT') throw e;
-    bytes = Buffer.alloc(0);
+    return `error:${e.code ?? e.message}`;
   }
-  if (bytes.length === 0) throw new Error(`The pins file ${path} (pins) is missing or empty. Make it by approving the tools the upstream lists: "provared-mcp-executor tools --config <settings> --approve-all" (with --agent <name> where the settings name upstream.oauth).`);
+}
+
+/** The bytes of the file at "path" and the identity of the very file they were read from (by one handle, so a rename at that moment gives the whole of one file or the other). Throws as the file system does. */
+function readWithIdentity(path) {
+  const fd = openSync(path, 'r');
+  try {
+    const stats = fstatSync(fd, { bigint: true });
+    return { bytes: readFileSync(fd), identity: identityOf(stats) };
+  } finally {
+    closeSync(fd);
+  }
+}
+
+/** The words of a pins file that is missing or empty (X540): with the command that makes it. */
+function missingWords(path) {
+  return `The pins file ${path} (pins) is missing or empty. Make it by approving the tools the upstream lists: "provared-mcp-executor tools --config <settings> --approve-all" (with --agent <name> where the settings name upstream.oauth).`;
+}
+
+/**
+ * The approved definitions in the bytes of a pins file, read strictly
+ * (X539) and fingerprinted: {fingerprint (of the whole file, X548),
+ * definitions: Map of name to {definition, fingerprint}, others,
+ * instructions, serverInfo}. Where "before" (the approved definitions as
+ * read before) holds the same definition under a name, its entry is kept as
+ * it is, the same object, so that what an agent was last listed under it
+ * still counts (X670). Throws where the bytes are empty or have problems.
+ */
+async function approvedIn(path, bytes, before = null) {
+  if (bytes.length === 0) throw new Error(missingWords(path));
   const { tools, others, instructions, serverInfo, parsed, problems } = readPins(bytes);
   if (problems.length) throw new Error(`The pins file ${path} has problems:\n- ${problems.join('\n- ')}`);
-  const pinOf = async (where, definition) => {
+  const pinOf = async (where, definition, old) => {
+    if (old && sameJson(old.definition, definition)) return old;
     try {
       return { definition, fingerprint: await definitionFingerprint(definition) };
     } catch (e) {
@@ -208,16 +240,157 @@ export async function loadPins(path) {
     }
   };
   const definitions = new Map();
-  for (const [name, definition] of tools) definitions.set(name, await pinOf(`tools.${JSON.stringify(name)}`, definition));
+  for (const [name, definition] of tools) definitions.set(name, await pinOf(`tools.${JSON.stringify(name)}`, definition, before?.definitions.get(name)));
   // What the server tells the agent besides its tools (section 17), fingerprinted as a tool's definition is (X588).
   const approvedOthers = {};
   for (const [kind, held] of Object.entries(others)) {
     approvedOthers[kind] = new Map();
-    for (const [name, definition] of held) approvedOthers[kind].set(name, await pinOf(`${PINNED_KINDS[kind].member}.${JSON.stringify(name)}`, definition));
+    for (const [name, definition] of held) approvedOthers[kind].set(name, await pinOf(`${PINNED_KINDS[kind].member}.${JSON.stringify(name)}`, definition, before?.others[kind].get(name)));
   }
-  const told = instructions === null ? null : await pinOf('instructions', instructions);
-  const info = serverInfo === null ? null : await pinOf('serverInfo', serverInfo);
-  return { path, fingerprint: await argumentsFingerprint(parsed), definitions, others: approvedOthers, instructions: told, serverInfo: info, seen: seenFile(seenPath(path)) };
+  const told = instructions === null ? null : await pinOf('instructions', instructions, before?.instructions);
+  const info = serverInfo === null ? null : await pinOf('serverInfo', serverInfo, before?.serverInfo);
+  return { fingerprint: await argumentsFingerprint(parsed), definitions, others: approvedOthers, instructions: told, serverInfo: info };
+}
+
+/** What a pins file that cannot be read approves while the executor runs: nothing (X671). */
+function approvedNothing() {
+  return { fingerprint: null, definitions: new Map(), others: Object.fromEntries(Object.keys(PINNED_KINDS).map((kind) => [kind, new Map()])), instructions: null, serverInfo: null };
+}
+
+/** How long a read of the pins file that fails is tried again while the executor runs, in milliseconds (X671). */
+export const PINS_READ_WAIT_MS = 2000;
+/** After a pins file could not be opened, the least time before it is tried again while it is not changed, in milliseconds; each such try is one open, with no wait (X672). */
+export const PINS_RETRY_PAUSE_MS = 1000;
+
+/**
+ * Read the pins file strictly and fingerprint each definition, and the file
+ * itself (X548: the SHA-256 of its parsed content in the one form of RFC
+ * 8785). Gives the pins as the executor holds them: {path, fingerprint,
+ * definitions: Map of name to {definition, fingerprint}, others,
+ * instructions, serverInfo, seen: the seen file beside it (seenFile;
+ * nothing is read or written until a list holds a ruled tool)}, each member
+ * but path and seen giving the definitions approved as last read; and
+ *
+ * - now(): those members as they stand, in one object that does not change,
+ *   for a call to be judged by from its start to its end;
+ * - refresh(log): where the file on disk is not the one last read (its
+ *   identity, X669), a promise that settles once it has been read again;
+ *   otherwise null, and nothing is read. One reading at a time. A file that
+ *   could not be opened is not taken as read: it is tried again, once, at
+ *   the first refresh PINS_RETRY_PAUSE_MS or more after the last try, and at
+ *   once where it changed (X672);
+ * - upToDate(log): refresh until the file on disk is the one last read, or
+ *   one that cannot be opened is waiting for its next try (X673);
+ * - notRead: whether the last try could not read the file, which then
+ *   approves nothing (X671), so that a refusal says so (X679).
+ *
+ * Throws, at the start, where the file is missing or empty (with the command
+ * that makes it) or has problems. While the executor runs, such a file
+ * approves nothing until it can be read again, and the log says so (X671).
+ */
+export async function loadPins(path) {
+  let got;
+  try {
+    got = untilFree(() => readWithIdentity(path));
+  } catch (e) {
+    if (e.code !== 'ENOENT') throw e;
+    got = { bytes: Buffer.alloc(0), identity: 'missing' };
+  }
+  let approved = await approvedIn(path, got.bytes);
+  // The identity of the file last read; null where the last try could not open the file, which is then not taken as read (X672).
+  let known = got.identity;
+  // Where the last try could not open the file: {identity: of the file at the path just after it, at: when, reason: as logged}.
+  let unread = null;
+  // Whether the last reading failed, so that the file approves nothing until it can be read (X671): the words of a refusal say so (X679).
+  let notRead = false;
+  let reading = null;
+  const seen = seenFile(seenPath(path));
+  // Read the file again, trying again for a while where it cannot be opened (a scanner may hold a new file on Windows, and a hand tool may take the file away before it puts the new one in its place). "once": a later try of a file that could not be opened and has not changed since, one open with no wait (X672).
+  const reread = async (log, once) => {
+    const deadline = Date.now() + (once ? 0 : PINS_READ_WAIT_MS);
+    let fresh = null;
+    for (let wait = 10; ; wait = Math.min(wait * 2, 200)) {
+      try {
+        fresh = readWithIdentity(path);
+        break;
+      } catch (e) {
+        if (Date.now() >= deadline) {
+          const reason = e.code === 'ENOENT' ? missingWords(path) : `The pins file ${path} could not be read (${e.code ?? e.message}).`;
+          known = null;
+          approved = approvedNothing();
+          notRead = true;
+          // Logged once for each change of the file, and again where a later try fails otherwise.
+          if (!(once && unread?.reason === reason)) log({ event: 'pins-not-read', reason });
+          unread = { identity: identityAt(path), at: Date.now(), reason };
+          return;
+        }
+        await new Promise((done) => setTimeout(done, wait));
+      }
+    }
+    unread = null;
+    try {
+      approved = await approvedIn(path, fresh.bytes, approved);
+      known = fresh.identity;
+      notRead = false;
+      log({ event: 'pins-read', fingerprint: approved.fingerprint });
+    } catch (e) {
+      known = fresh.identity;
+      approved = approvedNothing();
+      notRead = true;
+      log({ event: 'pins-not-read', reason: e.message });
+    }
+  };
+  const held = {
+    path,
+    seen,
+    get fingerprint() {
+      return approved.fingerprint;
+    },
+    get definitions() {
+      return approved.definitions;
+    },
+    get others() {
+      return approved.others;
+    },
+    get instructions() {
+      return approved.instructions;
+    },
+    get serverInfo() {
+      return approved.serverInfo;
+    },
+    /** Whether the file could not be read at the last try, so that it approves nothing until it can be (X671, X679). */
+    get notRead() {
+      return notRead;
+    },
+    now:() => ({ path, seen, ...approved }),
+    refresh(log) {
+      if (reading) return reading;
+      const at = identityAt(path);
+      let once = false;
+      if (known === null) {
+        // Not opened at the last try: the same file is tried again once the pause is over; a changed one at once, as any change is (X672).
+        if (at === unread.identity) {
+          if (Date.now() - unread.at < PINS_RETRY_PAUSE_MS) return null;
+          once = true;
+        }
+      } else if (at === known) return null;
+      reading = reread((line) => {
+        try {
+          log(line);
+        } catch {
+          // The log could not be written: the pins are read all the same.
+        }
+      }, once).finally(() => {
+        reading = null;
+      });
+      return reading;
+    },
+    async upToDate(log) {
+      // The file may change again while it is read: it is looked at again until it is the one read (X673).
+      for (let r = held.refresh(log); r !== null; r = held.refresh(log)) await r;
+    },
+  };
+  return held;
 }
 
 /**
@@ -307,7 +480,8 @@ export function pinnedTools(tools, settings, pins, agent) {
     const unsafe = unsafeNumber(raw) !== null;
     const value = JSON.parse(raw);
     const same = pin !== null && !unsafe && sameJson(value, pin.definition);
-    agent.listed.set(t.name, same);
+    // Remembered with the approved definition it was judged against, so that an approval made since does not count for it (X670).
+    agent.listed.set(t.name, { pin, same });
     if (same) {
       agent.changeSeen.delete(t.name);
       seen.push({ tool: t.name, approved: true });
@@ -316,7 +490,7 @@ export function pinnedTools(tools, settings, pins, agent) {
   });
   if (pins.seen && seen.length) pins.seen.judged(agent, seen);
   for (const name of twice) {
-    agent.listed.set(name, false);
+    agent.listed.set(name, { pin: pins.definitions.get(name) ?? null, same: false });
     if (agent.changeSeen.get(name) !== 'twice') {
       agent.changeSeen.set(name, 'twice');
       agent.log({ event: 'tool-changed', tool: name, approved: pins.definitions.get(name)?.fingerprint ?? null, seen: null, twice: true });
@@ -383,8 +557,42 @@ function seenChanged(agent, name, pin, value, exact) {
  * (unlistedAfterFetch does).
  */
 export function refusedAsChanged(pins, agent, name) {
-  if (!pins.definitions.has(name)) return { code: 'tool-changed', message: `The tool "${name}" has no definition the administrator approved, so the call was not sent.` };
-  if (agent.listed.get(name) === false) return { code: 'tool-changed', message: `The tool "${name}" was last listed with a definition other than the one the administrator approved, so the call was not sent.` };
+  const pin = pins.definitions.get(name);
+  if (!pin) return { code: 'tool-changed', message: `The tool "${name}" has no definition the administrator approved, so the call was not sent.` };
+  const listed = agent.listed.get(name);
+  // Judged against another approved definition than the one this call is judged by: the pins file changed while the call was checked (X670).
+  if (listed && listed.pin !== pin) return { code: 'tool-changed', message: `The approved definition of the tool "${name}" changed while the call was being checked, so the call was not sent.` };
+  if (listed && !listed.same) return { code: 'tool-changed', message: `The tool "${name}" was last listed with a definition other than the one the administrator approved, so the call was not sent.` };
+  return null;
+}
+
+/**
+ * What the agent was last listed of a ruled tool, where it was judged
+ * against the definition approved now: {pin, same}; undefined where the
+ * tool was not listed to the agent since the start, or only under an
+ * approval since changed (X670), which X582 then treats alike.
+ */
+export function listedNow(pins, agent, name) {
+  const listed = agent.listed.get(name);
+  return listed !== undefined && listed.pin === (pins.definitions.get(name) ?? null) ? listed : undefined;
+}
+
+/**
+ * Whether a call to a ruled tool, judged by the approved definition "pin"
+ * when it came, is refused just before it is sent (X674): the pins as they
+ * stand now ("pins", the file looked at again) approve no definition of the
+ * tool, or another; or a list since showed the agent a definition other than
+ * the approved one. "waited": what the call waited for, in the words
+ * (X678). Where the file could not be read at this look, the words say so,
+ * not that the approval was taken back (X679). {code, message} or null.
+ */
+export function refusedBeforeSending(pins, agent, name, pin, waited = 'its turn') {
+  const now = pins.definitions.get(name);
+  if (!now && pins.notRead) return { code: 'tool-changed', message: `The pins file could not be read just before the call to "${name}" was to be sent, and nothing is approved until it can be, so the call was not sent.` };
+  if (!now) return { code: 'tool-changed', message: `The approval of the tool "${name}" was taken back while the call waited ${waited}, so the call was not sent.` };
+  if (now !== pin) return { code: 'tool-changed', message: `The approved definition of the tool "${name}" changed while the call waited ${waited}, so the call was not sent.` };
+  const listed = agent.listed.get(name);
+  if (listed && (listed.pin !== pin || !listed.same)) return { code: 'tool-changed', message: `The tool "${name}" was listed with a definition other than the one the administrator approved while the call waited ${waited}, so the call was not sent.` };
   return null;
 }
 
@@ -495,14 +703,14 @@ export function pinnedEntries(kind, entries, pins, agent) {
     const value = readAsJson(e);
     const same = value !== null && sameJson(value, pin.definition);
     const memory = `${kind}\n${name}`;
-    agent.pinned.set(memory, same);
+    agent.pinned.set(memory, { pin, same });
     if (same) agent.pinnedSeen.delete(memory);
     else otherChanged(agent, memory, { event: changed, [field]: loggedName(name, MAX_LOGGED_KEY) }, pin, value);
     return same;
   });
   for (const name of twice) {
     const memory = `${kind}\n${name}`;
-    agent.pinned.set(memory, false);
+    agent.pinned.set(memory, { pin: approved.get(name), same: false });
     if (agent.pinnedSeen.get(memory) !== 'twice') {
       agent.pinnedSeen.set(memory, 'twice');
       agent.log({ event: changed, [field]: loggedName(name, MAX_LOGGED_KEY), approved: approved.get(name).fingerprint, seen: null, twice: true });
@@ -615,10 +823,14 @@ export function refusedAsUnapproved(method, params, pins, agent) {
   const words = (why) => ({ code: changed, message: `${why}, so the request was not sent.` });
   if (typeof name !== 'string') return words(`The request names no ${what} by a "${key}" the executor can read, so it cannot be checked against what the administrator approved`);
   const shown = JSON.stringify(name);
-  if (!pins.others[kind].has(name)) return words(`The ${what} ${shown} has no definition the administrator approved`);
+  const pin = pins.others[kind].get(name);
+  if (!pin) return words(`The ${what} ${shown} has no definition the administrator approved`);
   const listed = agent.pinned.get(`${kind}\n${name}`);
-  if (listed === undefined) return words(`The ${what} ${shown} has not been listed to this agent since the executor started, so its definition could not be checked against the one the administrator approved. List the ${PINNED_KINDS[kind].member === 'prompts' ? 'prompts' : 'resources'} again first`);
-  if (listed === false) return words(`The ${what} ${shown} was last listed with a definition other than the one the administrator approved`);
+  const again = `List the ${PINNED_KINDS[kind].member === 'prompts' ? 'prompts' : 'resources'} again first`;
+  if (listed === undefined) return words(`The ${what} ${shown} has not been listed to this agent since the executor started, so its definition could not be checked against the one the administrator approved. ${again}`);
+  // Listed under another approval than the one in force: the pins file changed since (X670).
+  if (listed.pin !== pin) return words(`The ${what} ${shown} has not been listed to this agent since its approved definition changed, so what the agent holds could not be checked against the one the administrator approved now. ${again}`);
+  if (!listed.same) return words(`The ${what} ${shown} was last listed with a definition other than the one the administrator approved`);
   return null;
 }
 

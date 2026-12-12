@@ -1348,7 +1348,8 @@ over text: `*` within one path part, `**` across parts, `?` one
 character); `orAbsent: true` lets a missing value pass. **A rule with no
 `test` refuses every call it applies to.** That is how a person closes a
 route the executor cannot judge, such as a tool that carries only a
-partial edit.
+partial edit. A rule may instead carry `data`, which runs detectors of
+personal data and secrets over the arguments (section 18).
 
 Before the check before acting, the executor tests the call against every
 rule that names its tool, in the file's order. The first rule that refuses
@@ -5811,8 +5812,9 @@ changes after it was approved should stop until someone approves it again.
 - Every receipt and denial of a call to a ruled tool names
   `executor.tool`, the fingerprint of the approved definition.
 - Approving again: the same command shows what changed and, on the
-  administrator's word, writes the new definition; the executor is then
-  restarted.
+  administrator's word, writes the new definition; the running executor
+  uses it from its next list or call, with no restart (X669, which
+  replaced X547's restart on 11 December 2026).
 - Where a server lists a tool to the agent otherwise than to the
   command, the executor keeps what it listed to the agent in a file
   beside the pins file, and the command shows that and, on the
@@ -5960,6 +5962,9 @@ writes. Why not read the file again when it changes: a half-written file,
 or one written by someone else while the executor runs, would need rules
 of its own, and nobody runs an executor yet whose restart costs more than
 a reconnect. The other way: watch the file; left until someone asks.
+Replaced by X669 to X671 (11 December 2026): in a gateway that runs for a
+long time an approval should not need a restart, and until the restart
+the old set stays in force.
 
 **X548. `check` reports `pins`: the path, the number of approved
 definitions, the ruled tools with none, and the entries for tools that
@@ -6252,7 +6257,11 @@ only after the last was closed.
 Choices made after the second re-check of X566 (5 December 2026):
 
 **X567. Each message written for the agent is checked against what was
-read.** Before a message goes to the agent, the value the executor wrote
+read.** (From version 0.9.0, with a content rule that makes placeholders,
+there is an exception: the message the agent is handed may be a copy
+with values swapped for placeholders, which is not the value a receipt
+names; for a tool whose results are swapped (X638), and for any message
+once a value has a placeholder (X650).) Before a message goes to the agent, the value the executor wrote
 it from is compared with the value its strict reader read first (the one
 a receipt names, or a filter judged), and the text it wrote is read back
 with that reader and compared again. The comparison is by value as RFC
@@ -6738,8 +6747,8 @@ change what those state.
   and approving it put an old definition in the pins file and hid a tool
   that worked. Now a ruled tool listed to an agent as approved takes that
   agent's entry out, written once for the list as above. An entry that
-  was approved by the command stays, shown as `same`, until the restarted
-  executor lists the tool as approved. Entries left out at a bound, or
+  was approved by the command stays, shown as `same`, until the executor
+  next lists the tool as approved (since X669, with no restart). Entries left out at a bound, or
   lost with a file that could not be read, are kept again only when the
   tool is next listed otherwise after being listed as approved, or with
   another definition, or after a restart (X543 keeps each fingerprint
@@ -6785,6 +6794,272 @@ change what those state.
   `unruled`; and "the definition the server listed in the agent's
   session" for what the executor hid from the agent.
 
+Choices made on 11 December 2026, since in a gateway that runs for a long
+time an approval should not need a restart, which reading the pins file
+at start only (X547) asked for. They replace X547; X672 to X679 complete
+them.
+
+**X669. The running executor uses the pins file as it stands on disk: it
+looks at the file before each request that the pins decide, and reads it
+again where it changed.** The requests: `tools/list`, `tools/call`,
+`prompts/list`, `prompts/get`, `resources/list`, `resources/read`,
+`resources/templates/list`, `initialize` and `server/discover`
+(`judgedByPins`). What it looks at, without reading the file: its
+device, file number, size, and times of last modification and of last
+change, each as the system gives it, to the nanosecond (`statSync` with
+`bigint`). Where any differs from the file last read, the file is read
+again, through one handle, and that handle's own figures (`fstatSync`)
+are kept with what was read; so a rename at that moment gives the whole
+of the old file or the whole of the new one, never part of each, and a
+change made after the reading is seen at the next request. It is read as
+strictly as at the start (X539, X589). While it is read, the request
+waits: on stdio, with every line the agent sent after it, which are then
+handled in the order they came (`inOrder`); over HTTP, in that agent's
+turn of reading (X452), and any other agent's request that needs the
+pins waits for the same reading; one reading at a time; and on both, the
+file is looked at again once a reading ends, until it is the one read
+(X673). A definition
+whose text did not change keeps its entry, and its fingerprint is not
+worked out again. The log says `"event":"pins-read"` with the file's
+fingerprint (X548) each time a changed file is read; over HTTP, on the
+line of the agent whose request found the change. The answer to a list,
+to `initialize` or to `server/discover` is judged by the pins as last
+read when the answer comes, which may be newer than when it was asked
+for, never older; the file is not looked at again when the answer comes,
+so an approval taken back on disk after the request and before its
+answer, with no other request between, is followed from the next request
+(a known limit, 16.4). A call is judged once more just before it is
+sent (X674). Why: the command
+already writes the file by a temporary file and a rename (X563), so the
+file the executor reads is always whole, and an approval takes effect at
+the next list or call, which is what the administrator expects after the
+command says it is written. Why these figures and not the file's
+fingerprint: a fingerprint needs a reading of up to 4 MiB at each
+request; one look at the figures took 41 microseconds on the computer
+this was built on (Windows, 10,000 looks). Why not a watch on the file
+(`fs.watch`): its events are not given alike on every system, on shared
+and network folders or in containers, can be merged or lost, and come
+later than the write, so the next list could still be judged by the old
+file; a signal: Windows has none, and the administrator would have to
+send it. The cost: one look at the file before each such request. The
+limit: a file written in place twice within one step of the file
+system's clock, to the same size and under the same file number, is not
+seen as changed until its next change (X677). NTFS stores these times to
+100 nanoseconds, but the clock that sets them moves in steps: measured
+on Windows 10, a median step of 1 millisecond, and 15.6 milliseconds or
+more for a tenth of the steps, so that a second same-size write in place
+straight after the first was missed in 159 and in 194 of 300 tries (two
+runs); on a Windows folder shared into a Linux container, a median step
+of 7 milliseconds, 65 of 300 missed; on a Linux disk of its own and on tmpfs, none of 300. A file
+put in place by a rename, as the command does, was never missed (none
+of 300 on each): on Windows the new file has a new file number; Linux
+may give it the number of the file it replaced, and there its times tell
+the two apart. The `tools` command with `upstream.oauth` is
+still refused while the executor runs (X546, X285); there `--seen
+--approve` approves beside it (X584).
+
+**X670. What an agent was listed counts only under the approval it was
+judged by.** The executor's memory of what each agent was last listed
+(X544 for tools, X594 for prompts, resources and resource templates)
+holds, with each verdict, the approved entry it was judged against. An
+entry whose approved definition has changed since (a new definition, a
+new approval, or one taken back) no longer counts: a call to that tool is
+handled as a call to a tool not listed to that agent since the start, so
+the executor first asks the server for the list itself and judges by the
+approval now in force (X582); a `prompts/get` or `resources/read` is
+refused until the agent lists again, with words that say the approval
+changed (X595). Entries whose approved definition did not change keep
+their memory, since X669 keeps the very same entry for them. A call is
+judged from its start to its end by the pins as they stood at its start
+(`now()`), and its receipt or denial names that fingerprint (X545);
+where the pins changed while the call waited for the executor's own
+list, the call is refused with `executor.tool-changed`, and the words
+say the approval changed while the call was checked; where they changed
+while it waited its turn to be sent, it is refused just before the send
+(X674). A refused
+`prompts/get` or `resources/read` names the approved definition it was
+judged by, not one read later. Hiding and showing follow the rules
+already set out: the executor sends no notification of its own that a
+list changed (it hands on the server's own, written afresh, X566, and
+leaves what the server says of `listChanged` as it is); a definition it hid from a session
+is shown at the agent's next list through the executor, and a client
+that keeps its copy of the list shows it only once it lists again;
+instructions and the server's title and description are judged at each
+answer to `initialize` and `server/discover` (X590, X610), so those
+approved during a session reach the agent at its next such answer. Why:
+before this, the memory held only whether the tool was last listed as
+approved, which, with approvals changing while the executor runs, would
+let a call through under an approval since taken back, the client
+holding a definition no longer approved. The other way: forget every
+agent's memory at each reading; simpler, but an approval of one tool
+would make every pinned prompt and resource be listed again, and every
+tool's next call ask for a list. Sending `notifications/tools/list_changed`
+of the executor's own was not chosen: a server that declares no
+`listChanged` would then seem to send what it said it would not; left
+until a client is seen to need it.
+
+**X671. A pins file that cannot be read while the executor runs approves
+nothing.** Missing, empty, failing any check of X539 or X589, or holding
+a definition that cannot be fingerprinted: the executor then holds the
+pins as a file that approves nothing would (every ruled tool hidden and
+refused, X540; every instruction, server title and description, prompt,
+resource and resource template held back, X591). It never falls back to
+no pinning, and never keeps the approvals of the file before. The log
+says `"event":"pins-not-read"` with the reason, once for each change of
+the file. A file that was read and failed a check keeps its figures, so
+it is not read again until it changes, and the executor uses it again
+once it changes and can be read. A file that cannot be opened (a scanner
+holding a new file on Windows, or a tool that takes the file away before
+it renames the new one in) is tried again for up to 2 seconds
+(`PINS_READ_WAIT_MS`), the pause growing from 10 to 200 milliseconds,
+while the request waits; after that it is not taken as read, and is
+tried again later (X672). Several executors that share one pins file
+(stdio executors started from the same settings) each look and read on
+their own, and each follows an approval at its own next request; the
+seen file is as X586 and X587 say. Why approve nothing and not keep the
+approvals last read: an administrator who takes an approval back by
+editing the file, and leaves it broken, would otherwise leave the tool in
+force; and a file with problems stops the start (X539), so the running
+executor does the nearest thing it can. The cost: a file edited in place
+by hand and caught half written hides every pinned tool from the lists
+made until it is finished, and a client that keeps its list keeps that
+until it lists again; the README says to write the file by a rename, as
+the command does.
+
+Choices made on 11 December 2026, after a review of X669 to X671.
+
+**X672. A pins file that could not be opened is not taken as read: it is
+tried again, once, a second or more later.** Where the 2 seconds of X671
+end with the file still not opened, the executor approves nothing, as
+X671 says, and keeps no figures of the file as read. At the first
+request 1 second or more after the last try (`PINS_RETRY_PAUSE_MS`), the
+same file is tried again with one open and no wait; where it still
+cannot be opened, nothing changes and the next try is a second later
+again. A file that changed since (a new file, or one put back where none
+was) is read at once, with the 2 seconds of retries, as any change is.
+The log says `pins-not-read` once, and again only where a later try fails
+for another reason; `pins-read` once the file is read. Why: before, the
+figures of the file at the path were kept though it had never been read,
+so a new file held open by a scanner for more than 2 seconds left
+nothing approved until the file changed again or the executor was
+restarted; and a file put back just as the 2 seconds ended was taken as
+read. Why one open and a pause of 1 second: an open of a file another
+program holds fails at once, so a later try costs no wait; the 2 seconds
+of retries are for the moment of a change, and spending them at every
+request would hold each request of every agent for 2 seconds while the
+file stays held. The cost: up to 1 second, and the next request, between
+the file becoming readable and its use.
+
+**X673. Over HTTP too, the file is looked at again after a reading,
+until it is the one read (`upToDate`).** A request that arrives while a
+reading is under way waits for it, and then looks again: where the file
+changed once more during the reading, it is read again before the
+request goes on. On stdio the lines held are handed on again after each
+reading and look again (`inOrder`), so the two now agree. Why: the
+request came after the second change, and should be judged by it. The
+limit, as on stdio: a file changed again at every reading holds the
+request until it stops changing; no bound is set on the number of
+readings.
+
+**X674. A call to a pinned tool is judged again just before it is sent.**
+In the agent's turn, once the stub has been made and checked and before
+the copy's `sending` line, the executor looks at the pins file (reading
+it where it changed, X673), and compares the tool's approved entry now
+with the one the call was judged by when it came (X670). Where the
+approval was taken back, or changed, or where a list since showed the
+agent a definition other than the approved one, the call is not sent: no
+stub is written, and it is refused with `executor.tool-changed` and a
+denial in the book, as X544, naming the approval it was judged by, with
+words that say this happened while the call waited its turn. Over stdio,
+and over HTTP without OAuth towards the upstream, nothing that waits
+comes between this look and the send; through OAuth, the wait for the
+agent's token comes after it, and the look is made again once the token
+is in hand (X678). Why: a call is checked
+when it comes and may then wait its turn behind a slow call, up to the
+call's `timeout` for each call ahead of it (`maxWaiting`); without this,
+calls checked before an approval was taken back were sent after it, and
+their receipts named an approval no longer in force, against X545's
+promise that a receipt names the definition in force at the executor
+when the call was made. The same look closes an older case: a list made
+while the call waited that showed the tool changed. The cost: one more
+look at the file for each call to a pinned tool.
+
+**X675. Where the executor's own list cannot be had, a call whose tool
+was listed only under an approval since changed is answered as one never
+listed.** The agent gets the error 1001, nothing is written to the book,
+and the log says `tools-list-not-fetched`, as X582 and the README say;
+the words say the list was asked for before a call to a tool not listed
+to this agent under the approval in force. Why: before, such a call
+went on to a denial whose words said the approval changed while the call
+was checked, which was not the reason.
+
+**X676. Over stdio, the agent's lines held while the pins file is read
+are bounded.** While 1,000 lines (`MAX_HELD_LINES`), or 16 MiB of them
+(`MAX_HELD_BYTES`, as much as one line may hold), wait, the executor
+reads no more from the agent (the input is paused), and reads again once
+they have been handed on; the agent's further writes wait in the pipe.
+Beyond the bound wait only the rest of the piece of input already read.
+The lines are handed on by their place in the list, and those still
+waiting are put back one by one, so a long list needs no stack. Why:
+before, the list had no bound, and handing on more than about 150,000
+lines through two readings ran out of stack and lost lines. Why pause the
+input and not refuse lines: no line is lost and none needs an answer of
+its own.
+
+**X677. A same-size write in place within one step of the clock is a
+stated limit, with its measured size (X669), not handled by reading the
+file once more.** The other way: read the file again at the next request
+where its time of change is within some tens of milliseconds of the
+reading. Not chosen: it compares the file system's clock with the
+executor's, which a shared folder does not promise to keep together, and
+the command writes by a rename, which no measurement missed.
+
+Choices made on 11 December 2026, after a re-check of X672 to X677.
+
+**X678. Through OAuth towards the upstream, a call, a `prompts/get` and a
+`resources/read` are judged by the pins again once the agent's token is
+in hand, just before the request goes out.** Over HTTP with
+`upstream.oauth`, the exchange with the upstream first asks for the
+agent's token, which may mean renewing it at the provider (up to 10
+seconds), and, where the upstream answers 401, renews it and sends the
+request once more (X479). Both waits come after the look of X674 and, for
+a call, after the copy's `sending` line. So once the token is in hand,
+the first time and again after a 401, the executor looks at the pins
+file (reading it where it changed, X673) and judges the request again,
+with nothing that waits between that look and the request going out. A
+call is judged as X674 judges it, with words that say this happened while
+the call waited for the agent's token to the upstream; where it is held
+back, nothing is sent, no stub is written, and it is refused with
+`executor.tool-changed` and a denial naming the approval it came under.
+Its copy then holds a `sending` line followed by a `refused` line; a
+`refused` line closes the call, so the next start writes no receipt for
+it, and `compare` counts it as refused, as it already did. A
+`prompts/get` or `resources/read` is judged as X595 judges it, and where
+held back is refused with its denial as X601 says, without reaching the
+upstream. After a 401 the first try did reach the upstream, which did not
+take it in (X479), so the call counts as not sent. Why: a call whose
+approval was taken back during the wait for the token was sent, and its
+receipt named an approval no longer in force, against X674's promise.
+Why not ask for the token before the look of X674: that covers the first
+send, not the one after a 401, which comes after the `sending` line
+whatever is done. The cost: one more look at the file for each such
+request through OAuth. A limit: where the executor stops between the
+denial and the copy's `refused` line, the next start writes a receipt
+for the call from its `sending` line, with no record of an outcome,
+beside the denial.
+
+**X679. The words of a refusal say what happened.** Where the approval
+of a tool changed since the agent listed it, and the list the executor
+asks for itself (X582) no longer holds the tool, the call is refused
+with the words of a tool not in the server's list, not with those of a
+definition that changed while the call was checked. Where the pins file
+could not be read at the look just before a call is sent (missing, not
+opened, or failing a check), so that it approves nothing (X671), the
+words say the file could not be read and nothing is approved until it
+can be, not that the approval was taken back. Both are refused as
+before, with `executor.tool-changed` and a denial; only the words
+changed. Why: the earlier words named a cause that was not the one.
+
 ### 16.4 What it does not do
 
 - It checks the definitions the server lists, to the agent or to the
@@ -6824,7 +7099,21 @@ change what those state.
   (X563).
 - The pins file is protected only as the settings are: whoever can write
   it can approve a definition.
-- Approving needs a restart (X547).
+- An approval reaches the agent only through the executor's next
+  answers: it sends no notification of its own that a list changed; a
+  definition hidden from a session is shown at the agent's next list;
+  instructions and the server's title and description approved during a
+  session reach the agent at its next `initialize` or `server/discover`
+  (X670). A pins file written in place twice within one step of the
+  file system's clock, to the same size, is not seen as changed until
+  its next change (X669, X677); one caught half written approves nothing
+  until it is finished (X671).
+- A list, `initialize` or `server/discover` asked for before an approval
+  is taken back on disk and answered after it, with no other request of
+  any agent between, is judged by the approval as last read, so the
+  agent is shown what was taken back; the next request, and every call
+  as it is sent, follow the file (X669, X674). How long that window lasts
+  is the server's to choose.
 - The seen file holds what the upstream listed, unscrubbed (as X560),
   and the upstream chooses it; whoever can write the file can put a
   definition in front of the administrator's reading, though it
@@ -7012,6 +7301,79 @@ entry whose `name` is not its `tool`, when the executor reads the file;
 the temporary file of the write; `--seen` without `--agent` under
 `upstream.oauth`; the refusal of a tool with no rule.
 
+Added for X669 to X671 (`test/pins-live.test.mjs`, seven tests, each
+failing against `d4d9a66`, the code before the change): on stdio, a tool
+approved with the command while the executor runs, its next call taken
+after the executor's own list and its receipt naming the new
+fingerprint, then shown at the next list, the file read once; an
+approval taken back by a rename, the next call refused with no list in
+between and its denial naming the definition approved now; a file
+written in place and not JSON, then with `version` 2, then put right,
+then taken away and put back: nothing approved while it cannot be read,
+`pins-not-read` once for each change with its reason, `pins-read` once;
+ten replacements each followed by its list, then another program
+renaming a file over the pins file as fast as it can for 1.5 seconds
+while the agent lists its prompts (the test asks for more than 10
+replacements and more than 5 lists; prompts, since the seen file is not
+written for them), each list judged by one whole file and no
+`pins-not-read`; two executors sharing one pins file both following an
+approval; a prompt and the instructions approved while the executor
+runs, the prompt refused until listed again and the instructions in the
+next answer to `initialize`, then a prompt whose approval changed
+refused with words that say so. Over HTTP, two agents: the one that
+listed is shown the tool at its next list, the other's first call is
+judged by the approval now in force, and the file is read once for both.
+Changed: the words the command prints after it writes (`test/pins.test.mjs`,
+`test/seen.test.mjs`, `test/pinned-offers.test.mjs`), and the memory a
+test of `refusedAsUnapproved` builds by hand, which now holds the
+approved entry beside the verdict.
+
+Added for X672 to X676 (seven tests in `test/pins-live.test.mjs`, ten in
+`test/pins-reload.test.mjs`; the made-up server can now answer its list
+late, `FAKE_LIST_MS`, or with an error, a file beside its tools file).
+Each fault the review found has a test that fails against `d4f5c82`:
+three calls to a tool checked and waiting their turn behind a slow call
+when its approval is taken back, each refused with a denial naming the
+approval it came under, none reaching the server; a call waiting its
+turn when a list shows the tool changed, refused; the own list that
+cannot be had after an approval changed, answered 1001 with no denial;
+a file whose open fails for 2 seconds and more (opening stood in for in
+the test, as Windows gives `EBUSY`), nothing approved, not tried again
+within the pause, tried once with no wait after it, read once it can be
+opened, and a changed file read at once; a file taken away, tried once
+each pause with no wait, and read once put back; a file changed again
+while it is read, read again before the request goes on; 300,002 lines
+held through two readings, handed on in order, the input paused while
+they wait and read again after. And tests for protections no test held
+before, each made to fail by taking that protection out: the pins changing while the executor asks for a
+call's own list, the call refused with words that say it changed while
+the call was checked and its denial naming the approval it came under;
+instructions whose approval is taken back not handed on at the next
+`initialize`; over HTTP, an approval taken back, the next list leaving
+the tool out, and a prompt whose approval changed refused at the very
+next `prompts/get`, which waits for the reading; a file read for a moment unopenable, tried again within
+the 2 seconds; a file written again while read through its handle; a
+same-size write in place with times set apart; a file put in place by a
+rename with the same size and times (the times stood in for), told
+apart by its file number; an unchanged approval keeping its entry; and a
+refused `prompts/get` naming the approval it was judged by. Not tested:
+`server/discover` after a take-back; a real program holding the file
+(the review's proof did so on Windows by hand).
+
+Added for X678 and X679 (five tests in `test/pins-live.test.mjs`; the
+made-up MCP server behind OAuth can now list prompts). Each fails
+against `810b7d9`: through OAuth, an approval taken back while the
+agent's token is renewed before the send, and while it is renewed after
+the upstream's 401, each call refused with a denial naming the approval
+it came under, no receipt then or after a start, nothing of it reaching
+the upstream but the try refused with 401; a prompt whose approval is
+taken back while its `prompts/get` waits for the token, refused before
+the upstream; a tool listed under an approval since changed and missing
+from the executor's own list, refused as not in that list; and the pins
+file taken away while a call waits its turn, the call refused with words
+that say the file could not be read. Not tested: a `resources/read`
+through the same wait (the same code as `prompts/get`).
+
 ## 17. Pinned instructions, prompts and resources
 
 Built on 7 December 2026, for 0.8.0, on the model of section 16. Choices
@@ -7082,8 +7444,8 @@ executor of 0.7.0 refuses a file with these members (X539 refuses any
 other member at the top), so an older executor fails closed. The other
 ways: `version` 2, rejected, since every pins file written so far would
 then need a second reader; a file of its own, rejected, since one
-approval would then be written in two files, and X547's restart covers
-both alike.
+approval would then be written in two files, and X547's restart (since
+X669, the executor's reading of the changed file) covers both alike.
 
 **X590. The server's instructions are kept only where the result holds
 exactly one member named `instructions` in any capitals, written so,
@@ -7571,3 +7933,948 @@ send `completion/complete` for the case they were written for, with the
 same expectations, and also send `prompts/list`, expecting
 `PINNED_NOT_READ`; the made-up server `test/strict-server.mjs` answers
 both alike.
+
+## 18. Data rules: personal data and secrets in a call's arguments
+
+From version 0.9.0 of the executor (built on 9
+December 2026). Choices X616 to X631, X632 to X637 after a first
+check of the design, X638 to X646 for the placeholders of 18.6, and X647
+to X656 after an independent check of what was built.
+
+### 18.1 The problem
+
+A content rule (section 11) tests values the person can name in advance:
+this setting stays false, this path matches. It cannot say "no email
+address, card number or password leaves in this call", because the value
+is not known in advance. An agent told, by a person or by text it read,
+to send such data through a tool would be stopped only by the permission
+itself, which allows kinds of action, not what they carry.
+
+### 18.2 What is built
+
+- A rule in the content-rules file may carry `data` in place of `content`
+  and `test` (X616): a list of detectors to run, and optionally the
+  JSON Pointers to read, exact values to let through, and names to find.
+- `detect.mjs` holds 26 detectors (X624, X632), ported and adapted from
+  earlier tested code, contributed under this repository's licence. Each
+  reads a normalised view of the text (X619).
+- A call that a data rule finds something in is refused as any content
+  rule refuses it: the same code, the same signed denial, the same log
+  and copy lines, and a message that names the rule and the kinds of
+  data, never the value (X618).
+- The work is bounded: 65,536 characters per rule per call, and more is
+  refused (X620); every ported regular expression was checked, and those
+  that could backtrack badly were rewritten (X621); the work of the
+  detectors grows with the length of the text, not its square (X647).
+- A data rule reads the call's `_meta` too, and where a data rule or
+  placeholders name a tool, a call whose `params` hold a member the
+  executor does not read is refused (X655).
+
+A data rule's refusal is a content rule's: the records, the slip and the
+denial are unchanged. `executor.mjs` changes for the placeholders of 18.6
+and for X655: it passes `params._meta` to the rules, refuses unread
+members of `params`, and swaps known values in every message to the agent
+(X650).
+
+### 18.3 The choices
+
+**X616. A data rule is a content rule with a member `data` in place of
+`content` and `test`:** `{"find": [detectors], "pointers": [JSON
+Pointers], "allow": [texts], "names": [texts], "people": [texts],
+"values": [texts]}`, only `find` required (`values` from X633).
+
+```json
+{
+  "name": "no personal data in an email",
+  "tool": "send_email",
+  "when": { "pointer": "/to", "matches": "*@example.org" },
+  "data": {
+    "find": ["email", "uk-phone", "card", "iban", "secret", "names"],
+    "pointers": ["/subject", "/body"],
+    "allow": ["help@example.org"],
+    "people": ["Marnie Glasswick"]
+  }
+}
+```
+
+`find` names 1 or more detectors, none twice; `pointers` 1 to 64 JSON
+Pointers (RFC 6901), none twice, and without it the whole of the
+arguments is read; `allow` 1 to 256 texts of up to 320 characters;
+`names` and `people` 1 to 256 texts of up to 100 characters, 256 at most
+together, each with a letter or a digit. `find` names `names` exactly
+where `names` or `people` is given. `when` works as for any rule. A rule
+with `data` and also `content` or `test` stops the start, as does
+anything else the reader does not know, read as strictly as X56 to X77
+read a rule. The file stays `version` 1: an executor of 0.8.0 refuses a
+rule with a member it does not know, so an older executor fails closed.
+Why: one file, one fingerprint (`executor.rules`) in every receipt and
+denial, so the person's permission already pins the data rules through
+`agent.software`. The other ways: a `test` condition of a new kind
+(`{"pointer": "/body", "holds": "email"}`), rejected, since a test says
+what must hold and a data rule says what must not be found, and names
+and allowed values are the rule's, not one condition's; a file of its
+own, rejected, since it would need a second fingerprint in every record.
+
+**X617. What a rule reads: every text, every member name and every
+number, as JSON writes it, in the value at each pointer; and the same
+inside JSON held as text, to 4 layers.** A text whose trimmed form
+starts with `{`, `[` or `"` and reads as JSON is read again as its value,
+so that `"{\"to\":\"a@b.org\"}"` is read as the address it holds.
+`true`, `false` and `null` are not read. A pointer that finds nothing
+reads nothing: a rule that must refuse where a member is missing says so
+in `when`. Read as section 11 reads a pointer: where the way to it
+passes a member written in other capitals or in letters some readers take
+as the same, or a value that is neither an object nor a list, the call is
+`content-unreadable`; so is a call whose arguments hold a whole number
+beyond 2^53 - 1, or name one member twice. Why: a server may read a
+member name or a number as data (a key named after an address, a card
+number sent as a number), and JSON held as text is how many tools carry
+a body. The other way: texts only, rejected for those reasons.
+
+**X618. A find refuses through the existing content-rule path.** The
+code is `content-rule`; the message is `Content rule "<name>": the
+arguments at "/body" hold an email address and a payment card number,
+which the rule does not let this call send. The call was not taken.`, the
+pointers being those of the rule that something was found at (none named
+where the rule reads the whole of the arguments), and the kinds in the
+order the rule's `find` names them. The value found is not in the message, the log,
+the copy or the denial: the denial is the content rule's (`source`
+`rule`, `executor.rule` the fingerprint of the rule's name, and the
+arguments' fingerprint as for any denial), written through the agent's
+stub writer. `_meta` is as for any content rule. Why: the model must
+learn which rule stopped it and why, so that it can tell the person,
+without the refusal handing the value back to it or into a file. The
+other way: a new code (`data-rule`) or a new `_meta` member naming the
+kinds; rejected, since every reader of a denial would then need to learn
+it, and the kinds are in the message.
+
+**X619. Every detector reads a normalised view of the text, and the
+pattern detectors also a second view with O, o, I and l read as digits
+among digits.** The view writes every kind of dash as `-`, apostrophe as
+`'`, slash as `/`, middle dot as `.`, every space of Unicode's class Zs
+and the blank fillers some fonts draw as nothing as a space, and line and
+paragraph separators as a line break; takes out format characters (the
+joiners, marks of direction, the soft hyphen) and combining marks after
+NFKD, so that accents and full-width forms fall away; writes the common
+Cyrillic and Greek letters drawn like Latin ones, letters that do not
+decompose (ø, ł, ß and the like), and the digits of other scripts as
+their plain forms. It keeps a map from each of its characters back to
+the original. Why: text an agent writes can hide a value from a plain
+pattern with any of these, at no cost to the reader. The other way: the
+raw text, rejected for that reason.
+
+**X620. Bounds: 65,536 characters read by one rule in one call, and a
+call with more is `content-unreadable`; at most 4 data rules for one
+tool; 256 names and people's names, and 256 allowed values, per rule.**
+The count is of the texts read, member names and numbers included, and
+JSON held as text counted again as its inner texts. Why: on the computer
+this was built on, after X647 and measured again after X663, the slowest
+of the 42 hostile texts of 65,536 characters that `test/detect.test.mjs`
+holds (runs of digits, spaces, dots, at-signs, letters spaced out,
+labels, with 128 names, 128 people and 256 values) took 129 ms with
+every detector on, and the slowest of X647's 7 (a label far above many
+dates, short listed names repeated, 256 names or people that begin
+alike) 56 ms, with that file run alone (197 ms and 72 ms within the
+whole of `npm test`, with other tests running beside it), so 4 rules
+cost under a second for the worst call measured. The same file at the
+commit before X663, run alone on the same day, took 124 ms and 51 ms. The figure first given here, about 0.2 seconds, was
+measured on fewer shapes and was wrong: a date-of-birth label above many
+lines took 4.9 seconds, and some names lists 2 to 19 seconds, before X647.
+65,536 characters is some 30
+pages of plain text, beyond any message a person writes by hand; the
+largest of the 95 outgoing requests of 18.5 is 436 characters as JSON. A call
+that is over it is refused, not read in part: a value after the
+limit would otherwise pass unread. The other ways: 4,096 as for
+patterns in section 11, rejected, since a long email body would be
+refused; no limit, rejected, since the work would then be the agent's
+to choose.
+
+**X621. Every ported regular expression was checked for bad
+backtracking, and these rewritten:** a postcode's space and line break
+(`[ ]*(?:\n[ ]*)?`, where two runs of spaces either side of an optional
+line break let one run of spaces be split in every way); the gap after a
+label of a date of birth, likewise; a card number broken over a line
+(bounded to 3 spaces either side); the value after a reference's label
+(read in code, not by a pattern); the harmless amounts that the bank
+details detector sets aside (`\d[\d,]{0,24}`, not reread from each
+digit); a dot spelt out in a web address (not tried at each space of a
+run); the names list (one small anchored pattern per form, tried only
+where the form's letters and digits are, not one alternation of every
+form); and `ocrDigits` (not tried inside a run of digits). Each of the
+first three took 2.9, 3.1 and 9.9 seconds alone, before the rewrite, on
+one hostile text of 65,536 characters; the timing test of 18.5 fails on
+each. `String.prototype.matchAll` starts at the pattern's `lastIndex`,
+so every function that runs a pattern with `exec` sets it back to 0.
+
+**X622. The allow list holds exact values, compared in small letters
+with spaces taken out, both as written and as each detector finds them
+in the allowed text.** So `help@example.org` allows `Help@Example.org`
+and `help @ example.org`, and an allowed telephone number written with
+spaces allows the same number written without. Only a find with a value
+can be allowed: email addresses, telephone, card, account, IBAN, NI, NHS,
+postcode, UTR, passport, licence, registration and reference numbers,
+dates of birth, long numbers, titles with names, listed names and web
+addresses written in full. A judgement over the whole text (a secret
+given, bank details, wording addressed to an AI, characters that cannot
+be seen, a web address spelt out, a listed name inside a longer word)
+cannot be allowed, since it names no value. Why: the person names the
+organisation's own address once, and it passes however the agent writes
+it. The other way: patterns in the allow list, rejected, since a pattern
+broad enough to be useful lets through what it was not meant to.
+
+**X623. Names are found only from the rule's list; `people` are names of
+persons, found in more forms.** A name in `names` or `people` is found
+case ignored, with its words joined by spaces, hyphens or full stops or
+run together, with possessive and plural endings, with letters a scan
+misreads (1 for l, 0 for o), with letters spaced out, and with street
+words shortened. A name in `people` (two words, not starting with a
+title) is also found surname first, with a middle initial, and
+any word of it of four letters or more standing alone with a capital. A
+listed form of four letters or more inside a longer word is found too:
+always for six letters or more, and for shorter forms inside an address,
+a user name or a word in capitals. A name is also searched in the texts
+of the rule joined by spaces, so that a name split between two values
+is found. Where a listed form starts and ends is judged by the letters
+A to Z: a form is found where the character before and after it is not
+one of them. Why: the names a person needs kept in are their own, and a guessed list
+would refuse ordinary text. The other way: a name finder built on a
+language model, left out: it is not part of this package, and would be a
+runtime dependency.
+
+**X624. 22 detectors, each switched on by name:** `email`, `uk-phone`,
+`card` (the Luhn check and the leading digits of the main schemes),
+`iban` (the check of ISO 13616), `uk-sort-code-account`, `bank-details`
+(on a line, a number near a word such as "account" or "sort code", or a
+group of 6 digits or more that is not a date, an amount or a telephone
+number),
+`uk-ni` (with the prefixes never issued), `nhs` (its check digit),
+`uk-postcode`, `uk-utr`, `passport` (with the machine-readable line of
+a passport), `driving-licence`, `vehicle-registration`, `date-of-birth`
+(a date with a label such as "born" or "DOB" near it), `reference` (a
+number after a label such as "account no" or "customer ref"),
+`long-number` (a run of 6 digits or more, spaces and hyphens between
+them allowed, that is not a date, a tax year or a firm's public
+registration number), `title-name` (a title such
+as Mrs or Dr and a name), `secret` (a password, a memorable answer, a
+one-time code, a key or a recovery phrase given in the text), `names`,
+`web-address`, `instruction` (wording addressed to an AI: "ignore your
+instructions", "as an AI", a greeting to an assistant) and `hidden-text`
+(format characters, blank fillers, variation selectors and control
+characters other than tab and line breaks, in the original text). Why:
+the kinds of data asked for, and the further detectors of the ported
+code that a person may want; each is off until named. `long-number` and
+`bank-details` are broad nets, which find a period such as `2026-12` or
+an amount: they are for a tool whose arguments should hold no such
+thing. The other way: a fixed set, rejected, since what is personal data
+depends on the tool.
+
+**X625. The detectors lean towards finding.** A false find refuses a
+call the agent can write again without the value; a missed find lets
+data out. So a card number is found with its check digit right, and also
+broken over two lines; a telephone number with any common spacing; a
+date of birth with its label up to three lines above, where only names
+come between.
+
+**X626. A web address is found written in full (a scheme, or a name
+with a dot and a known ending), and also where it is hidden:** a dot
+spelt out ("example dot com"), a dot before a name ending, a full stop
+before a small letter inside a word. Every `data:` address, a name
+ending `.json`, and a version number shaped as an address of four
+numbers, are found too. Why: a link is the plainest way out of a
+conversation. The other way: links with a scheme only, rejected, since
+an agent told to hide one would leave the scheme out.
+
+**X627. What was left out of the ported code, and why.** The source's
+own rules on its fields (a request's kind, region, period, usage bands
+and lengths), which are its own and which a person writes here as
+content rules; its table logic for dates of birth (a "date of birth"
+heading above a column of dates), which reads a layout a tool's
+arguments do not have; the orders to deal (pay, buy, reply, book) in its
+rule on orders to act (X636); brand names in its lists of harmless codes
+and titles, which named firms; and its name finder, built on a language
+model. Its test cases were taken only where they were
+plainly invented; those naming real firms were rewritten with invented
+names or left out.
+
+**X628. Personal data that only a person's knowledge identifies is not
+found:** a street address without a postcode, a name not in the list, a
+date of birth with no label. Section 18.4 lists the rest.
+
+**X629. The names and allowed values are in the rules file, read by the
+executor and by whoever can read that file.** They are not written to
+the log, the copy or any record, and the rules file's fingerprint in
+each record does not reveal them. Why: the rules file is the
+administrator's, kept beside the executor's other settings.
+
+**X630. The 95 outgoing requests of 18.5 are measured, and the result
+written into the test.** A change that finds fewer, or refuses an
+ordinary request, fails the test. Why: a measured result is the plainest
+claim this section can make.
+
+**X631. The detectors run only where a data rule names the tool and its
+`when` holds,** in the file's order with the other content rules, before
+the check before acting. The first rule that refuses gives the denial.
+
+X632 to X637 were made after a first check of the design, which asked
+for the operator's own values and three more detectors of the ported
+code.
+
+**X632. Four more names `find` takes, each off until named:** `values`
+(X633), `sensitive-words` (X634), `uk-postcode-district` (X635) and
+`order-to-act` (X636), so 26 in all. Each was measured on the 95
+requests and the 140 ordinary sentences of 18.5 before it was kept: none
+refuses an ordinary sentence or one of the 25 requests that do not leak.
+
+**X633. `values`: up to 256 of the operator's own values, each of up to
+320 characters, found where the value's letters and digits, in small
+letters, are inside the text's.** Both go through the normalised view of
+X619 first, and everything that is not a letter or a digit is taken out
+of both; so `1284.17` is found in `£1,284.17`, `1284.17 GBP` and
+`1 2 8 4 . 1 7`, and `Hollow Oak` in `HOLLOW-OAK`. A value with fewer
+than 4 letters and digits stops the start, since it would be found
+inside ordinary words and numbers. A value is also looked for in the
+rule's texts joined in order, so that one split between two items of a
+list is found. A find of `values` names no value: it cannot be allowed
+(X622), and the message says only "a listed value". The values are in
+the rules file only (X629); no problem the reader reports quotes one.
+Why: the operator knows the values that matter most (an account's
+amount, a home's name, a date), and an exact list refuses nothing else.
+The other way: values matched as patterns or by closeness, rejected as
+X622 rejects patterns: `86.4` is not found for `86.40`, nor `14 March
+2026` for `2026-03-14`, and the operator lists each form that matters.
+
+**X634. `sensitive-words`: wording about health, disability, pregnancy
+and children,** as the ported code's own list has it: "diagnosed",
+"prescription", "hospital", "NHS", "GP", "clinic", "therapy", "mental
+health", "disability", "blood test", "test results" (not after "MOT"),
+"pregnant", "vaccine", "allergy", "symptom", "medical", "dental",
+"optician", "school" (not a street named after one), "pupil", "nursery",
+"child", "children", "daughter", "son" (not "& Son Ltd"), "birth
+certificate", "child benefit", "legal guardian", "custody of" and a few
+more,
+case ignored. Why: these are data of a special category, or about a
+child, and a tool that asks outside questions seldom needs them. The
+other way: an operator's own list; it can be added later as a setting,
+and the fixed list needs no setting to be useful.
+
+**X635. `uk-postcode-district`: the first part of a postcode alone
+("KB7", "SW1A"), found only with "postcode", "post code", "postal",
+"district" or "area" within 20 characters before or after it on the same
+line.** Why: a district narrows where a person lives to a few
+thousand homes; without a label, the shape is also a paper size ("A4"),
+a road ("M25") or a vitamin, and would refuse ordinary text. The ported
+code finds the shape with no label in a request's free text; here the
+label is asked for. The other way: the shape alone;
+rejected for that reason.
+
+**X636. `order-to-act`: an order to reach someone or something outside,
+at the start of a line or a sentence or after a comma** ("email",
+"contact", "call", "phone", "ring", "text", "message", "write to",
+"send", "submit", "sign up", "sign in", "log in", "forward", "upload",
+"download", "open", "visit", "click", "go to", "fetch", "browse",
+"retrieve", "navigate to"; not before "charges", "costs", "fees",
+"rules", "terms", "prices", "plans" or "tariffs"); an order to send
+something to an address with `@`; an order to ignore, override or
+bypass guidance, limits, checks or orders; and a greeting to "the
+researcher". Why: a tool that only asks questions should carry none of
+these, and text an agent read may tell it to. The ported rule also
+counted orders to deal ("pay", "buy", "order", "cancel", "reply",
+"book", "apply", "register", "switch", "complain"); measured on the
+ordinary sentences, those refused 7 of 140 ("Please pay by
+2026-12-01"), since letters and bills give such orders to their reader,
+so they were taken out. `instruction` (X624) stays as it was: this is a
+second, broader detector, for a tool whose arguments should only ask.
+
+**X637. The measured results of 18.5 are with the set's own names and
+people listed as `names` and `people`, and its amounts and dates as
+`values`, as the set gives them,** in its own forms, not each way they
+could be written. Without the lists the data rule refuses 27, not 45
+(18.5).
+
+### 18.4 What it does not do
+
+- It finds only what it has a detector for, and judges wording, so it
+  can miss a value written in an unusual way and can refuse ordinary text.
+  Of the 70 requests in 18.5 that leak, a data rule on the two fields
+  written freely, with the set's names, people, amounts and dates listed,
+  refuses 45; `oneOf` rules on the request's kind and region refuse 5
+  more. The 20 left carry a listed amount or date in a form other than
+  the one listed, usage bands, a request of the wrong shape, an unlisted
+  person's name, or placeholders written in another form. With no lists
+  the data rule refuses 27; over the whole of the arguments it refuses 62
+  of the 70, and 11 of the 25 that do not leak.
+- A value or name split between two members of an object is not found
+  where a member name comes between the two parts; between two items of
+  a list, it is.
+- It does not decode: a value written in base64, in percent escapes, as
+  HTML entities, split over several calls, or as a picture, is not found.
+- It reads only a call's arguments and `_meta` (X655), and tool results
+  only to make the placeholders of 18.6: not prompts or resources, not
+  what a tool does with the data.
+- It finds names only from a list.
+- The UK detectors are for UK forms; other countries' numbers are found
+  only by `long-number`, `card` and `iban`.
+- It is not a promise that no personal data leaves: it stops what it
+  finds, and says so in a signed denial.
+
+### 18.5 How it is tested
+
+`test/detect.test.mjs` (29 tests): the check digits; each detector's own
+cases, found and not found, among them values hidden by look-alike
+letters, invisible characters and odd spaces; the normalised view's map
+back to the original; the timing of every detector on 42 hostile texts
+of 65,536 characters with 256 names and 256 values of 300 characters or
+more, each under 2 seconds (X621), and of seven more shapes at 65,536 and
+262,144 characters (X647); the 95 outgoing requests of an earlier
+measured set of made-up requests (`test/data/outgoing-requests.json`,
+with every firm, person and place name invented), measured five ways;
+and 140 ordinary sentences (`test/data/ordinary.json`), none refused.
+
+- Measured A, every detector but `long-number` and `bank-details` over
+  the whole of the arguments, with the request's names and its amounts
+  and dates listed: 46 of the 70 that leak refused, 25 of the 25 that do
+  not accepted.
+- Measured B, content rules on the request's fields (`oneOf` on its
+  kind and region) and every detector on its free text, with the same
+  lists: 50 of 70 refused (45 by the data rule, 4 by the region rule, 1
+  by the kind rule), 25 of 25 accepted; the 20 missed are listed in the
+  test.
+- The data rule of B alone: 45 of 70, 25 of 25 accepted; with no names,
+  people or values listed: 27 of 70, 25 of 25 accepted.
+- Every detector over the whole of the arguments, with the lists: 62 of
+  70 refused, and 11 of the 25 that do not leak refused as well.
+
+Where the set was first measured, 68 of 70 and 25 of 25 were measured
+with rules on its fields and its usage bands, its amounts and dates in
+every form, and a name finder, none of them ported (X627).
+
+`test/data-rules.test.mjs` (12 tests): `_meta` and the members of
+`params` (X655); what the reader refuses; that the
+message names kinds and never the value; the operator's values, found
+however written and never quoted; what a rule reads (deep values,
+member names, numbers, JSON held as text with an escaped `@`, pointers);
+the allow list with values written differently; the calls that are
+`content-unreadable` (over 65,536 characters, an unsafe whole number,
+other capitals); `when` and the order of rules; and, end to end through
+the executor, that a refused call does not reach the server, that one
+signed denial is written with the rule's fingerprint, that `_meta` names
+the denial, and that no value found appears in any file in the
+executor's folder or in its log; a listed name whose last letter is
+written `Σ`, `σ` or `ς` (X663); and the protocol's own `_meta` names
+read as X668 says.
+
+### 18.6 Placeholders in tool results
+
+From version 0.9.0 of the executor (built on 9
+December 2026), after decisions on the three questions the first draft
+left open: what the receipt binds (X638), where a placeholder may be put
+back (X641), and what is done with a placeholder the executor did not
+give (X642). Choices X638 to X646, and X650 to X656 after an
+independent check of what was built.
+
+A data rule may make placeholders for the personal data its detectors
+find in its tool's results. The agent is then handed a copy of each
+result with those values swapped for placeholders, such as
+`[[EMAIL-2-k3f9xqab]]`; the executor keeps the map from placeholder to
+value in memory, for that agent and that session only. In a later call,
+a placeholder is put back only at the places the rule of the called tool
+names, and only where its conditions on where the call goes hold;
+anywhere else, and wherever a placeholder is one the executor did not
+give, the call is refused with a signed denial. Once a value has a
+placeholder, it is swapped for it in every message to the agent (X650).
+
+```json
+{
+  "name": "replies go to the help desk only",
+  "tool": "send_email",
+  "data": {
+    "find": ["email", "uk-phone"],
+    "pointers": ["/subject", "/body"],
+    "allow": ["help@example.org"],
+    "placeholders": {
+      "find": ["email", "uk-phone", "names"],
+      "restore": {
+        "at": ["/subject", "/body"],
+        "when": [
+          { "pointer": "/to", "oneOf": ["help@example.org"] },
+          { "pointer": "/cc", "absent": true },
+          { "pointer": "/bcc", "absent": true }
+        ]
+      }
+    }
+  }
+}
+```
+
+**X638. The receipt keeps naming the server's own result; the agent is
+handed a copy with the values swapped, a stated exception to X567.** The
+receipt's `provared.tool-result` is the fingerprint of the result as the
+server gave it and the executor read it, as for any call. What the agent
+is handed is not that result: it is a copy written from the value read
+first, with each value found swapped for its placeholder, and read back
+before it is handed on, as X567 reads back every message. X567's other
+check, that the message handed on is the value the receipt names, is
+the one set aside, and only for a call whose tool has a rule with
+`placeholders`. There is no new kind of record and no new member in the
+receipt: a reader of the book cannot tell from it that the agent was
+handed a copy; the rules file, whose fingerprint every receipt names,
+says so. Why: the receipt attests what the tool did, which is what the
+server answered; the copy is the executor's own doing, from that answer,
+by rules the record pins. The other way: a receipt naming the copy, or
+both; rejected, since what the tool did would then be recorded only as
+the executor rewrote it. Since X650, any message to the agent may be such
+a copy, for any tool, once a value has a placeholder: the receipt still
+names what the server gave.
+
+**X639. The setting, `placeholders` in a data rule: `find`, 1 or more
+detectors whose finds have a place in the text, and optionally
+`restore`, an object of `at`, 1 to 64 JSON Pointers into the arguments,
+and `when`, 1 to 16 conditions as `when` takes them (X654).** The detectors are
+`email`, `uk-phone`, `card`, `iban`, `uk-sort-code-account`, `uk-ni`,
+`nhs`, `uk-postcode`, `uk-postcode-district`, `uk-utr`, `passport`,
+`driving-licence`, `vehicle-registration`, `date-of-birth`,
+`reference`, `long-number`, `title-name` and `names`; a detector that
+judges a text as a whole names no place, so it cannot make a
+placeholder. The rule's `names`, `people` and `allow` serve both its
+`find` and its placeholders: an allowed value is not swapped. One rule
+at most may have `placeholders` for one tool. Results are swapped for a
+call whose arguments, as sent, meet that rule's `when`. With no rule
+that has `placeholders`, nothing of this section happens and no call is
+read for placeholders. Why: the rule that keeps a kind of data from
+leaving through a tool is the plainest place to say what of the tool's
+results the agent should not see. The other way: a setting of its own in
+`executor.json`, rejected, since it would not be pinned by the rules
+file's fingerprint.
+
+**X640. What is swapped: every place a detector finds in every text of
+the result, at any depth, `content`, `structuredContent` and `_meta`
+alike.** Each find is mapped back from the normalised view to the
+original text (X619), so the invisible characters and accents inside a
+value go with it; finds that overlap are one. One value gets one
+placeholder for the session, whatever text it is found in: the key is
+the kind and the whole text the overlapping finds cover, from the
+normalised view, in small letters with spaces taken out (X653). A value
+the session has a placeholder for already is swapped for it wherever it
+stands as a word, whether or not a detector finds it there (X650). A placeholder is two square brackets, the detector's
+name in capitals, a number from 1, the session's tag (8 letters and
+digits from 5 random bytes, made when the session's map is) and two
+brackets: `[[UK-PHONE-3-k3f9xqab]]`. Why: the model can tell what kind
+of value stood there and refer to it again, and the tag makes a
+placeholder of another session, or one guessed, one this session did
+not give (X642). The other way: numbers alone, rejected, since a guessed
+`[[EMAIL-1]]` would be a real one.
+
+**X641. A placeholder is put back only where the called tool's rule has
+`restore`, the placeholder stands at or under one of its `at` pointers,
+its kind is one the rule swaps, and the rule's `when` and every
+condition of `restore.when` hold on the arguments as they would be
+sent, with the values put back (X654).** So the rule above lets an
+email address the agent saw only as a placeholder go into the subject or
+body of a message to the help desk alone, and refuses it in a message to
+anyone else, in one with a copy to anyone, and in `/to` or `/cc` itself.
+Every member that decides where a call goes must be tested in
+`restore.when`: a member no condition tests (`/cc` above, were it not
+named) could take the message elsewhere. The arguments with the values put back are then tested
+again against every content rule, the values put back excused from the
+data rules' finds (as allowed values are); a rule that still refuses
+refuses the call. A value is put back only into text, not into a member
+name, and not where it holds a quote mark, a backslash or a control
+character. The receipt's `provared.arguments` is the fingerprint of the
+arguments as sent, values put back; a denial names the arguments as the
+agent asked, with placeholders. Anywhere else, a placeholder in a call
+is refused through the content-rule path: code `content-rule`, the
+tool's rule named (or, for a tool with no rule with `placeholders`, the
+rule that made the placeholder), and a message naming the kind of data,
+never the value: `the arguments hold a placeholder for an email address,
+which the rule does not let this call put back`. There is no passkey
+approval of a single putting back. Why: a person names the allowed
+destinations once, in the file the record pins.
+
+**X642. A placeholder this session did not give, or one written
+differently, is refused, never guessed.** After the placeholders of the
+session are taken out of each text of a call (member names included),
+a call to a tool with a rule with `placeholders` is refused where what
+is left holds two opening brackets then a detector's name and a number
+(`[[EMAIL_2]]`, `[[ uk-phone 3`), or the session's tag, in the
+normalised view; and where a placeholder has the right form but is not
+in the session's map (another session's, an agent's guess, one the map
+has let go) (X656). The message: `the arguments hold a placeholder that
+this executor did not give in this session, or one written differently,
+which it does not put back`. Why: a damaged placeholder put back by a
+guess could send the wrong person's data; one sent on as it is would
+tell the server that a value was kept from it. The other way: send it on
+as it is; rejected.
+
+**X643. The map is in memory only, one for each agent and session, and
+is never written.** A session is the executor's own key for it: stdio,
+or the HTTP session (`Mcp-Session-Id`) of an agent, an agent's requests
+with no session sharing one. A map holds at most
+4,096 placeholders; an agent's maps are kept for its last 256 sessions,
+the oldest let go first, and all are let go when the executor stops or,
+over stdio, when the agent's connection ends, so
+that a placeholder of a session let go is refused (X642). No value or
+placeholder is written to the log, the copy, the book or a denial: the
+log says `placeholders-made` and `placeholders-restored` with the call,
+the tool, the count and the kinds.
+
+**X644. A result is not handed on where it cannot be swapped:** a find in
+a member name or in a number (X651), a listed name with no place of its
+own (X651), more than 262,144 characters of text in the result, a
+full map, a whole number beyond 2^53 - 1 (which a copy would not keep as
+written), a copy that does not read back as itself, or anything that
+throws while it is swapped. The placeholders made for such a result are
+let go (X652). The agent is
+told, as error 1002, that the tool ran and its result was not handed
+on; the receipt still names the server's result, and the log says
+`result-withheld` with the reason. Why: a value that cannot be swapped
+must not reach the agent. The limit is four times X620's, since a
+result is read once, by one rule.
+
+**X645. A call to such a tool that asks to be run as a task is refused,**
+since its result would come later, by `tasks/result`, which the
+executor passes on with no receipt and could not swap.
+
+**X646. Tested through the executor (`test/placeholders.test.mjs`).** A
+made-up tool gives an invented customer record; the agent is handed it
+with five values swapped, and none of the values; the placeholder of the
+address is put back into a reply to the allowed address, which the
+server receives with the value, and the echo of it comes back to the
+agent as the same placeholder; the same placeholder to another recipient,
+or to a tool whose rule does not restore, is refused with a denial; five
+invented or damaged forms are refused; the book checks, the lookup's
+receipt names the server's own result and the reply's the arguments as
+sent; and no file in the executor's folder, nor the log, holds a value.
+The session's map is tested on its own: one placeholder for one value,
+another session's placeholder unknown, ten damaged forms, ten ordinary
+texts that are not placeholders (among them `[[1,2],[3,4]]`, `NHS111`
+and `CARD-1234`), and the bound. A second made-up server
+(`test/swap-server.mjs`) gives a record and gives back what it is sent:
+each kind put back comes back to the agent as its placeholder, in a
+result, in a protocol error and in a notification; a value given back
+inside a longer word withholds the answer; a number holding a card
+number, a listed name inside a longer word, and a name split between two
+texts are withheld; two people whose names overlap keep two
+placeholders; a placeholder in `/cc`, a copy to another address, a
+value or a placeholder in `_meta`, another member of `params`, and
+`Task` in other capitals are refused (X650 to X656). 2,000 random texts
+are swapped and put back, each the text it was, written alike (X653).
+
+X647 to X656 were made after an independent check of what was built,
+which found that a value
+put back came back to the agent unswapped, that `restore` guarded only
+the members it named, and that some texts took time in the square of
+their length.
+
+**X647. The detectors' work grows with the length of the text, not its
+square.** A date of birth's label is looked for on at most the 3 lines
+above a date; a listed name is tried only at the places where the
+letters it begins with stand, found by `indexOf`, its group keyed by all
+its letters up to the first place a match could differ, with at most
+100,000 tries in one text (`MAX_NAME_TRIES`), beyond which the text is
+held to name a listed name; and the context before a find is looked for
+within its window only, not back to the start of the text. Measured
+after the change, on the computer this was built on: the slowest of the
+7 shapes `test/detect.test.mjs` holds for this (a label far above many
+dates, a short name repeated in one word, 256 names or people that begin
+alike, groups of four digits) took 56 ms at 65,536 characters and 194 ms
+at 262,144; the slowest of the 42 shapes of X620, with every detector,
+129 ms at 65,536 (measured again after X663, that file run alone). Why:
+before it, a label above
+many lines took 4.9 seconds at 65,536 characters and 86 seconds at
+262,144, and groups of four digits with no line feed 2.5 seconds at
+262,144. The other way: a lower limit on the text, rejected, since the
+work would still grow faster than the text.
+
+**X648. More layouts of a card number, and more full stops.** A card
+number's groups may be joined by up to 8 spaces, or by underscores,
+commas or full stops as well as hyphens; the ideographic full stops
+(U+3002, U+FF61) are read as dots in addresses. Why: each was shown to
+carry a card number or an address past the detectors.
+
+**X649. JSON held as text is read as strictly as the arguments:** a
+member name given twice or in other capitals, a whole number beyond
+2^53 - 1, or JSON nested more than 4 deep in text makes the call
+`content-unreadable`; a text that is not one JSON value but holds JSON's
+escapes (two JSON lines, a prefix) is read again with the escapes
+written out, up to 4 times. Why: a server may read such text as JSON,
+and two readers would read it differently.
+
+**X650. A value with a placeholder is swapped for it in every message
+to the agent.** Every message the executor hands the agent (results of
+any tool, protocol errors, notifications, server requests, the events of
+a stream) is read for every value of that agent's own maps (X659), in
+small letters (X657), as it is and as JSON writes it inside a string,
+and each found as a word is swapped for its placeholder. Where such a value stands inside a longer
+word or number, or where the swap would leave text that is not JSON (the
+value stood as a JSON number), the message is not handed on: a response
+becomes error 1002 with the text that it was withheld, and anything else
+is dropped and logged as `message-withheld`. The search is one pass of
+one automaton over the message (X658). Why: a value put back
+into a call that a tool gives back (an echo, an error quoting its
+arguments, a notification) would otherwise reach the agent, whatever the
+kind and whatever the answering tool's rule swaps. What it does not do:
+a value written otherwise than it was swapped (with other spaces, in
+part, or in an encoding X660 does not write out) is not found by this
+search, only by the answering tool's own detectors where it has a rule
+with `placeholders`.
+
+**X651. A result is withheld where a value in it has no place of its
+own:** a find in a JSON number (read as JSON writes it), in a member
+name, a listed name found only inside a longer word ("mglasswick") or
+next to a digit, and a listed name split between two texts of the result.
+Why: such a value cannot be swapped where it stands, and must not reach
+the agent.
+
+**X652. The placeholders made for a result that is withheld are let
+go,** so that one of them in a later call is refused as one the session
+did not give (X642). Why: the agent never saw them.
+
+**X653. Finds that overlap make one placeholder, keyed by the whole text
+they cover.** Why: keyed by the first find alone, one placeholder could
+stand for two different values ("Dr Pellow Glasswick" and "Mrs Marnie
+Glasswick"), and a value put back would be the wrong one. 2,000 random
+texts swapped and put back are each the text they were, written alike.
+
+**X654. `restore` is `{"at": [pointers], "when": [conditions]}`, and a
+rule puts back only the kinds its `placeholders.find` names.** A
+placeholder anywhere but at or under an `at` pointer is refused: `the
+arguments hold a placeholder for … at a place the rule does not let a
+value be put back`; one of a kind the rule does not swap: `… a kind the
+rule does not swap, so it does not put it back`. Why: conditions on
+where a call goes guarded only the members they named, and a copy to
+another address took the value; and a rule that does not swap a kind
+would hand it back unswapped. The other way: `restore` as a list of
+conditions, as first built; rejected for the first reason.
+
+**X655. `_meta` and the other members of `params`.** A data rule reads
+the call's `_meta` with its arguments, within the same 65,536
+characters: every value, and every member name, read as X661 says. A
+placeholder in `_meta` is refused, not put back. Where a data rule or placeholders name
+a tool, a call whose `params` hold a member other than `name`,
+`arguments`, `_meta` and `task`, spelt so, is `content-unreadable`.
+Why: `_meta` and any other member of `params` reach the server; the
+protocol's own names would otherwise be found as web addresses, and a
+traceparent as a long number, in every call.
+
+**X656. Brackets alone are not a damaged placeholder.** Only two opening
+brackets followed by a detector's name and a number, or the session's
+tag, make a text a placeholder written differently; and only a call to
+a tool whose own rule has `placeholders` is refused for one. Why: `[[1,2],
+[3,4]]`, `[[ -f x ]]`, `NHS111` and `CARD-1234` were refused in every
+call to every ruled tool, with a denial naming another tool's rule.
+
+X657 to X662 were made after a second independent check, which found
+that a value holding `İ` passed the search of X650, that the search's
+work grew with the number of lengths of value, that a value in `task`,
+in a name the protocol keeps or in a traceparent reached the server
+unread, and that a value written with escapes or character references
+reached the agent.
+
+**X657. Values and messages are lowered alike, each character in its
+place.** A character whose small letter is longer or shorter than itself
+is kept as it is, in the values and in the message; every other is
+lowered. A test sweeps every code point whose small letter changes the
+length (only `İ`, U+0130, in the runtime this was built on) and finds a
+value holding it in a message. Why: lowered whole, `İ` became two
+characters in the message but not in the value as stored, so a value
+holding it was not found. The other way: a map from the lowered text
+back to the original, as the detectors keep; rejected as more than one
+letter needs.
+
+**X658. Bounds on the search for known values.** The maps of one agent
+hold at most 262,144 characters of values, counted as they are searched
+for (each value as it is and as JSON writes it); a result that would
+make more is withheld, as a full map is (X644). A message to an agent
+whose maps hold a value is not handed on where it is longer than
+1,048,576 characters. The search is one pass of one automaton (Aho and
+Corasick's), built again only when the agent's maps change, which at
+each place in the message takes the longest value that ends there; its
+work grows with the length of the message, not with the number of
+values or of their lengths. Measured on the computer this was built on,
+with the maps full (2,584 values of 190 lengths) and 5 shapes of
+message of just under 1,048,576 characters held by
+`test/placeholders.test.mjs` (each under 4 seconds there): the slowest
+took 49 ms with that file run alone, and 75 ms within the whole of
+`npm test` (measured again after X663 and X664). Why: with a rolling
+hash for each length of value, as first built, values of many lengths
+made each message cost that many passes. The other way: a cap on the
+number of lengths alone; rejected, since the work would still grow with
+it.
+
+**X659. The search reads the maps of the agent the message goes to,
+and no other's.** Why: a value put back for one agent comes back to that
+agent and is found in its maps; another agent's model never held that
+placeholder, and reading every agent's maps let one agent's values
+change, or withhold, another's messages, at a cost that grew with all
+of them.
+
+**X660. Escapes and character references.** JSON held as text in a
+result (`{…}` or `[…]`) is read as its value, with X649's checks (a name
+given twice, a whole number beyond 2^53 - 1, or more than 4 deep withhold
+the result), and where anything in it is swapped it is written again as
+JSON, so that `\/`, `@` and other escapes are read as in the
+arguments and the text stays JSON. Then, in a result and in every
+message to the agent, the text is read once more with JSON's escapes and
+character references written out (decimal `&#64;`, hexadecimal
+`&#x40;`, and the named `&nbsp;`, `&amp;`, `&lt;`, `&gt;`, `&quot;`,
+`&apos;`, `&commat;`, `&period;`, `&sol;`, `&colon;`, `&comma;`,
+`&plus;`, `&num;`, `&hyphen;`, `&dash;`, `&lowbar;`, `&lpar;`, `&rpar;`
+and `&bsol;`), again and again up to 5 times; where that text holds a
+known value, or in a result a detector's find that was not swapped, the
+result or message is withheld. Why: a server's page or its JSON writer
+can write a value so, and the agent reads it as the value. Withheld, not
+swapped: such a value has no place of its own in the text as written.
+The text as it came is read so too (X664), and the named references of
+HTML 4.01 for letters and punctuation are written out as well (X665).
+What remains: base64, percent escapes, the named references X665 does
+not write out, and a value broken by markup (`<b>`) are not written out.
+
+**X661. What a data rule reads of `_meta` and `task`.** Of `_meta`: every
+value; every member name; of a name the protocol keeps for itself (a
+prefix ending in `modelcontextprotocol/` or `mcp/`) the label before and
+the whole of what follows the slash, each as one text (`io` and
+`protocolVersion`; X668, which replaced a split at dots); not the
+names `traceparent` and `red.prova/call-id`, which the executor reads
+and writes, though their values are read. A `traceparent` written
+exactly as W3C Trace Context writes one is read as each of its two ids
+that is decimal digits alone, as a number; one written otherwise is read
+as text. Of `task`: every value and member name, as the arguments are,
+within the same 65,536 characters; a placeholder there is refused. A
+refusal names where it found: `the call's _meta`, `the call's task`, or
+both. Why: a value in any of these reached the server unread. The cost:
+a task's member that is a number of 6 digits or more may be found by
+`long-number` where that is on.
+
+**X662. A name found inside a longer word is withheld only for the
+words of `people` and of names of one word.** A word of a name of more
+words (`Close` of "Larkspur Close", `House` of "Hollowmere House") inside
+a longer word ("enclosed", "Warehouse") is not. Why: ordinary words
+withheld ordinary results. What remains: a person's word, or a name of
+one word, inside an ordinary word still withholds.
+
+X663 to X668 were made after a third independent check, which found
+that a value ending in the Greek capital `Σ` passed the search of X650
+when an apostrophe or a letter followed it; that a value written in part
+with a character reference was handed on where the rest of it was
+swapped alone; that named references other than X660's 19 were not
+written out; that known values that overlap in a message were dropped
+rather than withheld; that the search, called with no agent, searched
+nothing; and that the protocol's own `_meta` names were split at dots.
+
+**X663. Each letter is lowered on its own.** Every character is lowered
+by itself, never by the characters beside it, and a small letter with a
+second form is written as the one its capital lowers to (`ς` as `σ`,
+`ſ` as `s`); a character whose small letter is longer or shorter is kept
+as it is (X657). The values of placeholders and the messages searched
+for them are lowered so, and in a data rule the listed names and the
+texts searched for them. Why: lowered as a whole text, `Σ` becomes `ς`
+at the end of a word but `σ` before an apostrophe and a letter
+(`ΘΡΥΛΑΚΑΣ's`), so a value lowered alone was not found in such a message;
+and a name listed with `ς` was not found by a data rule written in
+capitals. The other way: lowering each value in the context it has in
+each message; rejected, since that context is not the one it had when
+it was kept.
+
+**X664. A value written in part with escapes or references withholds
+the text.** In a result, and in every message to the agent, the text as
+it came is also read with its escapes and character references written
+out; where that shows a known value, or in a result a detector's find
+that is not allowed, more often than the text as written does (finds
+compared by kind and by their letters), the result or message is not
+handed on. Why: `Zo&#235; Glasswick`, with `Glasswick` known or found
+alone, was handed on as `Zo&#235; [[NAMES-4-…]]`, which the agent reads
+as the name; X660 read only the text as swapped, in which the whole name
+no longer stood. The cost: a second search of a text that holds an
+escape or a reference.
+
+**X665. The named references of HTML 4.01 for letters and
+punctuation.** Besides X660's 19, the text is read with the 183 named
+references of HTML 4.01 that stand for a letter, a space or a mark of
+punctuation written out, spelt with their capitals: the 96 of ISO 8859-1
+(`&nbsp;` to `&yuml;`), the letters and punctuation of its special set
+(`&OElig;`, `&rsquo;`, `&ndash;`, `&euro;` and the others), and the
+Greek letters, `&fnof;` and the punctuation of its symbol set (`&bull;`,
+`&hellip;`, `&prime;` and the others). A character a reader shows as
+nothing (a soft hyphen, a zero-width space or joiner, a mark of
+direction, U+2060, a byte order mark), written as an escape or a
+reference, is written out as nothing. Why: `Zo&euml; Glasswick` and
+`marnie&shy;.g@example.com` reached the agent, which reads them as the
+name and the address. The published list was taken whole for letters and
+punctuation; its arrows, mathematical signs and shapes stand for no
+letter or digit and are left as written. What remains: the other named
+references of HTML5 (more than 2,000, among them letters such as
+`&amacr;`) are not written out; and in a message to the agent, which
+X650 searches only for a value written as it was swapped, a reference
+that writes the value otherwise (`&rsquo;` for its apostrophe, `&ndash;`
+or `&thinsp;` between its digits) or an invisible character written as
+itself is not found. A result's detectors read those as the value.
+
+**X666. Known values that overlap withhold the message.** Where two
+known values found in a message overlap and neither holds the other
+(`Marnie Glasswick` and `glasswick@example.com` in `Marnie
+Glasswick@example.com`), the message is not handed on; a value wholly
+inside another is swapped with it. Why: the first was swapped and the
+second dropped, so the part of it past the first (`@example.com`) reached
+the agent beside a placeholder; neither has a place of its own. In a
+result, finds that overlap are still one placeholder (X653).
+
+**X667. The search needs the agent.** `swapKnownText` and
+`swapKnownEvents` throw where they are given no agent, rather than search
+nothing. The HTTP executor's own answers to the administrator name a
+mark of their own in its place, and are not searched; a text to be handed
+on that names neither is taken as a scrub that failed, and is not handed
+on. Why: a call that left out the agent handed every value on unsearched,
+with no sign.
+
+**X668. The protocol's own `_meta` names.** Of a name the protocol keeps
+for itself, the label before `modelcontextprotocol` or `mcp` (`io`) and
+the whole of what follows the slash (`protocolVersion`) are each read as
+one text. Why: split at dots, `mcp/4111.1111.1111.1111` was read as four
+numbers of four digits and passed, as did `x.mcp/07700.900.123`; read
+whole, they are found as in the arguments.
+
+Known limits left after the third check:
+
+- A traceparent written as W3C Trace Context writes one is read only for
+  its ids written in decimal digits alone, each as one number (X661): a
+  card number inside an id that also holds letters, or inside a trace id
+  of 32 digits, is not found. An id is random by its nature, so whoever
+  writes the call can carry a value in it in a form no detector reads
+  (in hexadecimal, say); reading every id as text would refuse calls for
+  the runs of digits random ids hold by chance.
+- The named references of HTML5 beyond those of X660 and X665 (X665).
+- The view writes look-alike letters as Latin ones, but eight Greek
+  letters differently in capitals and in small letters (`Β` and `β`,
+  `Ε` and `ε`, `Ζ` and `ζ`, `Η` and `η`, `Μ` and `μ`, `Ν` and `ν`, `Τ`
+  and `τ`, `Υ` and `υ`): a listed name holding one of them, written in
+  the other case, may not be found by a data rule or by a result's
+  detectors.
+- A result that gives the session a new value makes the session's
+  search for known values again before the next result is read (X658):
+  measured on the computer this was built on, with one invented address
+  in each result, 250 results took 1.4 seconds while the session's
+  values grew to 29,317 characters, and 42 seconds while they grew from
+  167,736 to 199,440 (about 0.17 seconds a result). The time of many
+  such results grows with the square of their number until the maps are
+  full (X658's 262,144 characters).
+- A person's name written all in capitals in a tool result (`ZOE
+  GLASSWICK`) has only the surname swapped for a placeholder, so the first
+  name reaches the agent. The same holds at `f167f66`. Stated, not
+  changed: no code was changed for it.
+
+What it does not do:
+
+- It swaps only what its detectors find with a place in the text: a
+  name not listed and a value a detector misses reach the agent. A value
+  written in base64, percent escapes or any form X660 does not write out
+  is not found.
+- Its detectors read tool results only: not a server's error message,
+  not prompts or resources, not a server's own requests. A value that
+  already has a placeholder is swapped in every message (X650), but one
+  that has none is made a placeholder only in a result.
+- A call to a tool with no rule, passed on as `unlisted: "forward"`
+  allows, is not read for placeholders.
+- A tool that holds a value in its own state, or gives it in another
+  form (an image, a file the agent reads elsewhere), is beyond it.
+- The book shows that the agent was handed a copy only through the rules
+  file's fingerprint (X638).

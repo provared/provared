@@ -529,7 +529,7 @@ function writeApproved(settings, pins, writing, out) {
     out.write(`Nothing was written to ${settings.pins}: it changed while the command ran. Run the command again.\n`);
     return 1;
   }
-  out.write(`Approved, and written to ${settings.pins}: ${writing.map((r) => `${kindOf(r) === 'tool' ? `"${r.name}"` : label(r)} (${r.listed})`).join(', ')}. The executor reads the pins file at start only: restart it.\n`);
+  out.write(`Approved, and written to ${settings.pins}: ${writing.map((r) => `${kindOf(r) === 'tool' ? `"${r.name}"` : label(r)} (${r.listed})`).join(', ')}. A running executor uses it from its next list or call.\n`);
   return 0;
 }
 
