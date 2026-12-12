@@ -453,7 +453,7 @@ passed 45 checks of 45.
 Not tried: a real server, a publicly signed certificate, DNS, a firewall,
 a reboot of the server or a restart of Docker itself (and so the order in
 which Docker starts the two then), the boot unit under systemd, the
-weekly timer, `npm ci` against 0.5.0, 0.5.1, 0.5.2, 0.5.3, 0.6.0, 0.7.0, 0.8.0 or 0.9.0 on npm (published on 21, 22, 23 and 28 November and 4, 5, 7 and 13 December 2026), a shallow clone of a tag (the `git tag -v` command
+weekly timer, `npm ci` against 0.5.0, 0.5.1, 0.5.2, 0.5.3, 0.6.0, 0.7.0, 0.8.0 or 0.9.0 on npm (published on 21, 22, 23 and 28 November and 4, 5, 7 and 12 December 2026), a shallow clone of a tag (the `git tag -v` command
 was run on a full clone, against `v0.8.0`), and claude.ai with this
 recipe (the guard on its own was tried with claude.ai; see the start of
 this README).
