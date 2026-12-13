@@ -220,17 +220,24 @@ The checker answers two questions and keeps them apart: **is the record
 intact**, and **did the agent stay within its slip**. Going over a limit
 is not a fault in the record. It is what a sound record shows.
 
-## What the author found nowhere else
+## How it relates to other work
 
 Signed, chained and time-stamped receipts for an agent's actions exist
-in other open projects too, some with quantum-safe signatures. As far as
-the author knows, in October 2026, three things are only here: **limits
-a machine can check** in a permission the person signs, with the
-checker's answer "did the agent stay within it"; **passing a permission
-on** to a helper agent so that it can narrow and never widen; and
-**cancelling** with the agent's signed acknowledgement, so that a record
-shows when the agent's side was told. If you know of another project
-that does any of these, open an issue: the list is kept honest.
+in other open projects too, some with quantum-safe signatures. So do
+signed permissions with limits a machine checks before an action: the
+Human Agency Continuity Protocol (HACP) Internet-Drafts of September
+2026 specify them, with test vectors that implementations in three
+languages pass. Delegation that can only narrow is long established in
+capability tokens such as macaroons and UCAN.
+
+What Provared does is tie these together in one record anyone can
+check: a permission the person signs with their own passkey; a checker
+that later answers, from the signed receipts alone, whether the recorded
+actions stayed within it, holding the receipts of any helper agent it
+was passed on to against the original; and cancelling with the agent's
+signed acknowledgement, so that a record shows when the agent's side
+says it was told. If you know of earlier work on any of these, open an
+issue: this section is kept honest.
 
 ## What a record does not prove
 
