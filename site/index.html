@@ -317,15 +317,16 @@ agent = create_agent(model, tools=[order_supplies, send_message],
 
 <p><a href="over-the-limit.html">The worked example, for developers</a>, shows the code that made the record above and what the checker said about it. Or check it in a browser: <a href="check/">the checking page</a> checks the sample at a click and any record you choose, and loads nothing from anywhere. You can also <a href="provared-check.html" download>download it as one file</a> and open it from your disk. The page uses only the signing methods your browser has built in. Tried on the author's computer on 13 October 2026: Chrome 155, Edge 155 and Brave 155 each check the quantum-safe signatures on receipts. None of the three has the further quantum-safe method that a seal is also signed with, so for this sample each of them says that the check was not complete and gives no pass. The command-line checker checks everything.</p>
 
-<h2 id="only">What the author found nowhere else (October 2026)</h2>
+<h2 id="only">How it relates to other work</h2>
 
-<p>Signed, chained and time-stamped receipts for an agent's actions exist in other open projects too, some with quantum-safe signatures. As far as the author knows, in October 2026, three things are only here:</p>
+<p>Signed, chained and time-stamped receipts for an agent's actions exist in other open projects too, some with quantum-safe signatures. So do signed permissions with limits a machine checks before an action: the Human Agency Continuity Protocol (HACP) Internet-Drafts of September 2026 specify them, with test vectors that implementations in three languages pass. Delegation that can only narrow is long established in capability tokens such as macaroons and UCAN.</p>
+<p>What Provared does is tie these together in one record anyone can check:</p>
 <ul>
-  <li><strong>Limits a machine can check</strong>, in a permission the person signs, and the checker's answer "did the agent stay within it": a total, the largest single action, a count in any period, a condition that the other side must countersign or that the person must approve, and a signed list of things never to do.</li>
-  <li><strong>Passing a permission on</strong> to a helper agent in a way that can narrow it and never widen it, with every helper's receipts held against the original.</li>
-  <li><strong>Cancelling</strong> a permission with the agent's signed acknowledgement, so that a record shows when the agent's side was told.</li>
+  <li><strong>A permission the person signs</strong> with their own passkey, with limits a machine can check: a total, the largest single action, a count in any period, a condition that the other side must countersign or that the person must approve, and a signed list of things never to do.</li>
+  <li><strong>A later check from the signed receipts alone:</strong> whether the recorded actions stayed within it, with the receipts of every helper agent it was passed on to held against the original.</li>
+  <li><strong>Cancelling</strong> with the agent's signed acknowledgement, so that a record shows when the agent's side says it was told.</li>
 </ul>
-<p>If you know of another project that does any of these, write to the author: this list is kept honest.</p>
+<p>If you know of earlier work on any of these, write to the author: this section is kept honest.</p>
 
 <h2>How it is built</h2>
 
