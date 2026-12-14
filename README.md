@@ -2,6 +2,10 @@
 
 [![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/provared/provared/badge)](https://scorecard.dev/viewer/?uri=github.com/provared/provared)
 
+**For firms whose AI agents act on real systems:** a signed limit for each
+agent, and evidence your insurer or auditor can check. [prova.red](https://prova.red/)
+explains it in plain words, with drawings, and offers free help to try it.
+
 A guard for an AI agent's tools: it holds the tools' credentials in
 place of the agent, and stops any tool call that the person did not
 allow in a permission they signed with a passkey.
