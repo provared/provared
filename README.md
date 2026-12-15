@@ -310,8 +310,8 @@ reviewers, each a fresh session given the code, the documents and a
 brief of what to look at. Until 7 November 2026 each reviewer likely
 also had the author's private planning notes loaded, so could see the
 author's reasoning; since then reviewers start without them. Every
-fault was fixed, or stated as a limit, and kept as a test. No person
-other than the author has reviewed it yet.
+fault was fixed, or stated as a limit, and kept as a test. No person,
+the author included, has reviewed it yet.
 That is an invitation. The format may still change.
 Every published version stays on npm and the Python Package Index, so a
 record made with one version can always be checked by that version.

@@ -2,7 +2,7 @@
 
 **Not yet usable by anyone else.** The Provared application, which gives
 the line, is not yet open to other people. What follows describes the package as
-built and tested. No person other than the author has reviewed its code.
+built and tested. No person, the author included, has reviewed its code.
 
 **One line connects the recorder beside an AI agent to a book in the
 Provared application** (a web application where a person reads an
