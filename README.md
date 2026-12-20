@@ -2,9 +2,51 @@
 
 [![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/provared/provared/badge)](https://scorecard.dev/viewer/?uri=github.com/provared/provared)
 
-**For firms whose AI agents act on real systems:** a signed limit for each
-agent, and evidence your insurer or auditor can check. [prova.red](https://prova.red/)
-explains it in plain words, with drawings.
+## Provared has ended
+
+Provared ended on 20 December 2026. No further versions or security
+fixes are planned, and no help or support is offered.
+
+- **The code** stays here, on npm and on the Python Package Index, as it
+  is, under its licences. It is not recommended for new use. If you
+  already use it, use the latest version and read the
+  [security advisories](https://github.com/provared/provared/security/advisories).
+- **Records already made** still check: the checker runs on your own
+  computer and asks no server.
+- **The signing page**, sign.prova.red, closes on 20 December 2026.
+  Records signed there still check. A passkey made for it, or earlier
+  for prova.red, is no longer needed and can be deleted.
+- **The Internet-Draft**
+  [draft-izmaylov-agent-permission-receipts-02](https://datatracker.ietf.org/doc/draft-izmaylov-agent-permission-receipts/)
+  will not be revised. It expires in May 2027 and stays in the IETF's
+  archive.
+- **Earlier work.** Before Provared began, the Human Agency Continuity
+  Protocol (HACP) Internet-Drafts of 13 September 2026,
+  [draft-cassandres-hacp-agency-arch-00](https://datatracker.ietf.org/doc/html/draft-cassandres-hacp-agency-arch-00)
+  and
+  [draft-cassandres-hacp-agency-core-00](https://datatracker.ietf.org/doc/html/draft-cassandres-hacp-agency-core-00),
+  specified signed limits that a machine can check. The next revision
+  was to cite both.
+- **Independent readers of -02:** Laurent Lemonnier's checker, a
+  partial implementation written from the text of -02 alone with an AI
+  assistant
+  ([its reports](https://github.com/Laurent-Lemonnier/dps-scitt-decision-layer/tree/f41ea69c7050703923b79cf69332acfa5178d52b/interop/izmaylov));
+  AMEP's import of Provared books, a partial implementation: the four
+  functions its adapter answers, 152 cases matched and 14,637 skipped at
+  833e439, its whole-book result AMEP's own verdict, not `checkBook`'s
+  ([AMEP issue 86](https://github.com/stafordtituss/amep/issues/86));
+  and Toshikatsu Oga's reader, run on the test files without the
+  conformance kit, whose findings are in
+  [issue 35](https://github.com/provared/provared/issues/35).
+- **A security fault** can still be reported privately, as
+  [SECURITY.md](SECURITY.md) says. Reports are read, but no fixed
+  version is planned.
+- **hello@prova.red** stays open, and is read.
+
+The rest of this README is kept as it was on 20 December 2026, as a
+record.
+
+---
 
 A guard for an AI agent's tools: it holds the tools' credentials in
 place of the agent, and stops any tool call that the person did not
@@ -240,8 +282,7 @@ that later answers, from the signed receipts alone, whether the recorded
 actions stayed within it, holding the receipts of any helper agent it
 was passed on to against the original; and cancelling with the agent's
 signed acknowledgement, so that a record shows when the agent's side
-says it was told. If you know of earlier work on any of these, open an
-issue: this section is kept honest.
+says it was told.
 
 ## What a record does not prove
 
@@ -304,15 +345,14 @@ each part protects against, is in
 
 **The library at version 0.9.2 and the guard at 0.9.0, both drafts.**
 Published as they are, by one author in their
-own time, built with AI tools since 3 October 2026; fixes as time
-allows. The code has been through more than 80 rounds of review by AI
+own time, built with AI tools from 3 October 2026; no further fixes
+are planned. The code has been through more than 80 rounds of review by AI
 reviewers, each a fresh session given the code, the documents and a
 brief of what to look at. Until 7 November 2026 each reviewer likely
 also had the author's private planning notes loaded, so could see the
 author's reasoning; since then reviewers start without them. Every
 fault was fixed, or stated as a limit, and kept as a test. No person,
-the author included, has reviewed it yet.
-That is an invitation. The format may still change.
+the author included, has reviewed it.
 Every published version stays on npm and the Python Package Index, so a
 record made with one version can always be checked by that version.
 The library's own code, in `src/`, makes no network request: its tests
@@ -322,9 +362,6 @@ time-stamp service and is loaded only by a program that imports it, and
 the network code of the command `provared-headers`, which asks only the
 Bitcoin nodes you name (and, for a node given by name, your computer's
 own name service).
-
-Questions, faults and suggestions: hello@prova.red, or
-[issues on GitHub](https://github.com/provared/provared/issues).
 
 ## Licences
 
