@@ -53,7 +53,7 @@
 </header>
 <main>
 
-<p><strong>Provared has ended (20 December 2026).</strong> No further versions or security fixes are planned, and no help or support is offered. The code stays available, as it is, under its licences, but is not recommended for new use. Records already made still check. The signing page, sign.prova.red, closes on 20 December 2026. The rest of this page is kept as it was, as a record. <a href="https://github.com/provared/provared#provared-has-ended">The full notice</a>.</p>
+<p><strong>Provared has ended (20 December 2026).</strong> No further versions or security fixes are planned, and no help or support is offered. The code stays available, as it is, but is not recommended for new use. Records already made still check. The signing page, sign.prova.red, closes on 20 December 2026. The rest of this page is kept as it was, as a record. <a href="https://github.com/provared/provared#provared-has-ended">The full notice</a>.</p>
 
 <h2 id="what">What it does</h2>
 
@@ -321,7 +321,7 @@ agent = create_agent(model, tools=[order_supplies, send_message],
 
 <h2 id="only">How it relates to other work</h2>
 
-<p>Signed, chained and time-stamped receipts for an agent's actions exist in other open projects too, some with quantum-safe signatures. So do signed permissions with limits a machine checks before an action: the Human Agency Continuity Protocol (HACP) Internet-Drafts of September 2026 specify them, with test vectors that implementations in three languages pass. Delegation that can only narrow is long established in capability tokens such as macaroons and UCAN.</p>
+<p>Signed, chained and time-stamped receipts for an agent's actions exist in other open projects too, some with quantum-safe signatures. So do signed permissions with limits a machine checks before an action: the Human Agency Continuity Protocol (HACP) Internet-Drafts of 13 September 2026, <a href="https://datatracker.ietf.org/doc/html/draft-cassandres-hacp-agency-arch-00">draft-cassandres-hacp-agency-arch-00</a> and <a href="https://datatracker.ietf.org/doc/html/draft-cassandres-hacp-agency-core-00">draft-cassandres-hacp-agency-core-00</a>, specify them, with test vectors that implementations in three languages pass. Delegation that can only narrow is long established in capability tokens such as macaroons and UCAN.</p>
 <p>What Provared does is tie these together in one record anyone can check:</p>
 <ul>
   <li><strong>A permission the person signs</strong> with their own passkey, with limits a machine can check: a total, the largest single action, a count in any period, a condition that the other side must countersign or that the person must approve, and a signed list of things never to do.</li>

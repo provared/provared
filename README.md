@@ -8,8 +8,8 @@ Provared ended on 20 December 2026. No further versions or security
 fixes are planned, and no help or support is offered.
 
 - **The code** stays here, on npm and on the Python Package Index, as it
-  is, under its licences. It is not recommended for new use. If you
-  already use it, use the latest version and read the
+  is. It is not recommended for new use. If you already use it, use the
+  latest version and read the
   [security advisories](https://github.com/provared/provared/security/advisories).
 - **Records already made** still check: the checker runs on your own
   computer and asks no server.
@@ -20,13 +20,6 @@ fixes are planned, and no help or support is offered.
   [draft-izmaylov-agent-permission-receipts-02](https://datatracker.ietf.org/doc/draft-izmaylov-agent-permission-receipts/)
   will not be revised. It expires in May 2027 and stays in the IETF's
   archive.
-- **Earlier work.** Before Provared began, the Human Agency Continuity
-  Protocol (HACP) Internet-Drafts of 13 September 2026,
-  [draft-cassandres-hacp-agency-arch-00](https://datatracker.ietf.org/doc/html/draft-cassandres-hacp-agency-arch-00)
-  and
-  [draft-cassandres-hacp-agency-core-00](https://datatracker.ietf.org/doc/html/draft-cassandres-hacp-agency-core-00),
-  specified signed limits that a machine can check. The next revision
-  was to cite both.
 - **Independent readers of -02:** Laurent Lemonnier's checker, a
   partial implementation written from the text of -02 alone with an AI
   assistant
@@ -271,8 +264,12 @@ is not a fault in the record. It is what a sound record shows.
 Signed, chained and time-stamped receipts for an agent's actions exist
 in other open projects too, some with quantum-safe signatures. So do
 signed permissions with limits a machine checks before an action: the
-Human Agency Continuity Protocol (HACP) Internet-Drafts of September
-2026 specify them, with test vectors that implementations in three
+Human Agency Continuity Protocol (HACP) Internet-Drafts of 13 September
+2026,
+[draft-cassandres-hacp-agency-arch-00](https://datatracker.ietf.org/doc/html/draft-cassandres-hacp-agency-arch-00)
+and
+[draft-cassandres-hacp-agency-core-00](https://datatracker.ietf.org/doc/html/draft-cassandres-hacp-agency-core-00),
+specify them, with test vectors that implementations in three
 languages pass. Delegation that can only narrow is long established in
 capability tokens such as macaroons and UCAN.
 
