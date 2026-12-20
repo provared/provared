@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; img-src 'self'; form-action 'none'; base-uri 'none'">
-<meta name="description" content="Provared: a signed limit for each AI agent, and evidence your insurer or auditor can check. A person signs what an agent may do with a passkey; a guard in front of the agent's tools stops anything else before it reaches the system, and signs a receipt for each action; anyone can check the record later with a free checker. Free and open source. Evidence, not a verdict.">
+<meta name="description" content="Provared has ended (20 December 2026). Provared: a signed limit for each AI agent, and evidence your insurer or auditor can check. A person signs what an agent may do with a passkey; a guard in front of the agent's tools stops anything else before it reaches the system, and signs a receipt for each action; anyone can check the record later with a free checker. Free and open source. Evidence, not a verdict.">
 <title>Provared</title>
 <link rel="canonical" href="https://prova.red/">
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
@@ -26,8 +26,8 @@
 <body>
 <header>
   <h1><svg class="mark" viewBox="0 0 64 64" width="36" height="36" aria-hidden="true"><circle cx="32" cy="32" r="32" fill="#8f000f"/><path d="M20 15 H37 L45 23 V49 H20 Z" fill="#ffffff"/><path d="M37 15 V23 H45" fill="none" stroke="#8f000f" stroke-width="2.5" stroke-linejoin="round"/><path d="M25 29 H40 M25 35 H36" stroke="#8f000f" stroke-width="2.5" stroke-linecap="round"/><path d="M24.5 43 C27 39, 29 46, 31.5 42.5 C34 39, 36 46, 40.5 41.5" fill="none" stroke="#8f000f" stroke-width="3" stroke-linecap="round"/></svg>Provared</h1>
+  <p><strong>Provared has ended (20 December 2026).</strong> No further versions or security fixes are planned, and no help or support is offered. The code stays available, as it is, but is not recommended for new use. Records already made still check. The signing page, sign.prova.red, closes on 20 December 2026. The rest of this page is kept as it was, as a record. <a href="https://github.com/provared/provared#provared-has-ended">The full notice</a>.</p>
   <p class="lead">A signed limit for each AI agent, and evidence your insurer or auditor can check.</p>
-  <p>For firms whose AI agents act on real systems, such as email, client records or a database, and who are asked, or soon will be, to show an insurer, an auditor or a client how those agents are controlled.</p>
   <p class="motto">Free and open source. Evidence, not a verdict.</p>
   <nav class="buttons" aria-label="Pages">
     <a class="primary" href="try/">See a record checked</a>
@@ -417,16 +417,16 @@
   <li><strong>The seal, the outside clock and the free checker.</strong> The seal and the clock show that the sealed receipts existed by the date the clock gives, and a copy of each seal kept outside your firm shows any later change to them. The checker lets an outsider check all of it on their own computer, with no access to your systems and no help from the author. Most signatures are made with keys your firm holds; only the person's passkey, the outside time-stamp and, where there is one, the other side's countersignature come from outside the software being checked.</li>
   <li><strong>Personal-data rules.</strong> The guard can refuse a call that carries personal data or passwords, and keeps signed notes of the refusals, up to a set number each hour, without writing the data itself anywhere. So the record helps answer "what was stopped?" without becoming a store of personal data.</li>
   <li><strong>Approved tool descriptions.</strong> A tool's supplier can change what the tool tells the agent about itself. With approved descriptions, the guard hides a changed tool until an administrator approves the change, and each receipt names the approved description in force (not always the one the agent was shown).</li>
-  <li><strong>A server that is not given the key.</strong> The application, not yet open to others, keeps each book on its server encrypted with the book's own key, which the server is not given. So the server cannot read the books, unless the page it serves were changed to send it the key.</li>
+  <li><strong>A server that is not given the key.</strong> The application, never opened to others, kept each book on its server encrypted with the book's own key, which the server is not given. So the server cannot read the books, unless the page it serves were changed to send it the key.</li>
 </ul>
 
 <h3>Where each part stands today</h3>
 
 <ul>
-  <li>Published, and free for anyone to use: the signing page, <a href="https://sign.prova.red/">sign.prova.red</a>; the guard (version 0.9.0) and the gateway (0.1.1); the recorder beside Claude Code; Provared's ready-made code for agents in JavaScript and Python, with add-ons for LangChain and Pydantic AI; and the checker.</li>
+  <li>Published, as they are: the guard (version 0.9.0) and the gateway (0.1.1); the recorder beside Claude Code; Provared's ready-made code for agents in JavaScript and Python, with add-ons for LangChain and Pydantic AI; and the checker. The signing page, sign.prova.red, closes on 20 December 2026.</li>
   <li>The guard's personal-data rules (from version 0.9.0, 12 December 2026) and approved tool descriptions (from 0.7.0) have been tested with made-up tools, not yet in real use. The guard's signing in, for each agent, to tools that other companies run online (from 0.6.0) was tried with GitHub's, Linear's and Cloudflare's.</li>
-  <li>A further part of the guard keeps evidence of what each tool's supplier told the agent. It is built, but not yet published, and no date is promised.</li>
-  <li>The application, where a manager is to read each agent's book and sign a renewal or a cancellation, is not yet open to others, and cannot yet pass either back to the checkpoint.</li>
+  <li>A further part of the guard keeps evidence of what each tool's supplier told the agent. It is built, but no release is planned.</li>
+  <li>The application, where a manager is to read each agent's book and sign a renewal or a cancellation, was never opened to others, and is closed.</li>
   <li>Sealing by a separate team works with the guard only, on the guard's own computer, and is not yet a published package. The gateway seals with keys of its own for now.</li>
   <li>The checking page in a web browser cannot yet check a sealed book in full; the checker installed on a computer can.</li>
   <li>As far as the author knows, no outside firm runs Provared yet, and no firm has run all of these parts together.</li>
@@ -449,27 +449,27 @@
 <h2 id="terms">Cost, data and review</h2>
 
 <div class="qa">
-  <p><b>Cost.</b>Free and open source, under the Apache License 2.0. Nothing is sold here. There is no hosted service: you run the guard yourself. The only parts the author hosts for you to use are web pages that run in your browser, such as the free signing page, sign.prova.red.</p>
+  <p><b>Cost.</b>Free and open source, under the Apache License 2.0. Nothing is sold here. There is no hosted service: you run the guard yourself. The signing page the author hosted, sign.prova.red, closes on 20 December 2026.</p>
   <p><b>Your data.</b>Nothing is sent home to the author (no telemetry). The guard keeps your tools' access keys, and its own copy of each call, on the computer where you run it. Provared's ready-made code itself sends nothing anywhere. The guard sends each allowed call on to your tool and, where you set one up, asks the time-stamp service to date each seal.</p>
-  <p><b>Who has reviewed it.</b>One author built it, in their own time, with AI tools, since 3 October 2026. The code has been through more than 80 rounds of review by AI reviewers. No person, the author included, has reviewed it yet.</p>
-  <p><b>Status.</b>Draft software. The format may still change.</p>
+  <p><b>Who has reviewed it.</b>One author built it, in their own time, with AI tools, since 3 October 2026. The code has been through more than 80 rounds of review by AI reviewers. No person, the author included, has reviewed it.</p>
+  <p><b>Status.</b>Draft software, no longer maintained.</p>
 </div>
 
 <h2 id="questions">Hard questions</h2>
 
 <div class="qa">
   <p><b>A log file does this already.</b>A log can be edited by whoever runs it, and nothing shows the edit. Here the permission is signed with a person's passkey, each receipt is signed, and the seals are dated by an outside clock. Whoever holds the keys could still rewrite the receipts and seal them again, so hand copies of the seals to your auditor as they are made: then a later edit shows.</p>
-  <p><b>One person, in spare time?</b>Yes. That is why it is open, held to more than 750 tests, reviewed in more than 80 rounds by AI reviewers and not yet by a person, and published where anyone can check it. If the author vanishes, the records still check.</p>
+  <p><b>One person, in spare time?</b>Yes. That is why it is open, held to more than 750 tests, reviewed in more than 80 rounds by AI reviewers and not by a person, and published where anyone can check it. If the author vanishes, the records still check.</p>
   <p><b>Can it stop a bad agent?</b>The guard can, for the tools it stands in front of, and the gateway for the web services it stands in front of: each refuses any call outside the permission before the call reaches the tool or service, as long as it alone holds the access keys and the agent has no other way in. Neither can judge right from wrong.</p>
   <p><b>Does it hold my money or my data?</b>It holds no money, starts no payment, issues no coin or digital currency, and sends nothing home. The guard and the gateway keep your tools' and services' access keys on the computer where you run them, and their own copy of each call. The checker asks nobody.</p>
   <p><b>Why bother with quantum computers?</b>A record must still check in ten years. Today's signatures may not. Provared signs every receipt two ways, one of them designed to resist a future quantum computer. The person's passkey signature on the permission, and the outside time-stamp, are of today's kind only: no phone yet offers a quantum-safe passkey. It costs the user nothing.</p>
-  <p><b>Prove it.</b>Give a technical person thirty minutes to try to break it, on a copy you run yourselves. Report a hole privately, through the <a href="https://github.com/provared/provared/security/advisories/new">Security tab on GitHub</a> or by email to hello@prova.red with the subject "Security". A confirmed hole is fixed in a new version, and the finder is credited in the change log unless they ask otherwise.</p>
+  <p><b>Prove it.</b>Give a technical person thirty minutes to try to break it, on a copy you run yourselves. Report a hole privately, through the <a href="https://github.com/provared/provared/security/advisories/new">Security tab on GitHub</a> or by email to hello@prova.red with the subject "Security". Reports are read, but no fixed version is planned.</p>
 </div>
 
 <h2 id="only">How it relates to other work</h2>
 
-<p>Parts of this exist elsewhere. Signed, chained and time-stamped receipts for an agent's actions exist in other open projects too, some with quantum-safe signatures. So do signed permissions with limits a machine checks before an action: the Human Agency Continuity Protocol (HACP) Internet-Drafts of September 2026 specify them, with test vectors that implementations in three languages pass. Delegation that can only narrow is long established in capability tokens such as macaroons and UCAN.</p>
-<p>What Provared does is tie these together in one record anyone can check: a permission the person signs with their own passkey, with limits a machine can check; a later check from the signed receipts alone of whether the recorded actions stayed within it, including those of every helper agent it was passed on to; and cancelling with the agent's signed acknowledgement. If you know of earlier work on any of these, write to the author: this section is kept honest.</p>
+<p>Parts of this exist elsewhere. Signed, chained and time-stamped receipts for an agent's actions exist in other open projects too, some with quantum-safe signatures. So do signed permissions with limits a machine checks before an action: the Human Agency Continuity Protocol (HACP) Internet-Drafts of 13 September 2026, <a href="https://datatracker.ietf.org/doc/html/draft-cassandres-hacp-agency-arch-00">draft-cassandres-hacp-agency-arch-00</a> and <a href="https://datatracker.ietf.org/doc/html/draft-cassandres-hacp-agency-core-00">draft-cassandres-hacp-agency-core-00</a>, specify them, with test vectors that implementations in three languages pass. Delegation that can only narrow is long established in capability tokens such as macaroons and UCAN.</p>
+<p>What Provared does is tie these together in one record anyone can check: a permission the person signs with their own passkey, with limits a machine can check; a later check from the signed receipts alone of whether the recorded actions stayed within it, including those of every helper agent it was passed on to; and cancelling with the agent's signed acknowledgement.</p>
 
 <h2 id="developers">For developers</h2>
 
@@ -516,11 +516,11 @@
 
 <h2 id="contact">Write to the author</h2>
 
-<p>Nothing is sold here. The author's address is <a href="mailto:hello@prova.red?subject=Provared">hello@prova.red</a>; every email is read by the author. Faults and suggestions are also welcome as <a href="https://github.com/provared/provared/issues">issues on GitHub</a>; a security hole is reported privately, as under "Hard questions".</p>
+<p>Nothing is sold here. The author's address is <a href="mailto:hello@prova.red?subject=Provared">hello@prova.red</a>; every email is read by the author, but no help or support is offered. A security hole is reported privately, as under "Hard questions".</p>
 
 </main>
 <footer>
-  <p><b>About the author.</b> Pavel Izmaylov builds Provared alone, in their own time and under their own name; on GitHub, <a href="https://github.com/sealwright">sealwright</a>. Every email to <a href="mailto:hello@prova.red?subject=Provared">hello@prova.red</a> is read.</p>
+  <p><b>About the author.</b> Pavel Izmaylov built Provared alone, in their own time and under their own name; on GitHub, <a href="https://github.com/sealwright">sealwright</a>. Every email to <a href="mailto:hello@prova.red?subject=Provared">hello@prova.red</a> is read.</p>
   <p>This page loads nothing from anywhere but its own style sheet and icon, and keeps nothing about you: no tracking, no cookies, no form.</p>
 </footer>
 </body>

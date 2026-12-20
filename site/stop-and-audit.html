@@ -28,6 +28,8 @@
 </header>
 <main>
 
+<p><strong>Provared has ended (20 December 2026).</strong> No further versions or security fixes are planned, and no help or support is offered. The code stays available, as it is, but is not recommended for new use. Records already made still check. The signing page, sign.prova.red, closes on 20 December 2026. The rest of this page is kept as it was, as a record. <a href="https://github.com/provared/provared#provared-has-ended">The full notice</a>.</p>
+
 <p>An agent can do what nobody meant it to: a test run that emails real customers, a change to live data. Asking a person to approve every step often does not last: after a few weeks the approvals are clicked without being read. And the log of what happened is usually written by the same software, and can be edited by whoever runs it.</p>
 
 <h2>What the guard does</h2>
@@ -65,7 +67,7 @@
 <div class="qa">
   <p><b>Cost.</b>Free and open source, under the Apache License 2.0. Nothing is sold here. There is no hosted service: you run the guard yourself.</p>
   <p><b>Your data.</b>Nothing is sent to the author (no telemetry). The credentials and the records stay where you run the guard. The guard sends each allowed call on to your tool server; where that server uses its own sign-in, it talks to that sign-in service to connect and to renew; and, where you set one up, it asks a time-stamp service to date each seal.</p>
-  <p><b>Review.</b>Draft software, built by one author with AI tools since 3 October 2026. No person, the author included, has reviewed the code yet.</p>
+  <p><b>Review.</b>Draft software, built by one author with AI tools since 3 October 2026. No person, the author included, has reviewed the code.</p>
 </div>
 
 <h2>Try it on one tool for a week</h2>
@@ -76,12 +78,11 @@
 provared-mcp-executor demo</pre>
   Its records prove nothing about anyone.</li>
   <li>Put it in front of one real tool: <a href="https://github.com/provared/provared/blob/main/mcp-executor/README.md">the guard's README</a> sets it up in five steps, and <a href="https://github.com/provared/provared/blob/main/mcp-executor/recipes/claude-ai/README.md">the claude.ai recipe</a> adds it to claude.ai. The recipe has been tried only in a test on one computer, and does not set up a tool server's own sign-in. The guard's sign-in to a tool server has been tried by hand on the author's own server, through claude.ai, at four tool servers run by their suppliers. Three were on builds before version 0.6.0: a tool call that only reads was answered at two of them (nothing was changed), and the guard renewed the sign-in by itself at one. The fourth was on 0.6.0 itself: the sign-in and the list of tools worked, but no tool was called.</li>
-  <li>Questions: <a href="mailto:hello@prova.red?subject=Provared">hello@prova.red</a>.</li>
 </ol>
 
 </main>
 <footer>
-  <p><b>About the author.</b> Pavel Izmaylov builds Provared alone, in their own time and under their own name; on GitHub, <a href="https://github.com/sealwright">sealwright</a>. Every email to <a href="mailto:hello@prova.red?subject=Provared">hello@prova.red</a> is read.</p>
+  <p><b>About the author.</b> Pavel Izmaylov built Provared alone, in their own time and under their own name; on GitHub, <a href="https://github.com/sealwright">sealwright</a>. Every email to <a href="mailto:hello@prova.red?subject=Provared">hello@prova.red</a> is read.</p>
   <p>This page loads nothing from anywhere but its own style sheet and icon, and keeps nothing about you.</p>
 </footer>
 </body>

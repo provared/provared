@@ -1,5 +1,9 @@
 # Changelog
 
+## Provared has ended (20 December 2026)
+
+No code changes. No further versions or security fixes are planned. The README opens with the closing notice; the site's pages carry it; `SECURITY.md` and `CONTRIBUTING.md` say no answers or fixes are promised, and `SECURITY.md` says reports are read but no fixed version is planned; the home page no longer offers the signing page, which closes on 20 December 2026, or says that a confirmed hole is fixed in a new version.
+
 ## 0.9.2 (28 November 2026)
 
 Version 0.9.2 changes no code of the library, in JavaScript or in Python. What changes: the signing page, which sign.prova.red serves from this version's tag; the threat model; and four packages released on the same day, whose entries are below, in the section headed "Not yet released" that holds the other packages' entries, each now naming the version that carries it. No signed byte, label, field's meaning or rule of the format changes.

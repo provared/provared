@@ -1,5 +1,9 @@
 # Contributing to Provared
 
+**Provared ended on 20 December 2026.** No contributions are taken and
+no answers are promised. The rest of this file is kept as it was, as a
+record.
+
 Thank you for reading this far. Provared is one person's work, in their
 own time, and help is welcome in these forms.
 
@@ -34,7 +38,7 @@ hello@prova.red, and the author will send the agreement when it exists.
 Until then a change sent as a pull request is read, and may be rewritten
 by the author in their own words rather than merged.
 
-**What to expect.** The author answers within a few days. Tests are
+**What to expect.** Tests are
 written with `node:test` and Python's `unittest`, with no test framework.
 A change in behaviour comes with tests that show it, in the same change.
 The library has no runtime dependencies in JavaScript and one (the
